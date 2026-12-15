@@ -48,7 +48,11 @@ class UsageDelta:
 
 @dataclass(frozen=True)
 class AgentSlot:
-    """한 어댑터의 한 역할. 같은 어댑터가 사령관·부대장 두 슬롯을 가질 수 있다."""
+    """한 어댑터의 한 역할. 같은 어댑터가 사령관·부대장 두 슬롯을 가질 수 있다.
+
+    `allowed_orders`·`max_orders`·`valid_ticks`는 **좌석 스펙 오버라이드**다(K-4). None이면 역할
+    기본값을 쓰므로 기존 매치 동작은 바뀌지 않는다.
+    """
 
     agent: Agent
     side: Side
@@ -56,6 +60,9 @@ class AgentSlot:
     cadence_ticks: int
     formation_id: str | None = None
     deadline_ticks: int = 15
+    allowed_orders: tuple[str, ...] | None = None
+    max_orders: int | None = None
+    valid_ticks: int | None = None
 
     @classmethod
     def for_agent(
@@ -66,6 +73,9 @@ class AgentSlot:
         *,
         cadence_ticks: int,
         formation_id: str | None = None,
+        allowed_orders: tuple[str, ...] | None = None,
+        max_orders: int | None = None,
+        valid_ticks: int | None = None,
     ) -> AgentSlot:
         descriptor = agent.describe()
         deadline_ticks = max(1, -(-descriptor.max_latency_ms // TICK_MS))
@@ -76,6 +86,21 @@ class AgentSlot:
             cadence_ticks=max(1, cadence_ticks),
             formation_id=formation_id,
             deadline_ticks=deadline_ticks,
+            allowed_orders=allowed_orders,
+            max_orders=max_orders,
+            valid_ticks=valid_ticks,
+        )
+
+    def snapshot(self, world: WorldState) -> FogOfWarSnapshot:
+        """이 좌석이 이번에 볼 관측. 좌석 스펙 오버라이드를 그대로 건다."""
+        return build_snapshot(
+            world,
+            self.side,
+            self.role,
+            formation_id=self.formation_id,
+            allowed_orders=self.allowed_orders,
+            max_orders=self.max_orders,
+            valid_ticks=self.valid_ticks,
         )
 
     @property
@@ -174,7 +199,7 @@ class AgentScheduler:
                     )
                 )
                 continue
-            snapshot = build_snapshot(world, slot.side, slot.role, formation_id=slot.formation_id)
+            snapshot = slot.snapshot(world)
             if self._executor is None:
                 immediate.append(self._run_inline(slot, snapshot))
                 continue

@@ -28,6 +28,7 @@ def test_gate_passes_with_flag_and_cap() -> None:
     decision = gate.evaluate(needs_real=True)
     assert decision.real is True
     assert decision.max_usd == 0.05
+    assert decision.max_usd_micro == 50_000
     assert decision.max_usd_milli == 50
     assert decision.allow_source == "cli"
 
@@ -36,6 +37,7 @@ def test_gate_reads_environment() -> None:
     gate = RealGate.resolve(env={ENV_ALLOW_REAL: "1", ENV_MAX_USD: "0.02"})
     decision = gate.evaluate(needs_real=True)
     assert decision.real is True
+    assert decision.max_usd_micro == 20_000
     assert decision.max_usd_milli == 20
     assert decision.allow_source == "env"
 
@@ -70,12 +72,12 @@ def test_rulebot_suite_needs_no_gate() -> None:
 
 
 def test_budget_stops_before_overrunning() -> None:
-    budget = SuiteBudget(limit_milli=10)
-    budget.charge(4)
-    budget.assert_can_start(projected_milli=4)  # 8 <= 10
-    budget.charge(5)
+    budget = SuiteBudget(limit_micro=10_000)
+    budget.charge(4_000)
+    budget.assert_can_start(projected_micro=4_000)  # 8,000 <= 10,000
+    budget.charge(5_000)
     with pytest.raises(BudgetExhausted):
-        budget.assert_can_start(projected_milli=5)  # 9 + 5 > 10
+        budget.assert_can_start(projected_micro=5_000)  # 9,000 + 5,000 > 10,000
     summary = budget.summary()
     assert summary.spent_usd == 0.009
     assert summary.overrun is False
@@ -83,8 +85,8 @@ def test_budget_stops_before_overrunning() -> None:
 
 
 def test_budget_reports_overrun_honestly() -> None:
-    budget = SuiteBudget(limit_milli=3)
-    budget.charge(5)
+    budget = SuiteBudget(limit_micro=3_000)
+    budget.charge(5_000)
     assert budget.overrun is True
     summary = budget.summary()
     assert summary.spent_usd == 0.005
@@ -96,12 +98,12 @@ def test_budget_reports_overrun_honestly() -> None:
 def test_budget_without_limit_only_counts() -> None:
     budget = SuiteBudget(None)
     budget.charge(123)
-    assert budget.remaining_milli is None
+    assert budget.remaining_micro is None
     assert budget.summary().limit_usd is None
-    budget.assert_can_start(projected_milli=10**9)
+    budget.assert_can_start(projected_micro=10**9)
 
 
-def _fake_row(cost_milli: int, seed: int) -> MatchRow:
+def _fake_row(cost_micro: int, seed: int) -> MatchRow:
     return MatchRow(
         match_id=f"m-{seed:02d}-fake-b",
         matchup="fake",
@@ -114,7 +116,8 @@ def _fake_row(cost_milli: int, seed: int) -> MatchRow:
         ticks=10,
         end_reason="score",
         stopped=False,
-        cost_usd_milli=cost_milli,
+        cost_usd_micro=cost_micro,
+        cost_usd_milli=cost_micro // 1000,
     )
 
 
@@ -126,7 +129,7 @@ def test_runner_stops_on_budget_and_counts_only_run_matches(
     def fake_run_one(
         self: EvalRunner, matchup: MatchupSpec, seed: int, a_side: Any, budget: SuiteBudget
     ) -> MatchRow:
-        return _fake_row(3, seed)
+        return _fake_row(3_000, seed)
 
     monkeypatch.setattr(EvalRunner, "_run_one", fake_run_one)
     spec = SuiteSpec(
@@ -136,7 +139,7 @@ def test_runner_stops_on_budget_and_counts_only_run_matches(
         swap=False,
         record=False,
         matchups=(MatchupSpec(name="fake", blue="rulebot", red="rulebot"),),
-        budget={"max_usd": 0.007, "price_usd_milli_per_1k_in": 1},
+        budget={"max_usd": 0.007, "price_usd_micro_per_1k_in": 1000},
     )
     result = EvalRunner(spec, gate=RealGate.resolve(env={}), runs_root=tmp_path / "runs").run()
     summary = result.matchups[0]

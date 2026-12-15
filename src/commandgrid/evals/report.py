@@ -86,13 +86,14 @@ class StandingRow(BaseModel):
     tokens_out: int = 0
     cache_hit_ratio: float = 0.0
     model_latency_ms_avg: float = 0.0
+    cost_usd_micro: int = 0
     cost_usd_milli: int = 0
     orders_dropped: int = 0
     retries: int = 0
 
     @property
     def cost_usd(self) -> float:
-        return round(self.cost_usd_milli / 1000, 6)
+        return round(self.cost_usd_micro / 1_000_000, 6)
 
 
 class SuiteReport(BaseModel):
@@ -172,7 +173,7 @@ def build_standings(matchups: Sequence[MatchupSummary]) -> list[StandingRow]:
                 bucket["tokens_in"] += usage.tokens_in
                 bucket["tokens_out"] += usage.tokens_out
                 bucket["cached"] += usage.cached_tokens_in
-                bucket["cost"] += usage.cost_usd_milli
+                bucket["cost"] += usage.cost_usd_micro
                 bucket["dropped"] += usage.orders_dropped
                 bucket["retries"] += usage.retries
                 latency[agent] = latency.get(agent, 0.0) + usage.model_latency_ms_avg * usage.calls
@@ -200,7 +201,8 @@ def build_standings(matchups: Sequence[MatchupSummary]) -> list[StandingRow]:
                 model_latency_ms_avg=(
                     round(latency.get(agent, 0.0) / calls[agent], 1) if calls.get(agent) else 0.0
                 ),
-                cost_usd_milli=int(bucket["cost"]),
+                cost_usd_micro=int(bucket["cost"]),
+                cost_usd_milli=int(bucket["cost"]) // 1000,
                 orders_dropped=int(bucket["dropped"]),
                 retries=int(bucket["retries"]),
             )
@@ -400,7 +402,8 @@ def _metrics_rows(summary: MatchupSummary) -> list[str]:
     latency_p50 = _stat(summary.override_support_latency_ms, 1)
     decision_p95 = summary.decision_latency_ms_p95 or DASH
     model_latency = summary.model_latency_ms_avg or DASH
-    per_match = _usd(round(summary.cost_usd_milli / summary.n))
+    # 매치당 비용은 마이크로 단위에서 계산해 6자리로 보여 준다 — 싼 모델의 차이가 0으로 접히지 않게.
+    per_match = DASH if not summary.n else f"{summary.cost_usd_micro / summary.n / 1_000_000:.6f}"
     return [
         f"| 평균 종료 틱 | {_stat(summary.ticks, 1)} (min {ticks_min}, max {ticks_max}) "
         "| 매치가 끝난 틱 |",

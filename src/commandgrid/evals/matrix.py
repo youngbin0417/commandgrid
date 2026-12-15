@@ -91,13 +91,23 @@ class SuiteBudgetSpec(BaseModel):
     max_calls_per_side: int | None = Field(default=None, ge=1)
     #: 매치 하나의 진영 상한(선택). 없으면 남은 스위트 예산에서 계산한다.
     max_cost_usd_per_side: float | None = Field(default=None, ge=0)
+    #: 단가의 권위 단위는 마이크로 USD(1e-6 / 1k 토큰)다(SD-7).
+    price_usd_micro_per_1k_in: int | None = Field(default=None, ge=0)
+    price_usd_micro_per_1k_out: int | None = Field(default=None, ge=0)
+    price_usd_micro_per_1k_in_cached: int | None = Field(default=None, ge=0)
+    #: deprecated — 마이크로 단가가 없을 때 쓰는 밀리 단가.
     price_usd_milli_per_1k_in: int = Field(default=0, ge=0)
     price_usd_milli_per_1k_out: int = Field(default=0, ge=0)
     price_usd_milli_per_1k_in_cached: int | None = Field(default=None, ge=0)
 
     @property
     def prices_configured(self) -> bool:
-        return self.price_usd_milli_per_1k_in > 0 or self.price_usd_milli_per_1k_out > 0
+        return (
+            (self.price_usd_micro_per_1k_in or 0) > 0
+            or (self.price_usd_micro_per_1k_out or 0) > 0
+            or self.price_usd_milli_per_1k_in > 0
+            or self.price_usd_milli_per_1k_out > 0
+        )
 
 
 class MatchupSpec(BaseModel):
@@ -221,12 +231,13 @@ class SuiteSpec(BaseModel):
     def validate_for_real(self) -> None:
         """실 모델을 부르기 직전의 검사 — 게이트를 통과한 뒤에 부른다.
 
-        단가가 0이면 `cost_usd_milli`가 0으로 남아 `CG_MAX_USD` 상한이 아무것도 막지 못한다.
+        단가가 0이면 `cost_usd_micro`가 0으로 남아 `CG_MAX_USD` 상한이 아무것도 막지 못한다.
         """
         if self.is_real and self.needs_real and not self.budget.prices_configured:
             raise ValueError(
-                "real runs need a price card: set [budget] price_usd_milli_per_1k_in/out > 0, "
-                "otherwise cost_usd_milli stays 0 and CG_MAX_USD cannot be enforced"
+                "real runs need a price card: set [budget] price_usd_micro_per_1k_in/out > 0 "
+                "(1e-6 USD per 1k tokens), otherwise cost_usd_micro stays 0 and CG_MAX_USD "
+                "cannot be enforced"
             )
 
     @classmethod

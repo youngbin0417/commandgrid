@@ -4,18 +4,22 @@ import hashlib
 import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from .air import AirControl, Sortie, SortieRole, aew_up
+from .bake import BakedOntology
 from .ids import CommsState, FormationId, ObjectiveId, Sector, Side, Tick, UnitId
 from .intent import CommanderIntent
 from .ontology import OntologyCatalog, UnitKind
 from .orders import max_orders_for
 from .supply import RouteStatus, SupplyMode
+from .terrain import TerrainMap
 from .units import Unit, sector_visible
 from .world import ContactRecord, WorldState
 
 Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
+#: 기본 매치의 좌석 스펙(§4.1). 좌석 스펙 오버라이드가 없을 때 쓰는 값이다.
+DEFAULT_VALID_TICKS: dict[Role, int] = {"COMMANDER": 150, "BATTALION": 10, "SORTIE": 10}
 CONTACT_MEMORY_TICKS: int = 900
 
 
@@ -132,12 +136,14 @@ class FogOfWarSnapshot(BaseModel):
     objectives: tuple[ObjectiveView, ...] = ()
     events: tuple[EventView, ...] = ()
     human_controlled: tuple[UnitId, ...] = ()
-    allowed_orders: tuple[str, ...] = ()
+    #: 좌석 스펙이 정한 허용 명령(최대 11종)과 1회 응답 상한(≤12). 기본값은 역할 계약이다.
+    allowed_orders: tuple[str, ...] = Field(default=(), max_length=11)
     max_orders: int = Field(default=4, ge=1, le=12)
     #: 온톨로지 카탈로그. **직렬화하지 않는다**(`exclude=True`). 어댑터는 이 객체로 정적 prefix의
-    #: 온톨로지 요약을 만들고, 동적 suffix(`payload()`)는 그대로 가벼게 유지해 프롬프트 캐시가
-    #: 히트한다(§3.7). 웹·서버 프로토콜에도 나타나지 않는다.
-    ontology: OntologyCatalog | None = Field(default=None, exclude=True)
+    #: 온톨로지 요약을 만든다.
+    ontology: SkipValidation[OntologyCatalog | None] = Field(default=None, exclude=True)
+    #: 컴파일된 정수 테이블. 어댑터가 사거리·능력을 스스로 판단할 때 쓴다(직렬화 제외).
+    baked: SkipValidation[BakedOntology | None] = Field(default=None, exclude=True, repr=False)
 
     def payload(self) -> str:
         """프롬프트에 그대로 넣는 압축 JSON. snapshot_id는 빼서 캐시 키를 안정시킨다."""
@@ -151,8 +157,15 @@ class FogOfWarSnapshot(BaseModel):
         return len(self.payload()) // 4
 
 
-def _visible_by_ground(observer: Unit, enemy: Unit, world: WorldState) -> bool:
-    return sector_visible(observer, enemy.sector, world.ontology, world.terrain)
+def _visible_by_ground(
+    observer: Unit, enemy: Unit, baked: BakedOntology, terrain: TerrainMap
+) -> bool:
+    """지상 관측 — 판정은 bake 테이블만 본다(카탈로그 조회 0, I-11).
+
+    테이블·지형은 **호출자가 한 번만 꺼내** 넘긴다. 쌍마다 `world.baked` 같은 프로퍼티를 다시
+    읽으면 유닛² 만큼 비싸진다(관측은 틱마다 180쌍이다).
+    """
+    return sector_visible(observer, enemy.sector, baked, terrain)
 
 
 def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
@@ -163,12 +176,14 @@ def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
 def update_contacts(world: WorldState) -> tuple[ContactRecord, ...]:
     """탐지 결과를 관측 측별 기억으로 환산한다. 순수 함수 — 새 튜플을 돌려준다."""
     fresh: list[ContactRecord] = []
+    baked = world.baked
+    terrain = world.terrain
     for side in ("BLUE", "RED"):
         enemies = [u for u in world.units if u.side != side and u.alive]
         observers = [u for u in world.units if u.side == side and u.alive]
         air = [s for s in world.sorties if s.side == side]
         for enemy in enemies:
-            seen = any(_visible_by_ground(o, enemy, world) for o in observers) or any(
+            seen = any(_visible_by_ground(o, enemy, baked, terrain) for o in observers) or any(
                 _visible_by_air(s, enemy) for s in air
             )
             if not seen:
@@ -311,8 +326,18 @@ def build_snapshot(
     *,
     formation_id: str | None = None,
     event_limit: int = 12,
+    allowed_orders: tuple[str, ...] | None = None,
+    max_orders: int | None = None,
+    valid_ticks: int | None = None,
 ) -> FogOfWarSnapshot:
-    """관측 생성. 이 함수 밖에서는 어댑터에 세계를 넘기지 않는다."""
+    """관측 생성. 이 함수 밖에서는 어댑터에 세계를 넘기지 않는다.
+
+    좌석 스펙 오버라이드(K-4, §4.1): `allowed_orders`·`max_orders`·`valid_ticks`를 주면 역할
+    기본값을 **덮어쓴다**. 기본값은 오늘 값 그대로이므로 기존 룰봇·기본 매치 동작은 바뀌지 않는다.
+    """
+    orders = _role_orders(role) if allowed_orders is None else allowed_orders
+    cap = max_orders_for(role) if max_orders is None else max_orders
+    valid = DEFAULT_VALID_TICKS[role] if valid_ticks is None else valid_ticks
     own = [
         u for u in world.units_of(side) if formation_id is None or u.formation_id == formation_id
     ]
@@ -341,7 +366,7 @@ def build_snapshot(
         formation_id=formation_id,
         tick=world.tick,
         phase=world.phase,
-        valid_until_tick=world.tick + (150 if role == "COMMANDER" else 10),
+        valid_until_tick=world.tick + valid,
         static_context_id=world.static_context_id(),
         own_units=tuple(
             UnitView(
@@ -374,7 +399,8 @@ def build_snapshot(
             for e in visible_events
         ),
         human_controlled=locks,
-        allowed_orders=_role_orders(role),
-        max_orders=max_orders_for(role),
+        allowed_orders=orders,
+        max_orders=cap,
         ontology=world.ontology,
+        baked=world.baked,
     )

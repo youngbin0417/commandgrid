@@ -16,6 +16,7 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
+from commandgrid.core.bake import bake
 from commandgrid.core.ids import sector
 from commandgrid.core.ontology import (
     NAVAL_WEAPON_ID,
@@ -111,14 +112,14 @@ def test_catalog_keeps_fire_and_jam_ranges() -> None:
 
 def test_naval_range_uses_catalog_gunline() -> None:
     catalog = DEFAULT_CATALOG
-    assert naval_in_range(sector(9, 9), catalog)
-    assert not naval_in_range(sector(10, 9), catalog)
+    assert naval_in_range(sector(9, 9), bake(catalog))
+    assert not naval_in_range(sector(10, 9), bake(catalog))
     # 출발선을 옮기면 판정이 따라 움직인다 — 상수가 아니라 데이터다.
     shifted = catalog.model_copy(
         update={"naval": catalog.naval.model_copy(update={"gunline_x": 3})}
     )
-    assert naval_in_range(sector(11, 9), shifted)  # 3 + 8 = 11 → 딱 사거리
-    assert not naval_in_range(sector(12, 9), shifted)
+    assert naval_in_range(sector(11, 9), bake(shifted))  # 3 + 8 = 11 → 딱 사거리
+    assert not naval_in_range(sector(12, 9), bake(shifted))
 
 
 def test_catalog_hash_is_stable_and_pinned() -> None:

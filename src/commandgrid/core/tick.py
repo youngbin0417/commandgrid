@@ -18,6 +18,7 @@ from .air import (
     sortie_downed,
     sortie_hit,
 )
+from .bake import BakedOntology
 from .balance import scale
 from .comms import Jammer, resolve_comms, worst_comms
 from .ids import Sector, Side
@@ -39,39 +40,42 @@ from .orders import (
 )
 from .snapshot import build_snapshot, merge_contacts, update_contacts
 from .supply import SupplyRoute, accrue_uptime, decay_interdiction
-from .terrain import ridge_shadow
+from .terrain import TerrainMap, ridge_shadow
 from .units import Unit, march_speed, unit_power
 from .world import Event, WorldState
 
 MOVE_TASKS = ("MOVE", "ATTACK", "WITHDRAW", "RECON", "RESUPPLY")
 
 
-def fire_reach(world: WorldState, unit: Unit, capability: Capability) -> int:
-    """부대가 그 능력으로 닿는 거리 — 카탈로그 + 지형 보정(§4.4). 능력이 없으면 0.
+def fire_reach(
+    baked: BakedOntology, terrain: TerrainMap, unit: Unit, capability: Capability
+) -> int:
+    """부대가 그 능력으로 닿는 거리 — bake 테이블 + 지형 보정(§4.4). 능력이 없으면 0.
 
-    판정(`orders.validate_order`)과 집행(여기)이 같은 값을 보도록 카탈로그를 한 번만 읽는다.
+    판정(`orders.validate_order`)과 집행(여기)이 같은 테이블을 본다. 카탈로그 조회는 없다(I-11).
     """
-    band = world.terrain.cell(unit.sector).band
-    return world.ontology.range_for(unit.kind, capability, band)
+    band = terrain.cell(unit.sector).band
+    return baked.reach(unit.kind, capability, band)
 
 
-def repair_bonus(world: WorldState, units: dict[str, Unit], route: SupplyRoute) -> int:
+def repair_bonus(
+    baked: BakedOntology, terrain: TerrainMap, units: dict[str, Unit], route: SupplyRoute
+) -> int:
     """MSR_REPAIR — 보급로 근처의 살아 있는 공병이 차단 피해 회복을 앞당긴다(§2.4).
 
-    능력·반경·세기·지형 효율은 모두 카탈로그에 있다. 공병이 없으면 0이라 기존 동작과 같다.
+    능력·반경·세기·지형 효율은 모두 bake 테이블에 있다. 공병이 없으면 0이라 기존 동작과 같다.
     """
-    spec = world.ontology.msr_repair
     for unit_id in sorted(units):
         unit = units[unit_id]
         if unit.side != route.side or unit.kind != "ENGINEER":
             continue
         if not unit.alive or unit.comms == "SEVERED":
             continue
-        if not route.near(unit.sector, spec.engineer_radius_sectors):
+        if not route.near(unit.sector, baked.msr_radius()):
             continue
-        band = world.terrain.cell(unit.sector).band
-        effectiveness = world.ontology.effectiveness_for("ENGINEER", "MSR_REPAIR", band)
-        return spec.bonus_per_tick * effectiveness // 1000
+        band = terrain.cell(unit.sector).band
+        effectiveness = baked.effectiveness("ENGINEER", "MSR_REPAIR", band)
+        return baked.msr_bonus_per_tick() * effectiveness // 1000
     return 0
 
 
@@ -110,7 +114,11 @@ def _event(
 
 
 def _apply_order(
-    order: Order, units: dict[str, Unit], sorties: list[Sortie], world: WorldState
+    order: Order,
+    units: dict[str, Unit],
+    sorties: list[Sortie],
+    world: WorldState,
+    baked: BakedOntology,
 ) -> tuple[dict[str, Unit], list[Sortie], list[Event]]:
     """수락된 명령을 부대 태스크로 반영. 즉시 효과(포격·재밍·소티)도 여기서 만든다."""
     events: list[Event] = []
@@ -119,11 +127,12 @@ def _apply_order(
         if (
             battery is None
             or battery.ammo < 50
-            or battery.sector.chebyshev(order.target) > fire_reach(world, battery, "INDIRECT_FIRE")
+            or battery.sector.chebyshev(order.target)
+            > fire_reach(baked, world.terrain, battery, "INDIRECT_FIRE")
         ):
             return units, sorties, events
-        damage_per_round = world.ontology.damage_for(battery.kind, "INDIRECT_FIRE")
-        ammo_per_round = world.ontology.ammo_cost_for(battery.kind, "INDIRECT_FIRE")
+        damage_per_round = baked.damage(battery.kind, "INDIRECT_FIRE")
+        ammo_per_round = baked.ammo_cost(battery.kind, "INDIRECT_FIRE")
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
                 continue
@@ -215,7 +224,7 @@ def _apply_order(
                             0,
                             hit.strength
                             - scale(
-                                order.rounds * world.ontology.naval_damage(),
+                                order.rounds * baked.naval_damage(),
                                 world.balance.naval_scale,
                             ),
                         ),
@@ -265,10 +274,12 @@ def _apply_order(
     return units, sorties, events
 
 
-def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
+def _damage(
+    attacker: Unit, defender: Unit, world: WorldState, baked: BakedOntology, purpose: str
+) -> int:
     """직접사격 피해(정수). 엄폐·공격 배율·피해 제수는 `BalanceProfile`이 정한다."""
     profile = world.balance
-    power = unit_power(attacker, world.ontology)
+    power = unit_power(attacker, baked)
     cover = scale(world.terrain.effect(defender.sector).cover, profile.cover_scale)
     roll = 700 + _roll(world.seed, world.tick, purpose, attacker.unit_id, defender.unit_id) % 600
     bonus = profile.fire_multiplier(attacker.side)
@@ -288,7 +299,11 @@ def _centroid(points: tuple[Sector, ...]) -> Sector:
 
 
 def _air_engagement(
-    world: WorldState, units: dict[str, Unit], sorties: list[Sortie], events: list[Event]
+    world: WorldState,
+    units: dict[str, Unit],
+    sorties: list[Sortie],
+    events: list[Event],
+    baked: BakedOntology,
 ) -> list[Sortie]:
     """P4b — 지상 SAM 대공 사격과 CAP 요격 (결정적 확률, §2.5·§4.6).
 
@@ -340,7 +355,7 @@ def _air_engagement(
         if engaged:
             # 교전 1틱 = 발사 1회. 여러 표적을 동시에 조준해도 탄은 한 발씩만 쓴다.
             firing = units[sam.unit_id]
-            cost = world.ontology.ammo_cost_for(sam.kind, "AIR_DEFENSE") or 1
+            cost = baked.ammo_cost(sam.kind, "AIR_DEFENSE") or 1
             units[sam.unit_id] = firing.model_copy(
                 update={
                     "ammo": max(0, firing.ammo - cost),
@@ -387,14 +402,14 @@ def _air_engagement(
     return [by_id[key] for key in sorted(by_id)]
 
 
-def _advance(unit: Unit, world: WorldState) -> Unit:
+def _advance(unit: Unit, world: WorldState, baked: BakedOntology) -> Unit:
     if unit.waypoint is None or unit.task not in MOVE_TASKS or unit.fuel == 0:
         return unit
     if unit.sector == unit.waypoint:
         done = "DEFEND" if unit.task in ("MOVE", "ATTACK") else "HOLD"
         return unit.model_copy(update={"task": done, "waypoint": None, "move_progress": 0})
     effect = world.terrain.effect(unit.sector)
-    progress = unit.move_progress + march_speed(unit, effect.movement, world.ontology)
+    progress = unit.move_progress + march_speed(unit, effect.movement, baked)
     position = unit.sector
     fuel = unit.fuel
     while progress >= 1000 and position != unit.waypoint:
@@ -421,6 +436,8 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
     → P5 탐지/목표 → P6 국면·종료 → P7 해시
     """
     tick = world.tick
+    #: 핫패스의 유일한 온톨로지 출처 — 카탈로그 조회는 없다(I-11).
+    baked = world.baked
     events: list[Event] = []
     units = {u.unit_id: u for u in world.units}
     jammers = list(world.jammers)
@@ -438,7 +455,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
         terrain=world.terrain,
-        ontology=world.ontology,
+        baked=world.baked,
     )
     for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
         side_ctx = ctx.model_copy(
@@ -474,8 +491,8 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                     jammer_id=order.unit_id,
                     side=order.side,
                     sector=order.target,
-                    radius=world.ontology.jamming.radius_sectors,
-                    strength=world.ontology.jamming.strength,
+                    radius=baked.jam_radius(),
+                    strength=baked.jam_strength(),
                     expires_tick=tick + order.duration_ticks,
                 )
             )
@@ -484,13 +501,14 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
             units,
             sorties,
             world.model_copy(update={"units": tuple(units[k] for k in sorted(units))}),
+            baked,
         )
         events.extend(new_events)
 
     # P1 보급 — 차단 피해 감소, 보급로 복구(공병 MSR_REPAIR 가속), 인접 부대 재보급
     supply = []
     for route in world.supply:
-        repair = repair_bonus(world, units, route)
+        repair = repair_bonus(baked, world.terrain, units, route)
         route = accrue_uptime(decay_interdiction(route, 1 + repair), tick)
         supply.append(route)
         for unit_id in sorted(units):
@@ -557,14 +575,14 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
             unit = unit.model_copy(
                 update={"task": "WITHDRAW", "waypoint": home, "posture": "WITHDRAWING"}
             )
-        units[unit_id] = _advance(unit, world)
+        units[unit_id] = _advance(unit, world, baked)
 
     # P4 화력 — 직접사거리 교전. 결정적 난수로 피해를 계산한다
     for attacker_id in sorted(units):
         attacker = units[attacker_id]
         if not attacker.is_combat_effective():
             continue
-        reach = fire_reach(world, attacker, "DIRECT_FIRE")
+        reach = fire_reach(baked, world.terrain, attacker, "DIRECT_FIRE")
         if reach == 0 or attacker.ammo < 5:
             continue
         targets = [
@@ -578,7 +596,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         if not targets:
             continue
         target = min(targets, key=lambda d: (d.strength, d.unit_id))
-        damage = _damage(attacker, target, world, "direct_fire")
+        damage = _damage(attacker, target, world, baked, "direct_fire")
         units[target.unit_id] = target.model_copy(
             update={
                 "strength": max(0, target.strength - damage),
@@ -594,7 +612,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
             update={
                 "ammo": max(
                     0,
-                    attacker.ammo - world.ontology.ammo_cost_for(attacker.kind, "DIRECT_FIRE"),
+                    attacker.ammo - baked.ammo_cost(attacker.kind, "DIRECT_FIRE"),
                 ),
                 "rounds_fired": attacker.rounds_fired + 1,
             }
@@ -611,7 +629,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
 
     # P4b 항공 — 연료 소모, RTB, SAM 대공 교전, CAP 요격
     sorties = [burn_fuel(s) for s in sorties]
-    sorties = _air_engagement(world, units, sorties, events)
+    sorties = _air_engagement(world, units, sorties, events, baked)
 
     # P5 탐지·목표
     probe = world.model_copy(

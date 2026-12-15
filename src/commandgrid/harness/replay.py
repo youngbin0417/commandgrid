@@ -22,7 +22,8 @@ from typing import Any
 from ..core.orders import Order, parse_order
 from ..core.tick import step
 from ..core.units import HumanLock
-from ..core.world import WorldState
+from ..core.world import HASH_CONTRACT_VERSION, WorldState
+from ..scenarios import load_catalog_text
 from .artifacts import ArtifactStore
 from .runner import MatchConfig
 
@@ -59,6 +60,11 @@ def load_timeline(store: ArtifactStore) -> ReplayTimeline:
         record=False,
     )
     world = config.to_world()
+    # 리플레이는 **그 교전이 쓴 카탈로그**로 재생한다(H-5). 원문이 아티팩트에 있으면 코드의 현재
+    # 카탈로그 대신 그것을 쓴다 — 데이터가 바뀜 뒤에도 과거 교전이 자기 카탈로그로 재현된다.
+    recorded_ontology = store.read_ontology_text()
+    if recorded_ontology is not None:
+        world = world.model_copy(update={"ontology": load_catalog_text(recorded_ontology)})
 
     hash_entries: dict[int, str] = {
         int(entry["tick"]): str(entry["hash"]) for entry in hashes.get("entries", [])
@@ -168,20 +174,48 @@ class ReplayVerification:
 
 
 def verify_replay(store: ArtifactStore) -> ReplayVerification:
+    """해시 계약 v2 검증 — **순서가 곧 진단**이다(H-4).
+
+    ① 계약 버전 ② `ontology_hash` ③ `bake_hash` ④ 상태 해시 체인. 각 단계의 불일치는 다른
+    사유 문자열로 보고한다: 데이터가 달랐는지, bake 코드(엔진 수치 해석)가 달랐는지, 엔진
+    자체가 달랐는지.
+    """
+    manifest = store.read_json("manifest.json")
+    recorded_version = manifest.get("hash_contract_version")
+    if recorded_version != HASH_CONTRACT_VERSION:
+        return ReplayVerification(
+            ok=False,
+            checked_hashes=0,
+            ticks=0,
+            first_mismatch_tick=None,
+            expected=str(HASH_CONTRACT_VERSION),
+            actual=None if recorded_version is None else str(recorded_version),
+            reason="hash contract version mismatch",
+        )
+
     timeline = load_timeline(store)
     world = timeline.world
-    # 리플레이는 **같은 온톨로지 카탈로그**에서만 성립한다. 카탈로그가 바뀌면 사거리·전투력이 달라져
-    # 해시가 어긋나는데, 그 원인을 "해시 불일치"가 아니라 카탈로그 불일치로 알려 준다.
-    recorded = store.read_json("manifest.json").get("catalog_hash")
-    if recorded is not None and str(recorded) != world.catalog_hash:
+    recorded = manifest.get("ontology_hash", manifest.get("catalog_hash"))
+    if recorded is not None and str(recorded) != world.ontology_hash:
         return ReplayVerification(
             ok=False,
             checked_hashes=0,
             ticks=world.tick,
             first_mismatch_tick=world.tick,
             expected=str(recorded),
-            actual=world.catalog_hash,
-            reason="ontology catalog mismatch",
+            actual=world.ontology_hash,
+            reason="ontology_hash mismatch",
+        )
+    recorded_bake = manifest.get("ontology_bake_hash")
+    if recorded_bake is not None and str(recorded_bake) != world.bake_hash:
+        return ReplayVerification(
+            ok=False,
+            checked_hashes=0,
+            ticks=world.tick,
+            first_mismatch_tick=world.tick,
+            expected=str(recorded_bake),
+            actual=world.bake_hash,
+            reason="bake mismatch",
         )
     entries = timeline.hash_entries
     final_tick = timeline.final_tick

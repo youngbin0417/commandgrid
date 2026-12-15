@@ -104,7 +104,7 @@ class EvalRunner:
         self.spec.validate_for_run()
         decision = self._gate().evaluate(needs_real=self.spec.is_real)
         self.spec.validate_for_real()
-        budget = SuiteBudget(decision.max_usd_milli)
+        budget = SuiteBudget(decision.max_usd_micro)
         matchups = self.spec.expanded_matchups()
         if any(matchup.human == "scripted" for matchup in matchups) and not self.spec.record:
             raise ValueError(
@@ -127,14 +127,14 @@ class EvalRunner:
                     break
                 for a_side in self.spec.seats_for(matchup):
                     try:
-                        budget.assert_can_start(projected_milli=last_cost)
+                        budget.assert_can_start(projected_micro=last_cost)
                     except BudgetExhausted:
                         halted_here = True
                         budget.mark_stopped()
                         break
                     row = self._run_one(matchup, seed, a_side, budget)
-                    budget.charge(row.cost_usd_milli)
-                    last_cost = row.cost_usd_milli
+                    budget.charge(row.cost_usd_micro)
+                    last_cost = row.cost_usd_micro
                     spent_rows.append(row)
                     rows.append(row)
                     if self.on_match is not None:
@@ -291,6 +291,9 @@ class EvalRunner:
             budget=BudgetSpec(
                 max_calls_per_side=self.spec.budget.max_calls_per_side,
                 max_cost_usd_per_side=self._per_side_cap(budget),
+                price_usd_micro_per_1k_in=self.spec.budget.price_usd_micro_per_1k_in,
+                price_usd_micro_per_1k_out=self.spec.budget.price_usd_micro_per_1k_out,
+                price_usd_micro_per_1k_in_cached=self.spec.budget.price_usd_micro_per_1k_in_cached,
                 price_usd_milli_per_1k_in=self.spec.budget.price_usd_milli_per_1k_in,
                 price_usd_milli_per_1k_out=self.spec.budget.price_usd_milli_per_1k_out,
                 price_usd_milli_per_1k_in_cached=self.spec.budget.price_usd_milli_per_1k_in_cached,
@@ -314,10 +317,10 @@ class EvalRunner:
         """매치 하나가 스위트 예산을 통째로 먹지 않게 진영 상한을 건다(남은 예산의 절반)."""
         if self.spec.budget.max_cost_usd_per_side is not None:
             return self.spec.budget.max_cost_usd_per_side
-        remaining = budget.remaining_milli
+        remaining = budget.remaining_micro
         if remaining is None:
             return None
-        return round(max(remaining, 1) / 2000, 6)
+        return round(max(remaining, 1) / 2_000_000, 6)
 
     def _notes(self, real: bool, rows: Sequence[MatchRow] = ()) -> list[str]:
         notes: list[str] = []
@@ -340,8 +343,8 @@ class EvalRunner:
             )
         if real:
             notes.append(
-                "단가는 `[budget]` 단가표(1/1000 USD 정수)로 계산했다. `cost_usd_milli`가 정수 "
-                "밀리달러라 싼 모델은 상한(보수적) 단가를 쓴다 — 실제 지출은 이 값 이하다."
+                "단가는 `[budget]` 단가표(마이크로 USD 정수)로 계산했다. `cost_usd_micro`가 "
+                "1e-6 USD 정수라 $1/M보다 싼 모델도 0으로 접히지 않는다(SD-7)."
             )
         return notes
 

@@ -9,11 +9,12 @@
 | [`BALANCE.md`](./BALANCE.md) | 밸런스 계수 변경 기록 (P1-8 게이트 근거·측정값) |
 | `design/VERIFICATION.md` | Phase 0 계약 검증 기록 (20/20 통과) |
 | `src/commandgrid/` | 실행 코드 — 코어·시나리오·룰봇(1-A) + 하네스·서버·CLI(1-B-1) + LLM 어댑터(Phase 2) + 온톨로지 카탈로그(PR #6) |
-| `src/commandgrid/data/ontology.json` | 병종·무기·능력·상성·제약 카탈로그 (엔진 수치의 출처) |
+| `src/commandgrid/data/ontology.json` | 병종·무기·능력·상성·제약 카탈로그 (엔진 수치의 출처, `core/bake.py`가 컴파일) |
+| `docs/design/self-evolving-agent-league.md` | Phase 4 설계서 v0.3 (단일 C2·COP·COA·MOE·게이트) |
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 + 온톨로지 카탈로그)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-0 계약)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -31,6 +32,21 @@
   prefix에 카탈로그 요약이 들어가 모델이 `WRONG_PLATFORM`·`OUT_OF_RANGE`를 덜 낸다.
 - **두 번째 시나리오(`sc-ridge-defense-01` 「산악 능선 방어전」)** — 같은 카탈로그·같은 엔진으로
   방향을 뒤집은 전장. 엔진에 시나리오별 분기가 없다는 증거다.
+- **P4-0 코어 계약(PR #8)** — 지휘 에이전트 자가성장(Phase 4)의 첫 단계. 세 가지 계약을 먼저 세웠다.
+  - **`core/bake.py`** — 카탈로그를 교전 시작에 **한 번** 컴파일한 정수 테이블(`BakedOntology`).
+    `step()`·명령 판정·관측 판정은 카탈로그를 조회하지 않고 이 테이블만 읽는다(I-11). 강제는
+    **bake 가드 테스트**: 카탈로그 조회 메서드를 전부 예외로 만든 채 1,000틱 + 판정 200건을 완주한다.
+    실측 조회 수 **522/틱 → 0**, `step()` 0.90 → 0.80 ms, `state_hash()` 1.46 → 1.29 ms.
+  - **해시 계약 v2** — `state_hash` 입력이 상태 본문 + `ontology_hash` + `bake_hash` +
+    `hash_contract_version=2`이다. 카탈로그 본문(약 8 KB)은 해시 입력에서 빠져 해시 입력이 75.8 KB →
+    67.8 KB로 줄었다. 교전 아티팩트는 `runs/{id}/ontology.json`에 **자기 카탈로그 원문**을 남기고,
+    `verify_replay`는 ① 계약 버전 → ② `ontology_hash` → ③ `bake_hash` → ④ 해시 체인 순으로
+    **사유를 분리해** 검증한다.
+  - **micro-USD(SD-7)** — 비용 정밀도를 1e-6 USD로 올렸다(`cost_usd_micro`, `price_usd_micro_per_1k_*`).
+    $0.14/M 모델(140 µUSD/1k)이 밀리 단위에서 0으로 접히던 문제가 사라졌다. `cost_usd_milli`는 표시용
+    파생값으로 남긴다.
+  - 좌석 스펙 오버라이드 경로(`allowed_orders`·`max_orders`≤12·`valid_ticks`)를 열되 **기본값은 그대로**
+    — 단일 C2 좌석(P4-2)이 이 경로를 쓴다. 해시 기준선(`golden/*.json`)은 계약 v2로 한 번 갱신했다.
 - **LLM 어댑터(`agents/llm.py`)** — `AsyncOpenAI(base_url, api_key)` 하나로 **OpenAI 호환이면
   무엇이든** 설정만 바꿔 꽂는다(D-4). 코드에 제공자 이름은 없다. 정적 prefix는 경기 내내 바이트가
   같아 prompt caching이 히트하고, 응답 형식이 깨지면 1회 재요청, 데드라인을 넘기면 그 관측만

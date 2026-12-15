@@ -27,10 +27,10 @@ evidence = "T2"
 
 [budget]
 max_usd = 0.08
-#: 단가는 1/1000 USD 정수다. `cost_usd_milli`가 정수 밀리달러라 싼 모델은 **상한 단가**를 쓴다
-#: (여기서는 1 milli/1k ≈ $1/M). 실제 지출은 이 값 이하이고, 토큰 수는 리포트에 그대로 남는다.
-price_usd_milli_per_1k_in = 1
-price_usd_milli_per_1k_out = 1
+#: 단가는 **마이크로 USD 정수**(1e-6 / 1k 토큰)다(SD-7). 여기서는 상한(보수적) 단가 1000 µUSD/1k
+#: ≈ $1/M를 쓴다 — 실제 지출은 이 값 이하이고, 토큰 수는 리포트에 그대로 남는다.
+price_usd_micro_per_1k_in = 1000
+price_usd_micro_per_1k_out = 1000
 max_calls_per_side = 40
 
 [[matchup]]

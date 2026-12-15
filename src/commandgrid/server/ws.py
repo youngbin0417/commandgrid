@@ -210,7 +210,7 @@ def threat_rings(
     world: WorldState, *, side: Side = "BLUE", view: View = "spectator"
 ) -> list[dict[str, Any]]:
     """방공 위협권(SAM 관측 반경). 화면이 반경을 계산하지 않도록 서버가 값을 준다."""
-    radius = world.ontology.sensor_range("SAM")
+    radius = world.baked.sensor_of("SAM")
     rings: list[dict[str, Any]] = [
         {
             "side": unit.side,

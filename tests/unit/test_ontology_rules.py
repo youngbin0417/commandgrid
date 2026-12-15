@@ -72,7 +72,7 @@ def _jam(unit_id: str, target: Any) -> JamOrder:
 
 def test_support_fire_requires_indirect_fire_capability(world: Any) -> None:
     ctx = _ctx(world)
-    assert ctx.ontology.has_capability("ARTILLERY", "INDIRECT_FIRE")
+    assert ctx.baked is not None and ctx.baked.has("ARTILLERY", "INDIRECT_FIRE")
     assert validate_order(ctx, _support_fire("BLU-ART-101", sector(10, 9))).accepted
     # 보급·보병은 간접화력 능력이 없다 — 병종 이름 비교가 아니라 능력 판정이다.
     for unit_id in ("BLU-SUP-101", "BLU-INF-101"):
@@ -139,7 +139,7 @@ def _cut_route(world: Any, amount: int = 600) -> SupplyRoute:
 def test_engineer_near_the_msr_accelerates_repair(world: Any) -> None:
     cut = _cut_route(world)
     units = {unit.unit_id: unit for unit in world.units}
-    bonus = repair_bonus(world, units, cut)
+    bonus = repair_bonus(world.baked, world.terrain, units, cut)
     assert bonus == world.ontology.msr_repair.bonus_per_tick
     assert decay_interdiction(cut, 1 + bonus).throughput > decay_interdiction(cut, 1).throughput
 
@@ -148,14 +148,14 @@ def test_no_repair_bonus_without_an_engineer_that_can_reach(world: Any) -> None:
     cut = _cut_route(world)
     units = {unit.unit_id: unit for unit in world.units}
     far = units["BLU-ENG-101"].model_copy(update={"sector": sector(20, 9)})
-    assert repair_bonus(world, {**units, "BLU-ENG-101": far}, cut) == 0
+    assert repair_bonus(world.baked, world.terrain, {**units, "BLU-ENG-101": far}, cut) == 0
     silent = units["BLU-ENG-101"].model_copy(update={"comms": "SEVERED"})
-    assert repair_bonus(world, {**units, "BLU-ENG-101": silent}, cut) == 0
+    assert repair_bonus(world.baked, world.terrain, {**units, "BLU-ENG-101": silent}, cut) == 0
     dead = units["BLU-ENG-101"].model_copy(update={"strength": 0})
-    assert repair_bonus(world, {**units, "BLU-ENG-101": dead}, cut) == 0
+    assert repair_bonus(world.baked, world.terrain, {**units, "BLU-ENG-101": dead}, cut) == 0
     # 다른 진영 공병은 우리 보급로를 고치지 않는다.
     enemy = units["BLU-ENG-101"].model_copy(update={"side": "RED"})
-    assert repair_bonus(world, {**units, "BLU-ENG-101": enemy}, cut) == 0
+    assert repair_bonus(world.baked, world.terrain, {**units, "BLU-ENG-101": enemy}, cut) == 0
 
 
 def test_repair_bonus_is_weaker_on_a_ridge(world: Any) -> None:
@@ -175,7 +175,7 @@ def test_repair_bonus_is_weaker_on_a_ridge(world: Any) -> None:
     units = {unit.unit_id: unit for unit in world.units}
     units[engineer.unit_id] = engineer
     assert world.terrain.cell(engineer.sector).band == "RIDGE"
-    bonus = repair_bonus(world, units, cut)
+    bonus = repair_bonus(world.baked, world.terrain, units, cut)
     assert bonus == world.ontology.msr_repair.bonus_per_tick * 600 // 1000
     assert bonus < world.ontology.msr_repair.bonus_per_tick
 
@@ -185,5 +185,5 @@ def test_zero_interdiction_makes_repair_a_no_op(world: Any) -> None:
     route = world.route_of("BLUE")
     assert route is not None and route.segments[0].interdiction == 0
     units = {unit.unit_id: unit for unit in world.units}
-    bonus = repair_bonus(world, units, route)
+    bonus = repair_bonus(world.baked, world.terrain, units, route)
     assert decay_interdiction(route, 1 + bonus) == decay_interdiction(route, 1)
