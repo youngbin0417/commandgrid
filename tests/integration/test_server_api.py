@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -227,20 +229,24 @@ def test_two_matches_same_seed_reach_same_hash(tmp_path: Path) -> None:
 
 
 def test_config_advertises_agent_selectors(client: TestClient) -> None:
+    """선택자는 제공자 이름이 아니라 `llm[:MODEL][@BASE_URL]` 하나다(D-4)."""
     payload = client.get("/config").json()
     agents = payload["agents"]
     assert agents["adapters"] == ["rulebot", "llm"]
-    assert any(selector.startswith("openai:") for selector in agents["selectors"])
-    assert set(agents["provider_ready"]) == {
-        "deepseek",
-        "muse",
-        "ollama",
-        "openai",
-        "openrouter",
-        "vllm",
-    }
-    # 가용성만 알리고 키 값은 절대 내보내지 않는다(N-13).
-    assert all(isinstance(value, bool) for value in agents["provider_ready"].values())
+    assert agents["selectors"] == ["rulebot", "llm", "llm:MODEL", "llm:MODEL@BASE_URL"]
+    assert set(agents["env_names"]) == {"base_url", "api_key", "model"}
+    assert agents["env_names"]["base_url"][0] == "CG_BLUE_LLM_BASE_URL"
+    assert "CG_LLM_API_KEY" in agents["env_names"]["api_key"]
+    # 채워졌는지만 알리고 키 값은 절대 내보내지 않는다(N-13).
+    assert set(agents["ready"]) == {"BLUE", "RED"}
+    assert all(isinstance(value, bool) for value in agents["ready"].values())
+
+    body = json.dumps(agents)
+    assert "http://" not in body and "sk-" not in body
+    for name in ("CG_LLM_BASE_URL",):
+        value = os.environ.get(name)
+        if value:
+            assert value not in body
 
 
 def test_create_match_with_bad_agent_selector_is_400(client: TestClient) -> None:
@@ -252,10 +258,18 @@ def test_create_match_with_bad_agent_selector_is_400(client: TestClient) -> None
 def test_create_match_with_unconfigured_llm_is_400(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("CG_ACME_API_KEY", raising=False)
+    for name in (
+        "CG_LLM_API_KEY",
+        "CG_BLUE_LLM_API_KEY",
+        "CG_BLUE_LLM_BASE_URL",
+        "CG_LLM_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
     response = client.post(
         "/matches",
-        json={"blue_agent": "acme:some-model", "auto_start": False, "record": False},
+        json={"blue_agent": "llm:some-model", "auto_start": False, "record": False},
     )
     assert response.status_code == 400
-    assert "CG_ACME_BASE_URL" in response.text  # 어떤 환경변수가 비었는지 알려 준다
+    assert "CG_LLM_API_KEY" in response.text  # 어떤 환경변수가 비었는지 알려 준다

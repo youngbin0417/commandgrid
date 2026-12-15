@@ -23,10 +23,10 @@
 - **웹(`web/`)** — Canvas 2D 전술 지도(지형·MSR·목표·부대·접촉·항공·효과), 지휘 패널에서
   이동/공격/방어/포격/보급/재밍/정찰/철수/사수 명령과 부대 잠금, 매치 컨트롤, 리플레이 타임라인과
   AI 의사결정·이벤트·비용 패널. 프레임워크 없음, 규칙 계산 없음(N-18).
-- **LLM 어댑터(`agents/llm.py`)** — `AsyncOpenAI(base_url, api_key)` 하나로 OpenAI·DeepSeek·
-  OpenRouter·사내 vLLM·Ollama를 **설정만 바꿔** 꽂는다(D-4). 정적 prefix는 경기 내내 바이트가 같아
-  prompt caching이 히트하고, 응답 형식이 깨지면 1회 재요청, 데드라인을 넘기면 그 관측만 버린다
-  (엔진은 기다리지 않는다). 토큰·캐시 히트·비용·지연·폐기 수가 `metrics.json`에 남는다.
+- **LLM 어댑터(`agents/llm.py`)** — `AsyncOpenAI(base_url, api_key)` 하나로 **OpenAI 호환이면
+  무엇이든** 설정만 바꿔 꽂는다(D-4). 코드에 제공자 이름은 없다. 정적 prefix는 경기 내내 바이트가
+  같아 prompt caching이 히트하고, 응답 형식이 깨지면 1회 재요청, 데드라인을 넘기면 그 관측만
+  버린다(엔진은 기다리지 않는다). 토큰·캐시 히트·비용·지연·폐기 수가 `metrics.json`에 남는다.
 
 ```bash
 uv sync
@@ -70,36 +70,70 @@ make check                           # lint + typecheck + test
 
 ### LLM 지휘관 꽂기 (Phase 2)
 
-모델은 코드가 아니라 설정이 고른다. 키는 `.env`에만 넣고(`.env.example`은 이름만), 아래 중 하나를 쓴다.
+모델은 코드가 아니라 설정이 고른다. **선택자는 `rulebot` 또는 `llm[:MODEL][@BASE_URL]` 하나**이고,
+엔드포인트·키·모델은 `.env`에서 온다(`.env.example`은 이름만). 코드에는 제공자 이름이 없다(D-4).
 
 ```bash
-# 1) 선택자 하나로 진영의 사령관·부대장을 바꾼다 (PROVIDER:MODEL[@BASE_URL])
-#    PROVIDER는 환경변수 접두사만 고른다: deepseek → CG_DEEPSEEK_BASE_URL / CG_DEEPSEEK_API_KEY
-uv run cg match run --config match.toml --blue-agent openai:gpt-4o-mini --red-agent rulebot \
+# 엔드포인트·모델·키는 환경변수로 (공통 또는 진영별)
+#   CG_LLM_BASE_URL / CG_LLM_API_KEY / CG_LLM_MODEL
+#   CG_BLUE_LLM_* / CG_RED_LLM_* (있으면 공통보다 우선)
+
+# 1) 선택자 하나로 진영의 사령관·부대장을 바꾼다
+uv run cg match run --config match.toml --blue-agent llm:MODEL --red-agent rulebot \
   --speed 1 --pacing-ms 20 --ticks 3000
 
-# 2) 로컬 vLLM·Ollama는 엔드포인트를 직접 준다 (키 없이도 된다)
-uv run cg match run --config match.toml --blue-agent ollama:qwen3@http://127.0.0.1:11434/v1 \
+# 2) 모델 이름은 환경변수가 고른다 (CG_LLM_MODEL)
+uv run cg match run --config match.toml --blue-agent llm --red-agent rulebot
+
+# 3) 엔드포인트까지 직접 준다 (로컬 서버는 키 없이도 된다)
+uv run cg match run --config match.toml --blue-agent llm:MODEL@http://127.0.0.1:8000/v1 \
   --speed 1 --pacing-ms 20 --ticks 3000
 
-# 3) 역할을 따로: 사령관만 LLM, 부대장은 룰봇
-uv run cg match run --config match.toml --blue-commander-agent openai:gpt-4o-mini
+# 4) 역할을 따로: 사령관만 LLM, 부대장은 룰봇
+uv run cg match run --config match.toml --blue-commander-agent llm:MODEL
 ```
 
-`match.toml`에 직접 적어도 같다.
+`match.toml`에 직접 적어도 같다(`base_url_env`는 **이름**만).
 
 ```toml
 [side.blue]
-commander = { adapter = "llm", model = "muse-ember-1.1", base_url_env = "CG_MUSE_BASE_URL" }
-battalion = { adapter = "llm", model = "deepseek-chat", base_url_env = "CG_DEEPSEEK_BASE_URL" }
+commander = { adapter = "llm", model = "MODEL-A", base_url_env = "CG_LLM_BASE_URL" }
+battalion = { adapter = "llm", model = "MODEL-B", base_url_env = "CG_LLM_BASE_URL" }
 ```
 
 - **`--speed 0`(가속)은 LLM과 함께 쓸 수 없다.** 판단 데드라인은 틱 단위라 가속 모드에서는 벽시계에서
   사라지고, 모든 관측이 조용히 타임아웃된다. 실행기가 이를 거부하고 `--speed 1 --pacing-ms 20`을 안내한다.
-- 웹/API도 같은 선택자를 쓴다: `POST /matches` 본문에 `"blue_agent": "openai:gpt-4o-mini"`, 가용
-  제공자는 `GET /config`의 `agents.provider_ready`(키 값이 아니라 채워졌는지 여부만)로 확인한다.
+- 웹/API도 같은 선택자를 쓴다: `POST /matches` 본문에 `"blue_agent": "llm:MODEL"`, 환경변수가
+  채워졌는지는 `GET /config`의 `agents.ready`(진영별 true/false)와 `agents.env_names`(이름만)로 확인한다.
+
+### Evals: 모델·룰봇을 같은 조건에서 비교하기 (Phase 3)
+
+```bash
+# T0 스위트 — 룰봇 + 스크립트 인간. LLM 호출 0회, 결정론적. 리포트를 evals/에 쓴다.
+make evals-t0
+#   = uv run cg eval run --matrix evals/smoke.toml --out evals --runs-dir runs/evals/t0
+
+# 한 매치업만, 진영을 바꿔 가며 비교 (엔드포인트·키·모델은 환경변수: CG_LLM_BASE_URL 등)
+uv run cg eval compare --a llm:MODEL --b rulebot --seeds 7-10 --ticks 3000 \
+  --allow-real --max-usd 0.05 --out runs/evals/compare
+
+# `[T2]` 게이트 — 실측은 플래그와 상한 없이는 **코드가 거부**한다(AGENTS §6.5)
+set -a && . ./.env && set +a
+CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
+  --out runs/evals/t2 --runs-dir runs/evals/t2/runs
+```
+
+- 결과: `report.json`(기계) + `report.md`(사람, §8.4 5절 구조 + 표준 비교표). 승률에는 항상
+  **n·시드 범위·진영 스왑**이 붙고, Wilson 95% CI를 함께 쓴다.
+- 측정하지 않은 지표는 0이 아니라 `-`다. 지금은 `comms_resilience`(이벤트에 부대 ID가 없다)와
+  `friendly_fire_rate`(엔진에 오사 모델이 없다) 둘이다 — 모델 부재를 0%로 팔지 않는다.
+- 진영 스왑은 실제 좌석 배치다. 같은 에이전트끼리 붙는 자기 대전은 비교표에서 빼고 **좌석 승률**로
+  읽는다(좌석 편향 기준선).
+- 인간 개입은 스크립트 대역(`human = "scripted"`)으로 A/B를 돌린다. 실사람이 아니라는 사실은
+  리포트에 그대로 적힌다.
 
 **한계**: 룰봇 매치는 아직 4천~5천 틱에 전멸로 끝난다(45분 완주는 밸런스 후속 작업).
-LLM 어댑터의 검증은 로컬 스텁 모델과의 **연동(T0)**이다 — 실제 모델의 승률·토큰·지연은 아직
-측정하지 않았다(`[T2]`, `CG_ALLOW_REAL=1` + 예산 상한 필요). 이 저장소의 수치는 성능 주장이
-아니라 **구조 증거**다 — AGENTS §6.
+LLM 어댑터의 구조 검증은 로컬 스텁 모델과의 **연동(T0)**이고, 실 모델 수치는 `[T2]` 게이트
+(`CG_ALLOW_REAL=1` + `CG_MAX_USD`)를 통과한 `cg eval run`에서만 나온다. 80틱·2시드 게이트
+한 번으로는 승률을 주장하지 않는다(좌석 편향이 더 크다). 이 저장소의 수치는 성능 주장이 아니라
+조건이 붙은 **증거**다 — AGENTS §6, SPEC §8.5.

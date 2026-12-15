@@ -14,6 +14,10 @@ import typer
 import uvicorn
 
 from .core.ids import Side
+from .evals.gate import RealGate, RealGateError
+from .evals.matrix import SuiteBudgetSpec, SuiteSpec, parse_seeds, slug
+from .evals.report import SuiteReport, write_report
+from .evals.runner import EvalRunner
 from .harness.artifacts import ArtifactStore, render_report
 from .harness.replay import verify_replay
 from .harness.runner import (
@@ -21,6 +25,7 @@ from .harness.runner import (
     RED,
     SCENE_KINDS,
     MatchConfig,
+    MatchConfigError,
     MatchRunner,
     apply_agent_selectors,
     merge_agent_spec,
@@ -34,8 +39,10 @@ PACKAGE = "commandgrid"
 app = typer.Typer(help="CommandGrid — 결정론적 실시간 C2 워게임", no_args_is_help=True)
 match_app = typer.Typer(help="매치 생성·실행·서빙", no_args_is_help=True)
 replay_app = typer.Typer(help="리플레이 검증", no_args_is_help=True)
+eval_app = typer.Typer(help="Evals — 모델·룰봇 비교 스위트", no_args_is_help=True)
 app.add_typer(match_app, name="match")
 app.add_typer(replay_app, name="replay")
+app.add_typer(eval_app, name="eval")
 
 
 def _load_config(config: Path) -> MatchConfig:
@@ -111,7 +118,7 @@ def match_new(
     config: Annotated[Path, typer.Option("--config", "-c", help="match.toml 경로")],
     blue_agent: Annotated[
         str | None,
-        typer.Option("--blue-agent", help="BLUE 어댑터 선택자(rulebot, openai:gpt-4o-mini, ...)"),
+        typer.Option("--blue-agent", help="BLUE 어댑터 선택자(rulebot | llm[:MODEL][@BASE_URL])"),
     ] = None,
     red_agent: Annotated[str | None, typer.Option("--red-agent", help="RED 어댑터 선택자")] = None,
 ) -> None:
@@ -163,7 +170,7 @@ def match_run(
         str | None,
         typer.Option(
             "--blue-agent",
-            help="BLUE 사령관·부대장 선택자: rulebot | PROVIDER:MODEL[@BASE_URL]",
+            help="BLUE 사령관·부대장 선택자: rulebot | llm[:MODEL][@BASE_URL]",
         ),
     ] = None,
     red_agent: Annotated[
@@ -311,3 +318,356 @@ def report(run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")]) 
         render_report(manifest=manifest, result=result, metrics=metrics, scenes=scenes)
     )
     typer.echo(f"report rewritten: {path}")
+
+
+# ---------- Evals (SPEC §8) ----------
+
+#: CLI에서 `--seeds`·`--tournament`를 받을 때 쓰는 기본값(SPEC §8.1 n = 20).
+DEFAULT_SEEDS = "7-26"
+
+
+def _matchup_payload(
+    *,
+    name: str,
+    blue: str,
+    red: str,
+    human: str | None = None,
+    human_side: str | None = None,
+    human_at: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"name": name, "blue": blue.strip(), "red": red.strip()}
+    if human is not None:
+        payload["human"] = human
+    if human_side is not None:
+        payload["human_side"] = human_side.upper()
+    if human_at is not None:
+        payload["human_at_ticks"] = [int(part) for part in human_at.split(",") if part.strip()]
+    return payload
+
+
+def _build_suite(
+    *,
+    matrix: Path | None,
+    blue_agent: str | None,
+    red_agent: str | None,
+    tournament: str | None,
+    seeds: str | None,
+    ticks: int | None,
+    beachhead_ticks: int | None,
+    swap: bool | None,
+    human: str | None,
+    human_side: str | None,
+    human_at: str | None,
+    speed: float | None,
+    pacing_ms: int | None,
+    evidence: str | None,
+    real: bool | None,
+    max_usd: float | None,
+    price_in: int | None,
+    price_out: int | None,
+    suite_id: str | None,
+) -> SuiteSpec:
+    """매트릭스 TOML 위에 CLI 인자를 입힌다. 우선순위는 CLI > 파일 > 기본값."""
+    base = SuiteSpec.from_toml(matrix) if matrix is not None else SuiteSpec()
+    data = base.model_dump()
+    if suite_id is not None:
+        data["id"] = suite_id
+    if seeds is not None:
+        data["seeds"] = list(parse_seeds(seeds))
+    if ticks is not None:
+        data["ticks"] = ticks
+    if beachhead_ticks is not None:
+        data["beachhead_ticks"] = beachhead_ticks
+    if swap is not None:
+        data["swap"] = swap
+    if speed is not None:
+        data["speed"] = speed
+    if pacing_ms is not None:
+        data["pacing_ms"] = pacing_ms
+    if evidence is not None:
+        data["evidence"] = evidence
+    if real is not None:
+        data["real"] = real
+    if tournament is not None:
+        data["tournament"] = [agent.strip() for agent in tournament.split(",") if agent.strip()]
+        data["matchups"] = []
+    elif blue_agent is not None or red_agent is not None:
+        blue = blue_agent or "rulebot"
+        red = red_agent or "rulebot"
+        data["matchups"] = [
+            _matchup_payload(
+                name=f"{slug(blue, limit=18)}-vs-{slug(red, limit=18)}",
+                blue=blue,
+                red=red,
+                human=human,
+                human_side=human_side,
+                human_at=human_at,
+            )
+        ]
+    elif human is not None or human_side is not None or human_at is not None:
+        data["matchups"] = [
+            {
+                **matchup,
+                "human": human if human is not None else matchup["human"],
+                "human_side": (human_side or str(matchup["human_side"])).upper(),
+                "human_at_ticks": (
+                    [int(part) for part in human_at.split(",") if part.strip()]
+                    if human_at is not None
+                    else matchup["human_at_ticks"]
+                ),
+            }
+            for matchup in base.model_dump()["matchups"]
+        ]
+    if not data["matchups"] and not data["tournament"]:
+        data["matchups"] = [
+            _matchup_payload(name="rulebot-vs-rulebot", blue="rulebot", red="rulebot")
+        ]
+    budget = dict(data["budget"])
+    if max_usd is not None:
+        budget["max_usd"] = max_usd
+    if price_in is not None:
+        budget["price_usd_milli_per_1k_in"] = price_in
+    if price_out is not None:
+        budget["price_usd_milli_per_1k_out"] = price_out
+    data["budget"] = SuiteBudgetSpec.model_validate(budget).model_dump()
+    return SuiteSpec.model_validate(data)
+
+
+def _winner_label(row: Any) -> str:
+    """승자를 좌석까지 붙여 보여 준다 — 자기 대전에서 `rulebot`만 보이면 어느 쪽인지 모른다."""
+    if row.winner_side is None:
+        return "draw"
+    return f"{row.winner_agent}@{row.winner_side}"
+
+
+def _ci_text(low: float, high: float) -> str:
+    return f"{low:.2f}-{high:.2f}"
+
+
+def _echo_report(report: SuiteReport, *, json_path: Path, md_path: Path) -> None:
+    """스위트 요약표. 수치 옆에 항상 n·시드·스왑을 붙인다(AGENTS §6.1)."""
+    meta = report.meta
+    typer.echo(
+        f"suite {meta.suite_id}  [{meta.evidence}]  scenario {meta.scenario}"
+        f"  seeds {meta.seed_range} (n={meta.n_seeds})  swap={'yes' if meta.swap else 'no'}"
+    )
+    typer.echo(
+        f"ticks {meta.ticks}  speed {meta.speed:g}  human {meta.human_track}"
+        f"  real={'yes' if report.gate.real else 'no'}"
+        f"  budget {report.budget.spent_usd:.4f}/{report.budget.limit_usd or '—'} USD"
+        f"  wall {meta.duration_wall_seconds:.1f}s"
+    )
+    header = (
+        f"{'matchup':<32} {'n':>3} {'A wins':>6} {'B wins':>6} {'draw':>4} "
+        f"{'win_rate(A)':>16} {'ticks':>7} {'valid':>6} {'tokens_in':>9} "
+        f"{'cache':>5} {'lat_ms':>7} {'cost':>8}"
+    )
+    typer.echo(header)
+    typer.echo("-" * len(header))
+    for summary in report.matchups:
+        if summary.n == 0:
+            typer.echo(f"{summary.name:<32} {0:>3} (budget stop — not run)")
+            continue
+        typer.echo(
+            f"{summary.name:<32} {summary.n:>3} {summary.wins.get(summary.a_agent, 0):>6} "
+            f"{summary.wins.get(summary.b_agent, 0):>6} {summary.draws:>4} "
+            f"{summary.a_win_rate:>7.2f} "
+            f"({_ci_text(summary.a_win_rate_ci.low, summary.a_win_rate_ci.high)})"
+            f" {summary.ticks.mean or 0:>7.0f} {summary.order_validity.mean or 0:>6.3f} "
+            f"{summary.tokens_in:>9} {summary.cache_hit_ratio:>5.2f} "
+            f"{summary.model_latency_ms_avg:>7.0f} {summary.cost_usd:>8.4f}"
+        )
+    for note in report.notes:
+        typer.echo(f"note  {note}")
+    typer.echo(f"report  {json_path}")
+    typer.echo(f"report  {md_path}")
+
+
+@eval_app.command("run")
+def eval_run(
+    matrix: Annotated[
+        Path | None, typer.Option("--matrix", "-m", help="스위트 TOML (evals/smoke.toml)")
+    ] = None,
+    blue_agent: Annotated[
+        str | None,
+        typer.Option("--blue-agent", help="BLUE 선택자(rulebot | llm[:MODEL][@BASE_URL])"),
+    ] = None,
+    red_agent: Annotated[str | None, typer.Option("--red-agent", help="RED 선택자")] = None,
+    tournament: Annotated[
+        str | None, typer.Option("--tournament", help="참가자 목록(쉼표) — 모든 짝을 양 좌석으로")
+    ] = None,
+    seeds: Annotated[
+        str | None, typer.Option(help="시드: '7-26' 또는 '7,8,9' (기본 7-26 = n 20)")
+    ] = None,
+    ticks: Annotated[int | None, typer.Option(help="틱 상한(기본 27000)")] = None,
+    beachhead_ticks: Annotated[
+        int | None, typer.Option("--beachhead-ticks", help="상륙 국면 길이(짧은 게이트는 압축)")
+    ] = None,
+    swap: Annotated[
+        bool | None, typer.Option("--swap/--no-swap", help="진영 스왑(기본 켜짐)")
+    ] = None,
+    human: Annotated[
+        str | None, typer.Option(help="인간 트랙: none | scripted (스크립트 파일럿)")
+    ] = None,
+    human_side: Annotated[str | None, typer.Option("--human-side", help="BLUE | RED")] = None,
+    human_at: Annotated[
+        str | None, typer.Option("--human-at", help="개입 틱(쉼표). 예: 60,240")
+    ] = None,
+    speed: Annotated[float | None, typer.Option(help="배속(0=가속, LLM은 1 이상)")] = None,
+    pacing_ms: Annotated[
+        int | None, typer.Option("--pacing-ms", help="틱 하나의 벽시계 ms")
+    ] = None,
+    allow_real: Annotated[
+        bool, typer.Option("--allow-real", help="실 모델 호출 허용(CG_ALLOW_REAL=1과 같다)")
+    ] = False,
+    max_usd: Annotated[
+        float | None, typer.Option("--max-usd", help="스위트 지출 상한(USD). 실측은 필수")
+    ] = None,
+    evidence: Annotated[
+        str | None, typer.Option(help="증거 등급 T0 | T2 (T2는 실측 + 게이트 통과만)")
+    ] = None,
+    real: Annotated[
+        bool | None,
+        typer.Option("--real/--stub", help="실 모델인가(스텁 엔드포인트 테스트는 --stub)"),
+    ] = None,
+    price_in: Annotated[
+        int | None, typer.Option("--price-in", help="입력 단가(1/1000 USD / 1k 토큰)")
+    ] = None,
+    price_out: Annotated[
+        int | None, typer.Option("--price-out", help="출력 단가(1/1000 USD / 1k 토큰)")
+    ] = None,
+    suite_id: Annotated[str | None, typer.Option("--suite-id", help="스위트 이름")] = None,
+    out: Annotated[Path, typer.Option("--out", help="리포트 디렉터리")] = Path("evals"),
+    runs_dir: Annotated[Path, typer.Option("--runs-dir", help="매치 아티팩트 루트")] = Path(
+        "runs/evals"
+    ),
+    as_json: Annotated[bool, typer.Option("--json", help="리포트 JSON을 출력")] = False,
+) -> None:
+    """스위트(매치업 x 시드 x 좌석)를 돌리고 `report.json`·`report.md`를 쓴다."""
+    spec = _build_suite(
+        matrix=matrix,
+        blue_agent=blue_agent,
+        red_agent=red_agent,
+        tournament=tournament,
+        seeds=seeds,
+        ticks=ticks,
+        beachhead_ticks=beachhead_ticks,
+        swap=swap,
+        human=human,
+        human_side=human_side,
+        human_at=human_at,
+        speed=speed,
+        pacing_ms=pacing_ms,
+        evidence=evidence,
+        real=real,
+        max_usd=max_usd,
+        price_in=price_in,
+        price_out=price_out,
+        suite_id=suite_id,
+    )
+    _execute_suite(
+        spec,
+        allow_real=allow_real,
+        out=out,
+        runs_dir=runs_dir,
+        matrix_label=None if matrix is None else str(matrix),
+        as_json=as_json,
+    )
+
+
+@eval_app.command("compare")
+def eval_compare(
+    a: Annotated[str, typer.Option("--a", help="A 선택자(rulebot | llm[:MODEL][@BASE_URL])")],
+    b: Annotated[str, typer.Option("--b", help="B 선택자")],
+    seeds: Annotated[str | None, typer.Option(help="시드: '7-26' 또는 '7,8,9'")] = None,
+    ticks: Annotated[int | None, typer.Option(help="틱 상한")] = None,
+    beachhead_ticks: Annotated[int | None, typer.Option("--beachhead-ticks")] = None,
+    swap: Annotated[bool | None, typer.Option("--swap/--no-swap")] = None,
+    human: Annotated[str | None, typer.Option(help="인간 트랙: none | scripted")] = None,
+    human_at: Annotated[str | None, typer.Option("--human-at")] = None,
+    speed: Annotated[float | None, typer.Option(help="배속(0=가속)")] = None,
+    pacing_ms: Annotated[int | None, typer.Option("--pacing-ms")] = None,
+    allow_real: Annotated[bool, typer.Option("--allow-real")] = False,
+    max_usd: Annotated[float | None, typer.Option("--max-usd")] = None,
+    evidence: Annotated[str | None, typer.Option(help="T0 | T2")] = None,
+    real: Annotated[bool | None, typer.Option("--real/--stub")] = None,
+    price_in: Annotated[int | None, typer.Option("--price-in")] = None,
+    price_out: Annotated[int | None, typer.Option("--price-out")] = None,
+    out: Annotated[Path, typer.Option("--out")] = Path("runs/evals/compare"),
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs/evals"),
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """A vs B 한 매치업만 진영을 바꿔 가며 돌리고 승률·효율을 비교한다."""
+    spec = _build_suite(
+        matrix=None,
+        blue_agent=a,
+        red_agent=b,
+        tournament=None,
+        seeds=seeds if seeds is not None else "7-10",
+        ticks=ticks,
+        beachhead_ticks=beachhead_ticks,
+        swap=swap,
+        human=human,
+        human_side=None,
+        human_at=human_at,
+        speed=speed,
+        pacing_ms=pacing_ms,
+        evidence=evidence,
+        real=real,
+        max_usd=max_usd,
+        price_in=price_in,
+        price_out=price_out,
+        suite_id=f"{slug(a, limit=18)}-vs-{slug(b, limit=18)}",
+    )
+    _execute_suite(
+        spec,
+        allow_real=allow_real,
+        out=out,
+        runs_dir=runs_dir,
+        matrix_label=None,
+        as_json=as_json,
+    )
+
+
+def _execute_suite(
+    spec: SuiteSpec,
+    *,
+    allow_real: bool,
+    out: Path,
+    runs_dir: Path,
+    matrix_label: str | None,
+    as_json: bool,
+) -> None:
+    """게이트 → 실행 → 리포트. 실패는 코드로 구분한다(2 = 게이트, 1 = 설정)."""
+    gate = RealGate.resolve(allow_real=True if allow_real else None)
+    runner = EvalRunner(
+        spec,
+        gate=gate,
+        runs_root=runs_dir,
+        suite_file=matrix_label,
+        out_label=str(out),
+        on_match=(
+            None
+            if as_json
+            else lambda row: typer.echo(
+                f"match {row.match_id:<28} seed {row.seed:>3} "
+                f"winner {_winner_label(row):<24}"
+                f" ticks {row.ticks:>6} validity {row.order_validity:.3f}"
+                f" cost {row.cost_usd:.4f}"
+            )
+        ),
+    )
+    try:
+        result = runner.run()
+    except RealGateError as exc:
+        typer.echo("실측 게이트에서 멈췄습니다.", err=True)
+        typer.echo(f"  {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except (ValueError, MatchConfigError) as exc:
+        typer.echo(f"설정 오류: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    json_path, md_path = write_report(result.report, out)
+    if as_json:
+        typer.echo(json.dumps(result.report.model_dump(mode="json"), ensure_ascii=False, indent=2))
+        return
+    _echo_report(result.report, json_path=json_path, md_path=md_path)

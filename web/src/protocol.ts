@@ -278,11 +278,14 @@ export interface ConfigResponse {
     auto_start: boolean;
   };
   speed_range: { min: number; max: number; accelerated: number };
-  /** 어댑터 선택자 힌트. `provider_ready`는 키 보유 여부가 아니라 환경변수 채움 여부다. */
+  /** 어댑터 선택자 힌트. 선택자는 `rulebot` 또는 `llm[:MODEL][@BASE_URL]` 하나다(D-4). */
   agents: {
     adapters: string[];
     selectors: string[];
-    provider_ready: Record<string, boolean>;
+    /** 채워야 하는 환경변수 **이름** — 값이 아니다(N-13). */
+    env_names: { base_url: string[]; api_key: string[]; model: string[] };
+    /** 환경변수가 채워졌는지(진영별). 키 보유 여부나 값이 아니다. */
+    ready: Record<string, boolean>;
   };
   web_ui: boolean;
 }

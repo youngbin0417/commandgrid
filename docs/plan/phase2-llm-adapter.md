@@ -18,7 +18,7 @@ LLM이 느리거나 형식을 어겨도 엔진은 기다리지 않고, 실패는
   JSON→Order 파싱, prefix 바이트 고정, `cached_tokens` 집계, 스키마 위반 1회 재요청,
   두 번째 실패 시 폐기 계상, 타임아웃, 코드펜스/부분 JSON 복구
 - `tests/unit/test_harness_scheduler.py` — `TimeoutError` → `TIMEOUT` 계상
-- `tests/unit/test_agent_selector.py` — `rulebot`/`provider:model`/`@base_url` 선택자와 env 해석
+- `tests/unit/test_agent_selector.py` — `rulebot`/`llm:MODEL`/`@base_url` 선택자와 env 해석
 - `tests/integration/test_llm_match.py` — 스텁 서버 상대 LLM 포함 매치 완주·아티팩트·지표
 
 **검증 명령**

@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-15 (Phase 2) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → **Phase 2 구현 완료**(`agents/llm.py` OpenAI 호환 어댑터, `[T2]` 실측은 아직) |
+| 최종 갱신 | 2026-12-15 (Phase 3) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → **Phase 3 완료**(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트, 실측 n=4 게이트까지) |
 
 ---
 
@@ -36,7 +36,9 @@ web/       캔버스 UI (그리기만)
 ```bash
 make check      # ruff + mypy + unit + determinism (커밋 전)
 make bench      # 틱 p95, 매치 wall-clock
-make evals      # 룰봇 매치 매트릭스 (LLM 없음)
+make evals      # P1-8 밸런스 게이트 (룰봇 n=20 → evals/balance.json)
+make evals-t0   # Phase 3 Evals T0 스위트 (룰봇 + 스크립트 인간) → evals/report.*
+make evals-t2   # Phase 3 [T2] 실측 게이트 (CG_ALLOW_REAL=1 + CG_MAX_USD 필요)
 ```
 
 ### 1.1 확정된 결정 (2026-12-15)
@@ -92,7 +94,8 @@ projects/commandgrid/
 │   │                         runner.py replay.py
 │   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py,
 │   │                         map_api.py, static.py, replay_app.py
-│   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay verify, report)
+│   ├── evals/              ← matrix.py runner.py metrics.py gate.py pilot.py report.py
+│   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay, report, eval run/compare)
 ├── web/                    ← TypeScript + Canvas 2D (Vite 빌드 → web/dist)
 │   ├── index.html · package.json · tsconfig.json · vite.config.ts
 │   ├── src/                ← main protocol store render hud commands api geometry style
@@ -104,7 +107,7 @@ projects/commandgrid/
 │   ├── e2e/                ← 웹 개입·리플레이
 │   └── real/               ← pytest -m real (LLM, 비용)
 ├── bench/                  ← tick_bench.json, match_bench.json
-├── evals/                  ← 매치 매트릭스 설정·리포트
+├── evals/                  ← 스위트 TOML(smoke·t2-gate)·balance.json·report.json/md
 └── runs/                   ← gitignore. 매치 아티팩트
 ```
 
@@ -166,7 +169,9 @@ uv run pre-commit install
 | `make check` | lint + typecheck + unit + determinism (커밋 전) |
 | `make test` | 전체 T0 테스트 (LLM 없음) |
 | `make bench` | 틱 p95·매치 wall-clock 측정 → `bench/*.json` |
-| `make evals` | 룰봇 20시드 매치 → `evals/balance.json` |
+| `make evals` | 룰봇 20시드 매치 → `evals/balance.json` (P1-8 밸런스 게이트) |
+| `make evals-t0` | Evals T0 스위트 → `evals/report.json`·`evals/report.md` |
+| `make evals-t2` | `[T2]` 실측 게이트 (`CG_ALLOW_REAL=1` + `CG_MAX_USD` 필수) |
 | `make match` | 기준 시나리오 1매치 헤드리스 실행 |
 | `make serve` | 웹 UI |
 | `make replay` | 리플레이 검증 |
@@ -253,6 +258,12 @@ source_modules = ["commandgrid.harness"]
 forbidden_modules = ["fastapi", "uvicorn", "commandgrid.server"]
 
 [[tool.importlinter.contracts]]
+name = "evals must not depend on the server"
+type = "forbidden"
+source_modules = ["commandgrid.evals"]
+forbidden_modules = ["fastapi", "uvicorn", "commandgrid.server"]
+
+[[tool.importlinter.contracts]]
 name = "scenarios are data only"
 type = "forbidden"
 source_modules = ["commandgrid.scenarios"]
@@ -273,6 +284,7 @@ forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.s
 | `scenarios/` | 전장 데이터·편성·목표 | 규칙 구현, 엔진 상태 변경 |
 | `agents/` | 룰봇·LLM·인간 브리지 | 세계 직접 수정, 명령 집행 |
 | `harness/` | 틱 클록, 스케줄, 전달, 예산, 아티팩트 | 규칙 재구현 |
+| `evals/` | 스위트 실행·§8.2 지표·비교 리포트·`[T2]` 게이트 | 시뮬레이션 계산, 서버 의존 |
 | `server/` | HTTP/WS, 수명주기, 관전 팬아웃 | 시뮬레이션 계산 |
 | `web/` | 렌더·입력·상태 보관(보간) | 규칙·판정·사거리 계산 |
 
@@ -514,7 +526,9 @@ SPEC 절: §X.Y / AC: P?-?
 ### 9.3 새 모델 어댑터 (D-4)
 
 1. OpenAI 호환이면 **코드 변경 없음**: `match.toml`에 `model`, `base_url_env`만 추가하거나
-   CLI에서 `--blue-agent PROVIDER:MODEL[@BASE_URL]`을 준다(제공자 이름은 환경변수 접두사만 고른다).
+   CLI에서 `--blue-agent llm[:MODEL][@BASE_URL]`을 준다. **제공자 이름은 코드·설정·선택자 어디에도
+   넣지 않는다**(D-4) — 엔드포인트는 `CG_LLM_BASE_URL`(또는 진영별 `CG_BLUE_LLM_*`/`CG_RED_LLM_*`),
+   키는 `CG_LLM_API_KEY`, 모델은 선택자나 `CG_LLM_MODEL`이 고른다.
 2. 비호환이면 `agents/`에 새 어댑터 클래스. `AgentAdapter`/`AsyncAgentAdapter` 구현.
    기준 구현은 `agents/llm.py` — 정적 prefix 고정(§SPEC 3.7), 봉투 채우기, JSON 복구, 사용량 보고를
    그대로 베끼면 된다.

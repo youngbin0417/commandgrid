@@ -103,6 +103,12 @@ source_modules = ["commandgrid.harness"]
 forbidden_modules = ["fastapi", "uvicorn", "commandgrid.server"]
 
 [[tool.importlinter.contracts]]
+name = "evals must not depend on the server (they drive the harness, never the server)"
+type = "forbidden"
+source_modules = ["commandgrid.evals"]
+forbidden_modules = ["fastapi", "uvicorn", "commandgrid.server"]
+
+[[tool.importlinter.contracts]]
 name = "scenarios are data only"
 type = "forbidden"
 source_modules = ["commandgrid.scenarios"]

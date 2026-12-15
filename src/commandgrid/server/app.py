@@ -44,14 +44,15 @@ from ..core.snapshot import Role
 from ..core.world import WorldState
 from ..harness.clock import MAX_SPEED
 from ..harness.runner import (
-    LLM_PROVIDERS,
-    PROVIDER_ENV,
     SCENARIOS,
     MatchConfig,
     MatchConfigError,
     MatchRunner,
     MatchStateError,
+    api_key_env_names,
     apply_agent_selectors,
+    base_url_env_names,
+    model_env_names,
 )
 from . import human_api, map_api, replay_api, static, ws
 
@@ -278,11 +279,21 @@ def create_app(
             "speed_range": {"min": 0.0, "max": MAX_SPEED, "accelerated": 0.0},
             "agents": {
                 "adapters": ["rulebot", "llm"],
-                "selectors": ["rulebot", *[f"{name}:MODEL" for name in LLM_PROVIDERS]],
-                #: 키가 아니라 "환경변수가 채워졌는지"만 알린다. 값은 절대 내보내지 않는다(N-13).
-                "provider_ready": {
-                    name: bool(os.environ.get(base_env) and os.environ.get(key_env))
-                    for name, (base_env, key_env) in PROVIDER_ENV.items()
+                #: 선택자는 제공자 이름이 아니라 `llm[:MODEL][@BASE_URL]` 하나다(D-4).
+                "selectors": ["rulebot", "llm", "llm:MODEL", "llm:MODEL@BASE_URL"],
+                #: 어떤 환경변수 **이름**을 채우면 되는지. 값·키는 절대 내보내지 않는다(N-13).
+                "env_names": {
+                    "base_url": list(base_url_env_names("BLUE")),
+                    "api_key": list(api_key_env_names("BLUE")),
+                    "model": list(model_env_names("BLUE")),
+                },
+                #: "환경변수가 채워졌는지"만. 값은 아니다.
+                "ready": {
+                    side: bool(
+                        any(os.environ.get(name) for name in base_url_env_names(side))
+                        and any(os.environ.get(name) for name in model_env_names(side))
+                    )
+                    for side in ("BLUE", "RED")
                 },
             },
             "web_ui": served_web,

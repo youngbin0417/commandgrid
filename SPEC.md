@@ -80,8 +80,8 @@ time_limit_ticks = 27000           // 45분
 record     = true                  // replay 아티팩트 생성
 
 [side.blue]
-commander  = { adapter = "llm",  model = "muse-ember-1.1", cadence_ticks = 150 }
-battalion  = { adapter = "llm",  model = "deepseek-v4.1",  cadence_ticks = 30 }
+commander  = { adapter = "llm",  model = "MODEL-A", cadence_ticks = 150 }
+battalion  = { adapter = "llm",  model = "MODEL-B", cadence_ticks = 30 }
 human_override = true              // 플레이어가 부대를 직접 잡을 수 있다
 
 [side.red]
@@ -385,7 +385,7 @@ class AgentAdapter(Protocol):
 | 새 모델 추가 = 설정 변경 | `base_url`/`model`만 바꾼다 (OpenAI 호환) |
 | LLM 없이 완주 | 룰봇이 `AgentAdapter`를 구현. `smoke_test` #11 |
 
-예: 사령관에 **Muse Ember 1.1**, 부대장에 **DeepSeek V4.1**, 또는 사내 vLLM·Ollama. 모델 이름은 `match.toml`에만 등장하고 코드에는 없다.
+예: 사령관에 모델 A, 부대장에 모델 B. 또는 사내 추론 서버. 모델 이름은 `match.toml`에만 등장하고 코드에는 없다.
 
 ### 3.6 실시간 루프와 AI 스케줄링
 
@@ -3344,8 +3344,9 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 
 ### 6.8 LLM 어댑터 구현 — `agents/llm.py` (Phase 2)
 
-§6.6 계약의 기준 구현이다. `AsyncOpenAI(base_url, api_key)` 하나로 OpenAI·DeepSeek·Muse Ember·
-OpenRouter·사내 vLLM·Ollama를 **같은 코드**로 부른다(D-4). 새 모델은 설정 변경이다.
+§6.6 계약의 기준 구현이다. `AsyncOpenAI(base_url, api_key)` 하나로 **OpenAI 호환이면 무엇이든**
+**같은 코드**로 부른다(D-4). 코드에 제공자 이름은 없다 — 엔드포인트와 모델은 설정이 고른다.
+새 모델은 설정 변경이다.
 
 | 항목 | 구현 |
 |---|---|
@@ -4061,7 +4062,7 @@ def _clipped(text: str) -> str:
 |---|---|
 | 정적 서빙 | `create_app(web_dist=...)`·`create_replay_app(store, dist=...)`. 경로 우선순위 의자 → `CG_WEB_DIST` → `web/dist`. 빌드가 없으면 `/`는 빌드 방법을 적은 HTML을 200으로 준다 |
 | `GET /config` | `scenarios`·`defaults`(시나리오·시드·제한 틱)·`speed_range`·`agents`(어댑터 선택자 힌트, 제공자별 환경변수 채움 여부) |
-| `POST /matches` 어댑터 | `blue_agent`·`red_agent`(예: `rulebot`, `openai:gpt-4o-mini`) 또는 `[side.*]` 상세 설정. 새 매치 dialog의 두 입력이 이 값을 보낸다(Phase 2) |
+| `POST /matches` 어댑터 | `blue_agent`·`red_agent`(예: `rulebot`, `llm:MODEL`) 또는 `[side.*]` 상세 설정. 새 매치 dialog의 두 입력이 이 값을 보낸다(Phase 2) |
 | `GET /matches/{id}/map` | `grid`·`terrain`(셀·지형대·표고·도로·통행)·`objectives`(라벨 A/B/C)·`supply`(구간 형상)·`airspace` |
 | `state` |  §7.3. 목표 라벨은 정렬된 `objective_id` 순서로 매긴다 |
 | `?view=fog` | 요청 `side`의 부대·보급·소티·재머·잠금만. `threat_rings`는 아군 SAM과 접촉(추정)만 |
@@ -4146,6 +4147,47 @@ HTTP로 확인한다(§12.4).
 | 4. 한계 | 모델 비결정성, 표본 크기, 밸런스 미검증 |
 | 5. 재현 | 시드·설정·커밋·프로토콜 버전 |
 
+### 8.5 Evals 구현 (Phase 3)
+
+`cg eval run`·`cg eval compare`가 §8.1~§8.4를 실행한다. 코드는 `src/commandgrid/evals/`에 있고,
+`harness/`를 구동할 뿐 **서버를 모른다**(`lint-imports` 계약 "evals must not depend on the server").
+
+| 모듈 | 하는 일 | 하지 않는 일 |
+|---|---|---|
+| `matrix.py` | 스위트 정의(TOML) — 시나리오·시드·틱·진영 스왑·매치업·인간 트랙·예산·증거 등급 | 매치 실행 |
+| `runner.py` | 매치업 × 시드 × 좌석 **순차** 실행, 예산 집행·조기 중단, 아티팩트 위임 | 규칙·판정 |
+| `metrics.py` | §8.2 지표 추출·집계(Wilson 95% CI, 표본 수) | 성능 주장 |
+| `gate.py` | `[T2]` 게이트 — `CG_ALLOW_REAL=1` + `CG_MAX_USD`, 스위트 예산 | 모델 호출 |
+| `pilot.py` | 스크립트 인간 대역(`submit_human_order` 경로, H-1~H-6) | 실사람 대체 주장 |
+| `report.py` | `evals/report.json`(기계)·`evals/report.md`(사람) | 서버 의존 |
+
+규칙:
+
+1. **시드·좌석·조건은 매치마다 같다.** `swap = true`가 기본이고, `report.md`는 n·시드 범위·스왑을
+   항상 함께 쓴다. n 없는 비율은 쓰지 않는다(AGENTS §6.1).
+2. **미측정은 `None`이지 0이 아니다.** 지금 미측정인 지표는 둘이다.
+   - `comms_resilience`: `COMMS_SEVERED` 이벤트에 부대 ID가 없어(코어 계약) 두절 구간을 부대 단위로
+     셀 수 없다. `comms_severing_events`만 센다. **후속 작업**: 이벤트에 부대 참조를 넣는 계약 변경.
+   - `friendly_fire_rate`: 엔진에 아군 오사 피해 경로가 없다. 0%는 측정값이 아니라 모델 부재다.
+3. **`[T2]`는 게이트를 통과해야만 붙는다.** `real = true` + `CG_ALLOW_REAL=1` + `CG_MAX_USD`
+   (또는 `--max-usd`). 스텁 엔드포인트 테스트는 `real = false`로 낮춰 선언하고 `[T0]`으로 남는다.
+4. **비용은 정수 밀리달러다.** `cost_usd_milli`가 1/1000 USD 정수라 $1/M보다 싼 모델은 단가를
+   표현하지 못한다. 그래서 실측 스위트는 **상한(보수적) 단가**를 쓰고, 토큰 수를 함께 남겨 실제
+   지출을 다시 계산할 수 있게 한다. 단가가 0이면 게이트가 상한을 강제할 수 없으므로 실행을 거부한다.
+5. **예산은 시작 전에 본다.** 직전 매치 비용을 투영해 상한을 넘길 것 같으면 그 매치를 시작하지 않고,
+   `n`은 실제로 돈 매치 수로 기록한다. 상한을 넘긴 채 끝났으면 `overrun`으로 남긴다(AGENTS §6.3).
+6. **인간 개입은 별도 트랙이다.** AI 대 AI와 섞지 않는다(§8.3). 스크립트 파일럿의 개입 시도는
+   리포트에 틱·부대·판정으로 남고, "대역"이라는 사실을 지우지 않는다.
+
+파일:
+
+| 경로 | 내용 |
+|---|---|
+| `evals/smoke.toml` | T0 스위트(룰봇 + 스크립트 인간). LLM 호출 0회, 결정론적 |
+| `evals/t2-gate.toml` | `[T2]` 게이트 확인용 짧은 실측(2시드 × 2좌석, 100틱, 상한 0.05 USD) |
+| `evals/report.json`·`evals/report.md` | 마지막 T0 스위트의 기계/사람 리포트(커밋되는 증거) |
+| `runs/evals/...` | 매치 아티팩트(gitignore). 실측 리포트는 여기로 보낸다 |
+
 ---
 
 ## 9. 설정과 CLI
@@ -4160,8 +4202,8 @@ beachhead_ticks = 6000
 record = true
 
 [side.blue]
-commander = { adapter = "llm", model = "muse-ember-1.1", base_url_env = "CG_MUSE_BASE_URL", cadence_ticks = 150 }
-battalion = { adapter = "llm", model = "deepseek-v4.1", base_url_env = "CG_DEEPSEEK_BASE_URL", cadence_ticks = 30 }
+commander = { adapter = "llm", model = "MODEL-A", base_url_env = "CG_LLM_BASE_URL", cadence_ticks = 150 }
+battalion = { adapter = "llm", model = "MODEL-B", base_url_env = "CG_LLM_BASE_URL", cadence_ticks = 30 }
 human_override = true
 
 [side.red]
@@ -4188,33 +4230,38 @@ delta_hz = 10
 
 | 키 | 뜻 |
 |---|---|
-| `base_url` | 엔드포인트를 직접 준다(로컬 vLLM·Ollama). 매니페스트에는 호스트만 남는다 |
+| `base_url` | 엔드포인트를 직접 준다(로컬 추론 서버 등). 매니페스트에는 호스트만 남는다 |
 | `base_url_env` | 엔드포인트를 읽을 환경변수 **이름**. 값은 코드·설정·아티팩트에 남기지 않는다 |
 | `api_key_env` | 키를 읽을 환경변수 이름(기본 `OPENAI_API_KEY`) |
 | `temperature` / `max_output_tokens` / `timeout_ms` / `seed` | 호출 형태. `timeout_ms` 기본은 역할 데드라인(§3.6) |
 | `structured_mode` | `json_object`(기본) 또는 `none` — 문법 제약을 지원하지 않는 엔드포인트용 |
 | `scenario_brief` | 정적 prefix에 들어가는 시나리오 브리핑(영어). 경기 중 불변 |
 
-`.env.example`에 이름만 적어 둔다. CLI 선택자는 `PROVIDER:MODEL[@BASE_URL]`이고, 제공자 이름은
-환경변수 접두사만 고른다(`deepseek:...` → `CG_DEEPSEEK_BASE_URL`·`CG_DEEPSEEK_API_KEY`).
+`.env.example`에 이름만 적어 둔다. CLI 선택자는 `rulebot` 또는 `llm[:MODEL][@BASE_URL]`이고,
+**제공자 이름을 받지 않는다**. 엔드포인트·키·모델은 환경변수에서 온다 — 공통
+`CG_LLM_BASE_URL`·`CG_LLM_API_KEY`·`CG_LLM_MODEL`, 진영별 `CG_BLUE_LLM_*`·`CG_RED_LLM_*`
+(있으면 공통보다 우선), 마지막 폴백으로 `OPENAI_BASE_URL`·`OPENAI_API_KEY`.
 
 | 명령 | 용도 |
 |---|---|
 | `cg match new --config match.toml` | 매치 생성·검증(실행 안 함) |
 | `cg match run --config match.toml` | 헤드리스 실행 → `runs/{id}/` |
-| `cg match run -c match.toml --blue-agent openai:gpt-4o-mini --speed 1 --pacing-ms 20` | 진영 어댑터를 선택자로 교체(`${PROVIDER}:${MODEL}[@${BASE_URL}]`, `rulebot`) |
+| `cg match run -c match.toml --blue-agent llm:MODEL --speed 1 --pacing-ms 20` | 진영 어댑터를 선택자로 교체(`rulebot`, `llm[:MODEL][@BASE_URL]`) |
 | `cg match run -c match.toml --blue-commander-agent … --blue-battalion-agent …` | 역할별로 따로 바꾼다 |
 | `cg match serve --config match.toml` | 서버 + 웹 UI |
 | `cg replay runs/{id}` | (미구현 — `cg replay serve`를 쓴다) |
 | `cg replay serve runs/{id}` | 리플레이 서버 + 웹 UI |
 | `cg replay verify runs/{id}` | 해시 체인 검증 |
-| `cg eval --matrix evals/smoke.toml` | 매치 매트릭스 실행 |
+| `cg eval run --matrix evals/smoke.toml --out evals` | 스위트 실행(매치업 × 시드 × 좌석) → `report.json`·`report.md` |
+| `cg eval run --tournament rulebot,llm:MODEL --seeds 7-26` | 라운드로빈 토너먼트(모든 짝, 양 좌석) |
+| `cg eval compare --a rulebot --b llm:MODEL --seeds 7-10 --max-usd 0.05` | 한 매치업만 진영 스왑으로 비교 |
 | `cg report runs/{id}` | `report.md` 재생성 |
 
-**구현 상태 (Phase 2)**: `cg match new`·`cg match run`·`cg match serve`·`cg replay serve`·
-`cg replay verify`·`cg report`와 `cg version`이 동작한다. `--blue-agent`/`--red-agent`와 역할별
-선택자, `--pacing-ms`가 붙었고 `POST /matches`도 `blue_agent`/`red_agent`를 받는다. LLM이 낀
-매치는 **가속(`speed = 0`)을 거부**한다(§6.8). `cg eval`은 Phase 3(§8)이다.
+**구현 상태 (Phase 3)**: `cg match new`·`cg match run`·`cg match serve`·`cg replay serve`·
+`cg replay verify`·`cg report`·`cg eval run`·`cg eval compare`와 `cg version`이 동작한다.
+`--blue-agent`/`--red-agent`와 역할별 선택자(`rulebot` | `llm[:MODEL][@BASE_URL]`), `--pacing-ms`가
+붙었고 `POST /matches`도 `blue_agent`/`red_agent`를 받는다. LLM이 낀 매치는 **가속(`speed = 0`)을
+거부**한다(§6.8). Evals의 `[T2]` 게이트(`CG_ALLOW_REAL` + `CG_MAX_USD`)는 §8.5.
 `cg match serve`는 서버와 빌드된 웹 UI(`web/dist`)를 함께 내고, 매치는 화면이나 `POST /matches`로
 만든다. `cg replay serve`는 저장된 `runs/{id}`를 같은 화면으로 서빙한다(§7.7).
 
@@ -4251,7 +4298,7 @@ delta_hz = 10
 | P2-4 | 통신 두절 시 fallback 준수율 ≥ 0.90 | `metrics.json` (T2) — 미측정 |
 | P2-5 | 인간 개입 20회 이상, `override_alignment ≥ 0.6` | `metrics.json` (T2) — 미측정 |
 | P2-6 | 공병 MSR 복구·SAM 격추·SEAD 순서 동작 | 시나리오 테스트 (T0) — 미구현(이후 작업) |
-| P2-7 | 다른 모델(vLLM 로컬)을 설정만으로 교체 | `match.toml` diff / 선택자만 (T2) — **코드 변경 0** 확인, 실측 없음 |
+| P2-7 | 다른 모델·엔드포인트(로컬 추론 서버 포함)를 설정만으로 교체 | `match.toml` diff / 선택자만 (T2) — **코드 변경 0** 확인, 실측 없음 |
 
 ### Phase 3 — 리플레이 + BYO-LLM 대전 + Evals
 
@@ -4259,11 +4306,11 @@ delta_hz = 10
 
 | # | 수용 기준 | 증거 |
 |---|---|---|
-| P3-1 | 리플레이 스크러빙·시점 전환·해시 검증 UI | e2e (T0) |
-| P3-2 | 모델 A vs B, 진영 스왑, n≥20 | `evals/report.md` (T2) |
-| P3-3 | §8.2 지표 전부 산출 + CI | `metrics.json` (T2) |
-| P3-4 | 비교 리포트: 승률 CI, 토큰·지연 효율, 대표 장면 | `report.md` (T2) |
-| P3-5 | 같은 명령 로그 리플레이 일치 100% | `cg replay verify` (T0) |
+| P3-1 | 리플레이 스크러빙·시점 전환·해시 검증 UI | e2e (T0) — **Phase 1-B-2에서 완료** |
+| P3-2 | 모델 A vs B, 진영 스왑, n≥20 | `evals/report.md` (T2) — **구조·스왑 완료, 실측 n=4 게이트까지**. n≥20 실측은 미실행 |
+| P3-3 | §8.2 지표 전부 산출 + CI | `metrics.json`/`report.json` — **산출 완료**. `comms_resilience`·`friendly_fire_rate`는 미측정(§8.5) |
+| P3-4 | 비교 리포트: 승률 CI, 토큰·지연 효율, 대표 장면 | `evals/report.md` — **완료**(T0 커밋본 + T2 게이트본) |
+| P3-5 | 같은 명령 로그 리플레이 일치 100% | `cg replay verify` (T0) — **Phase 1-B-1에서 완료** |
 
 **Phase를 건너뛰지 않는다.** Phase 1의 결정성·밸런스 게이트가 없으면 Phase 2의 승률은 측정 오차인지 실력인지 구분할 수 없다.
 
@@ -4455,6 +4502,34 @@ cd web && npm ci && npm run typecheck && npm run test
 - 캐시 히트율 0.31은 스텁이 `cached_tokens`를 정적 prefix 길이로만 보고해서 나온 값이다. 실제 제공자의
   히트율은 prefix가 바이트 단위로 같은지에 달려 있고, 그 고정은 단위 테스트가 지킨다.
 - `speed = 0`(가속)은 LLM과 함께 쓸 수 없다 — 데드라인이 틱 단위라 조용한 전멸이 되므로 실행기가 거부한다(§6.8).
+
+### 12.7 Phase 3에서 실행한 것 (2026-12-15)
+
+```bash
+cd projects/commandgrid
+uv run pytest                                    # 전체 (Evals 단위·통합·CLI 포함)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy --strict src && uv run lint-imports   # 계약 5개(evals → server 금지 추가)
+uv run python scripts/verify_spec.py              # 계약 16 + 런타임 21 모듈
+uv run cg eval run --matrix evals/smoke.toml --out evals --runs-dir runs/evals/t0
+set -a && . ./.env && set +a                      # 로컬 키(커밋 금지)
+CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
+  --out runs/evals/t2 --runs-dir runs/evals/t2/runs
+```
+
+| 항목 | 결과 |
+|---|---|
+| T0 스위트 (`evals/smoke.toml`, 룰봇 n=5 시드 × 2좌석 × 2매치업 = 20판) | `[T0]`, LLM 호출 0회, 벽시계 130초, 매치업당 `n=10` |
+| T0 좌석 편향 | `rb-vs-rb` BLUE 좌석 승률 **1.00**(10/10) — 이 시드 범위에서 선공/지형 편향이 지배적이다 |
+| T0 `order_validity` (룰봇 장기전) | 0.613 (min 0.517) — 거부는 전부 `NOT_COMBAT_EFFECTIVE`(전투불능 부대에 계속 명령) |
+| T0 인간 트랙(스크립트 대역, H-1~H-6) | 개입 2회/판 수락, `override_alignment` **1.000**, 지원 지연 p50 **3,000 ms**(30틱). 잠금 중 AI가 그 부대를 지휘한 사례 0 |
+| T0 리포트 | `evals/report.json`·`evals/report.md` (커밋) |
+| `[T2]` 게이트 (`evals/t2-gate.toml`, 실 모델 1종 vs 룰봇, 80틱, 2시드 × 2좌석) | `[T2]`, `order_validity` **0.968** (0.926~1.0), 폐기 0·재시도 0, 판단 타임아웃 0 |
+| T2 토큰·캐시·지연 | 입력 72,808 / 출력 4,238 토큰, `cache_hit_ratio` **0.728**, 모델 지연 평균 **1,053 ms**, 판단 지연 p95 **2,198 ms** |
+| T2 비용 | 단가표 기준 **0.067 USD** (상한 0.08, 초과 없음). 실제 지출은 이보다 작다 — 정수 밀리달러 단가의 한계(§8.5) |
+| T2 거부 사유 | `NO_AIRFRAME` 7건 — 모델이 항공기 없이 소티를 지시했다(스키마는 맞고 상황이 틀린 명령) |
+| T2 좌석 | RED 좌석 **4/4 승** — 80틱에서 좌석 편향이 모델 우열을 덮는다. n≥20·표준 길이 없이는 승률을 주장하지 않는다 |
+| 실측 게이트 실패 경로 | 플래그 없음 → 종료 코드 2·매치 0판, 상한 없음 → 종료 코드 2, 예산 도달 → 다음 매치 미시작(`n`=실행 수) |
 
 ---
 
