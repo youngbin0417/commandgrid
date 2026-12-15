@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-15 (Phase 1-B-2) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → **Phase 1-B-2 완료**(`web/` TS+Canvas 2D·`cg replay serve`) |
+| 최종 갱신 | 2026-12-15 (Phase 2) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → **Phase 2 구현 완료**(`agents/llm.py` OpenAI 호환 어댑터, `[T2]` 실측은 아직) |
 
 ---
 
@@ -60,7 +60,7 @@ make evals      # 룰봇 매치 매트릭스 (LLM 없음)
 | Phase | 목표 | 끝났다고 말할 수 있는 조건 |
 |---|---|---|
 | **1. 엔진 + 룰봇 + 웹 캔버스** | LLM 없이 45분 경기가 완주되고 브라우저에서 관전·개입 | 27,000틱 완주, 같은 시드 동일 해시, 틱 p95 ≤ 8 ms @60부대, 인간 개입 H-1~H-6, 리플레이 해시 일치, **밸런스 게이트(승률 20~80%)** |
-| **2. 모델 비의존 어댑터 + 계층형 AI + Human Override** | LLM 지휘관을 꽂으면 이기고 질 수 있고, 통신이 끊겨도 무너지지 않는다 | 룰봇+LLM 매치 완주, `order_validity ≥ 0.95`, cadence·예산 준수, fallback 준수율 ≥ 0.90, `override_alignment ≥ 0.6`, 설정만으로 모델 교체 |
+| **2. 모델 비의존 어댑터 + 계층형 AI + Human Override** | LLM 지휘관을 꽂으면 이기고 질 수 있고, 통신이 끊겨도 무너지지 않는다 | 룰봇+LLM 매치 완주, `order_validity ≥ 0.95`, cadence·예산 준수, fallback 준수율 ≥ 0.90, `override_alignment ≥ 0.6`, 설정만으로 모델 교체 — **어댑터·선택자·계상은 완료(T0)**, 위 수치는 실측(T2) 대기 |
 | **3. 리플레이 + BYO-LLM 대전 + Evals** | 서로 다른 모델을 같은 조건에서 붙여 승률·효율을 숫자로 말한다 | 진영 스왑 n≥20, §8.2 지표 전부 + CI, 비교 리포트, 명령 로그 리플레이 일치 100% |
 
 **Phase를 건너뛰지 않는다.** Phase 1의 결정성·밸런스 게이트가 없으면 Phase 2의 승률은 측정 오차인지 실력인지 구분할 수 없다.
@@ -126,7 +126,7 @@ projects/commandgrid/
 | N-1 | Python **3.12+**, 의존성은 **`uv`만** | `uv.lock`, CI `uv sync --frozen` |
 | N-2 | `ruff check` 오류 0, `ruff format --check` 변경 0 | `make lint` |
 | N-3 | `mypy --strict` 오류 0 (`src/` 전체) | `make typecheck` |
-| N-4 | `core/`는 **stdlib + pydantic만** import. `agents/`, `harness/`, `server/`, `web` import 금지 | `import-linter` 계약 + `tests/unit/test_core_purity.py` |
+| N-4 | `core/`는 **stdlib + pydantic만** import. `agents/`, `harness/`, `server/`, `web`, `openai` import 금지 | `import-linter` 계약 + `tests/unit/test_core_purity.py` |
 | N-5 | `core/`에 **네트워크·파일 I/O·벽시계·환경변수·전역 `random`** 금지 | N-4 계약 + 코드 리뷰 |
 | N-6 | 시뮬레이션 수치는 **정수**(1/1000 고정소수점). `float` 금지 | 리뷰 + `test_no_floats_in_state` |
 | N-7 | 난수는 `counter_uniform(seed, tick, purpose, a, b)`만. 호출 순서 의존 금지 | `grep -r "random\." src/commandgrid/core` CI |
@@ -513,11 +513,15 @@ SPEC 절: §X.Y / AC: P?-?
 
 ### 9.3 새 모델 어댑터 (D-4)
 
-1. OpenAI 호환이면 **코드 변경 없음**: `match.toml`에 `model`, `base_url_env`만 추가.
+1. OpenAI 호환이면 **코드 변경 없음**: `match.toml`에 `model`, `base_url_env`만 추가하거나
+   CLI에서 `--blue-agent PROVIDER:MODEL[@BASE_URL]`을 준다(제공자 이름은 환경변수 접두사만 고른다).
 2. 비호환이면 `agents/`에 새 어댑터 클래스. `AgentAdapter`/`AsyncAgentAdapter` 구현.
-3. `AgentDescriptor`에 모델·호스트 기록. 키는 `.env`만.
-4. 계약 테스트: 같은 스냅샷에 유효한 Order 배열 반환, 타임아웃 시 빈 배열.
-5. 실측은 `CG_ALLOW_REAL=1` + 예산 상한, `[T2]`.
+   기준 구현은 `agents/llm.py` — 정적 prefix 고정(§SPEC 3.7), 봉투 채우기, JSON 복구, 사용량 보고를
+   그대로 베끼면 된다.
+3. `AgentDescriptor`에 모델·호스트 기록. 키는 `.env`만. 엔드포인트를 직접 주면 키는 생략 가능하다.
+4. 계약 테스트: 로컬 스텁 HTTP 서버로 **실제 SDK 왕복**(`tests/unit/test_llm_adapter.py` 참고),
+   스키마 위반 1회 재요청, 타임아웃 시 `TimeoutError`, 사용량(캐시 토큰 포함) 계상.
+5. 실측은 `CG_ALLOW_REAL=1` + 예산 상한, `[T2]`. **스텁 왕복은 연동(T0)일 뿐 성능이 아니다.**
 
 ### 9.4 새 시나리오 (엔진 변경 금지)
 

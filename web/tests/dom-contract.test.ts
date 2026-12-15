@@ -48,6 +48,9 @@ const REQUIRED_IDS = [
   'new-ticks',
   'new-beachhead',
   'new-record',
+  'new-blue-agent',
+  'new-red-agent',
+  'agent-selectors',
 ];
 
 describe('index.html', () => {

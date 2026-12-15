@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 
+from commandgrid.agents.llm import CallUsage
 from commandgrid.core.agents import AgentDescriptor, AgentQuota
 from commandgrid.core.ids import sector
 from commandgrid.core.orders import MoveOrder
@@ -137,3 +138,59 @@ def test_threaded_mode_collects_result_within_deadline() -> None:
         threading.Event().wait(0.005)
     scheduler.close()
     raise AssertionError("threaded decision never collected")
+
+
+class TimeoutAgent(StaticAgent):
+    """데드라인에서 먼저 포기하는 어댑터(LLM 타임아웃)."""
+
+    def observe(self, snapshot):
+        raise TimeoutError("model call exceeded 300 ms")
+
+
+class UsageAgent(StaticAgent):
+    """LLM처럼 캐시·지연·폐기를 보고하는 어댑터."""
+
+    def take_usage(self):
+        return CallUsage(
+            tokens_in=900,
+            tokens_out=40,
+            cached_tokens_in=768,
+            latency_ms=120,
+            orders_dropped=2,
+            retries=1,
+        )
+
+
+def test_adapter_timeout_is_counted_as_timeout_not_error() -> None:
+    tracker = BudgetTracker()
+    scheduler = AgentScheduler([_slot(TimeoutAgent())], tracker=tracker)
+    decisions = scheduler.trigger(build_beachhead_scenario())
+    assert [decision.status for decision in decisions] == ["TIMEOUT"]
+    assert decisions[0].orders == ()
+    # 실패한 호출도 소비·시도는 기록한다(D-7).
+    assert tracker.usage("BLUE").calls == 1
+
+
+def test_threaded_adapter_timeout_is_counted_as_timeout() -> None:
+    scheduler = AgentScheduler([_slot(TimeoutAgent())], mode="threaded")
+    scheduler.trigger(build_beachhead_scenario())
+    collected = ()
+    for tick in range(1, 20):
+        collected = scheduler.collect(tick)
+        if collected:
+            break
+    assert [decision.status for decision in collected] == ["TIMEOUT"]
+    scheduler.close()
+
+
+def test_usage_reporter_fills_cache_latency_and_drops() -> None:
+    tracker = BudgetTracker()
+    scheduler = AgentScheduler([_slot(UsageAgent())], tracker=tracker)
+    scheduler.trigger(build_beachhead_scenario())
+    usage = tracker.usage("BLUE")
+    assert usage.tokens_in == 900
+    assert usage.cached_tokens_in == 768
+    assert usage.latency_ms_total == 120
+    assert usage.orders_dropped == 2
+    assert usage.retries == 1
+    scheduler.close()

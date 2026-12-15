@@ -326,6 +326,9 @@ function openNewMatch(): void {
   const ticks = document.getElementById('new-ticks');
   const beachhead = document.getElementById('new-beachhead');
   const record = document.getElementById('new-record');
+  const blueAgent = document.getElementById('new-blue-agent');
+  const redAgent = document.getElementById('new-red-agent');
+  const agentHints = document.getElementById('agent-selectors');
   if (
     !(dialog instanceof HTMLDialogElement) ||
     !(form instanceof HTMLFormElement) ||
@@ -333,10 +336,22 @@ function openNewMatch(): void {
     !(seed instanceof HTMLInputElement) ||
     !(ticks instanceof HTMLInputElement) ||
     !(beachhead instanceof HTMLInputElement) ||
-    !(record instanceof HTMLInputElement)
+    !(record instanceof HTMLInputElement) ||
+    !(blueAgent instanceof HTMLInputElement) ||
+    !(redAgent instanceof HTMLInputElement)
   ) {
     return;
   }
+  if (agentHints !== null) {
+    agentHints.replaceChildren();
+    for (const selector of config?.agents.selectors ?? ['rulebot']) {
+      const option = document.createElement('option');
+      option.value = selector;
+      agentHints.append(option);
+    }
+  }
+  blueAgent.value = 'rulebot';
+  redAgent.value = 'rulebot';
   scenario.replaceChildren();
   for (const id of config?.scenarios ?? ['sc-east-coast-01']) {
     const option = document.createElement('option');
@@ -366,6 +381,8 @@ function openNewMatch(): void {
           speed,
           record: record.checked,
           auto_start: true,
+          blue_agent: blueAgent.value.trim() || 'rulebot',
+          red_agent: redAgent.value.trim() || 'rulebot',
         });
         await attachMatch(created.match_id);
         hud.showNotice(`매치 시작: ${created.match_id}`, 'ok');

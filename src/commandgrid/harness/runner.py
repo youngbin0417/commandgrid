@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import threading
 import time
 import tomllib
@@ -19,8 +21,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..agents import RuleBotAdapter
-from ..core.agents import AgentAdapter, AgentQuota
+from ..agents import OpenAICompatibleAdapter, RuleBotAdapter
+from ..agents.llm import DEFAULT_API_KEY_ENV, LLMSettings
+from ..core.agents import AgentAdapter, AgentQuota, AsyncAgentAdapter, BudgetUsage
 from ..core.ids import PROTOCOL_VERSION, TICK_MS, Side, UnitId
 from ..core.orders import Order, parse_order, target_unit_id
 from ..core.snapshot import FogOfWarSnapshot, Role, build_snapshot
@@ -39,6 +42,20 @@ SCENARIOS: dict[str, Callable[..., WorldState]] = {
 }
 #: SPEC §3.6 기본 cadence.
 DEFAULT_CADENCES: dict[Role, int] = {"COMMANDER": 150, "BATTALION": 30, "SORTIE": 50}
+#: SPEC §3.6 응답 데드라인(ms). 설정이 없을 때 LLM 타임아웃 기본값이다.
+DEFAULT_DEADLINES_MS: dict[Role, int] = {"COMMANDER": 4000, "BATTALION": 1500, "SORTIE": 1500}
+#: 제공자 선택자(`deepseek:model`)가 읽을 환경변수 **이름**만 둔다. URL·키는 코드에 없다(N-13).
+PROVIDER_ENV: dict[str, tuple[str, str]] = {
+    "openai": ("OPENAI_BASE_URL", "OPENAI_API_KEY"),
+    "deepseek": ("CG_DEEPSEEK_BASE_URL", "CG_DEEPSEEK_API_KEY"),
+    "muse": ("CG_MUSE_BASE_URL", "CG_MUSE_API_KEY"),
+    "openrouter": ("CG_OPENROUTER_BASE_URL", "CG_OPENROUTER_API_KEY"),
+    "vllm": ("CG_VLLM_BASE_URL", "CG_VLLM_API_KEY"),
+    "ollama": ("CG_OLLAMA_BASE_URL", "CG_OLLAMA_API_KEY"),
+}
+LLM_PROVIDERS: tuple[str, ...] = tuple(sorted(PROVIDER_ENV))
+BLUE: Side = "BLUE"
+RED: Side = "RED"
 #: 인간 명령 자동 만료(H-6): 30초 = 300틱.
 HUMAN_ORDER_TICKS: int = 300
 SCENE_LIMIT: int = 6
@@ -56,18 +73,37 @@ SCENE_KINDS = frozenset(
 )
 
 
+class MatchConfigError(ValueError):
+    """설정으로는 이 매치를 만들 수 없다(모델 없음, 키 없음, 가속 모드에 LLM …)."""
+
+
 class MatchStateError(RuntimeError):
     """이미 끝난 매치에 명령을 넣는 등, 상태상 허용되지 않는 요청."""
 
 
 class AgentSpec(BaseModel):
-    """어댑터 설정. 모델·호스트 이름만 담고 키는 절대 담지 않는다(N-13)."""
+    """어댑터 설정. 모델·호스트 이름만 담고 키는 절대 담지 않는다(N-13).
+
+    OpenAI 호환이면 `adapter = "llm"` + `model` + (`base_url` 또는 `base_url_env`)만 바꾸면
+    된다(D-4).
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     adapter: Literal["rulebot", "llm"] = "rulebot"
     model: str | None = None
+    #: 엔드포인트를 직접 줄 때(로컬 vLLM·Ollama). 매니페스트에는 호스트만 남는다.
+    base_url: str | None = None
+    #: 엔드포인트를 환경변수에서 읽을 때. **이름만** 담는다.
     base_url_env: str | None = None
+    api_key_env: str | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_output_tokens: int | None = Field(default=None, ge=64, le=8192)
+    timeout_ms: int | None = Field(default=None, ge=100, le=120_000)
+    structured_mode: Literal["json_object", "none"] | None = None
+    #: 정적 prefix에 들어가는 시나리오 브리핑(영어). 경기 중 불변이다(§3.7).
+    scenario_brief: str | None = Field(default=None, max_length=2000)
+    seed: int | None = None
     cadence_ticks: int | None = Field(default=None, ge=1)
 
 
@@ -95,6 +131,8 @@ class BudgetSpec(BaseModel):
     max_cost_usd_per_side: float | None = Field(default=None, ge=0)
     price_usd_milli_per_1k_in: int = Field(default=0, ge=0)
     price_usd_milli_per_1k_out: int = Field(default=0, ge=0)
+    #: prompt caching으로 맞힌 입력 토큰의 단가. 비우면 일반 입력 단가를 쓴다.
+    price_usd_milli_per_1k_in_cached: int | None = Field(default=None, ge=0)
 
     def quotas(self) -> dict[Side, AgentQuota]:
         cost_milli = (
@@ -112,6 +150,7 @@ class BudgetSpec(BaseModel):
         return PriceCard(
             usd_milli_per_1k_in=self.price_usd_milli_per_1k_in,
             usd_milli_per_1k_out=self.price_usd_milli_per_1k_out,
+            usd_milli_per_1k_in_cached=self.price_usd_milli_per_1k_in_cached,
         )
 
 
@@ -197,11 +236,168 @@ def default_match_id(scenario: str, seed: int) -> str:
     return f"m-s{seed}-{scenario.removeprefix('sc-')}"
 
 
-def build_agent(side: Side, spec: AgentSpec, *, role: Role) -> AgentAdapter:
-    """설정 → 어댑터. Phase 1은 룰봇만 있다(LLM은 Phase 2, D-4)."""
+def _uses_llm(config: MatchConfig) -> bool:
+    return any(
+        spec.commander.adapter == "llm" or spec.battalion.adapter == "llm"
+        for spec in config.sides.values()
+    )
+
+
+def _usage_summary(usage: BudgetUsage) -> dict[str, Any]:
+    """진영별 모델 소비 요약 (`metrics.json`의 `llm`). 비용은 1/1000 USD다."""
+    return {
+        "calls": usage.calls,
+        "tokens_in": usage.tokens_in,
+        "tokens_out": usage.tokens_out,
+        "cached_tokens_in": usage.cached_tokens_in,
+        "cache_hit_ratio": (
+            round(usage.cached_tokens_in / usage.tokens_in, 4) if usage.tokens_in else 0.0
+        ),
+        "latency_ms_avg": (round(usage.latency_ms_total / usage.calls, 1) if usage.calls else 0.0),
+        "cost_usd_milli": usage.cost_usd_milli,
+        "orders_dropped": usage.orders_dropped,
+        "retries": usage.retries,
+    }
+
+
+def build_agent(side: Side, spec: AgentSpec, *, role: Role) -> AgentAdapter | AsyncAgentAdapter:
+    """설정 → 어댑터. `rulebot`은 0토큰, `llm`은 OpenAI 호환 엔드포인트다(D-4)."""
     if spec.adapter == "rulebot":
         return RuleBotAdapter(side, agent_id=f"rulebot-{side.lower()}-{role.lower()}")
-    raise ValueError("adapter 'llm' is Phase 2 (D-4); set adapter = 'rulebot' for a Phase 1 match")
+    base_url = _llm_base_url(spec)
+    return OpenAICompatibleAdapter(
+        _llm_settings(spec, role=role, base_url=base_url),
+        side=side,
+        role=role,
+        api_key=_llm_api_key(spec, base_url=base_url),
+        agent_id=_agent_id(side, role, spec.model or "model"),
+    )
+
+
+def _llm_settings(spec: AgentSpec, *, role: Role, base_url: str | None) -> LLMSettings:
+    if not spec.model:
+        raise MatchConfigError(
+            "adapter 'llm' needs a model name (for example model = \"gpt-4o-mini\")"
+        )
+    return LLMSettings(
+        model=spec.model,
+        base_url=base_url,
+        temperature=0.2 if spec.temperature is None else spec.temperature,
+        max_output_tokens=700 if spec.max_output_tokens is None else spec.max_output_tokens,
+        timeout_ms=(DEFAULT_DEADLINES_MS[role] if spec.timeout_ms is None else spec.timeout_ms),
+        structured_mode=spec.structured_mode or "json_object",
+        scenario_brief=spec.scenario_brief or "",
+        seed=spec.seed,
+    )
+
+
+def _llm_base_url(spec: AgentSpec) -> str | None:
+    """명시 URL > 지정한 환경변수 > 기본 환경변수 순. 없으면 SDK 기본 엔드포인트를 쓴다.
+
+    `base_url_env`를 지정했는데 그 변수가 비었으면 **설정 오류**다 — 조용히 다른 엔드포인트로
+    보내면 401만 쌓이고 원인은 안 보인다.
+    """
+    if spec.base_url:
+        return spec.base_url
+    if spec.base_url_env:
+        value = os.environ.get(spec.base_url_env)
+        if not value:
+            raise MatchConfigError(
+                f"missing base URL for the llm adapter: set {spec.base_url_env} "
+                "in the environment (see .env.example)"
+            )
+        return value
+    return os.environ.get("OPENAI_BASE_URL") or None
+
+
+def _llm_api_key(spec: AgentSpec, *, base_url: str | None) -> str:
+    """키는 환경변수에서만 읽는다.
+
+    엔드포인트를 직접 지정했으면(로컬 vLLM·Ollama 등) 키가 없어도 된다 — 그런 서버는 보통
+    인증을 쓰지 않는다. 기본 OpenAI 엔드포인트를 쓰는 경우에만 키를 요구하고, 어떤 환경변수
+    이름이 비었는지 알려 준다(값은 절대 기록하지 않는다).
+    """
+    env_name = spec.api_key_env or DEFAULT_API_KEY_ENV
+    value = os.environ.get(env_name)
+    if value:
+        return value
+    if base_url is not None:
+        return "local-endpoint"
+    raise MatchConfigError(
+        f"missing API key for the llm adapter: set {env_name} in the environment "
+        "(see .env.example; values are never written to config or artifacts)"
+    )
+
+
+def _agent_id(side: Side, role: Role, model: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-") or "model"
+    agent_id = f"llm-{side.lower()}-{role.lower()}-{slug}"
+    return agent_id[:40].rstrip("-")
+
+
+def parse_agent_selector(text: str) -> AgentSpec:
+    """CLI·API 선택자 → `AgentSpec`.
+
+    - `rulebot` → 룰봇
+    - `PROVIDER:MODEL` → LLM. 제공자 이름은 환경변수 접두사를 고를 뿐, URL은 코드에 없다
+      (`deepseek:deepseek-chat` → `CG_DEEPSEEK_BASE_URL`·`CG_DEEPSEEK_API_KEY`)
+    - `PROVIDER:MODEL@BASE_URL` → 엔드포인트를 직접 준다(`ollama:qwen3:8b@...`처럼 모델에 `:`가
+      있어도 동작하도록 **첫** `:`만 제공자 구분자로 본다)
+    """
+    raw = text.strip()
+    if not raw:
+        raise ValueError("empty agent selector")
+    if raw == "rulebot":
+        return AgentSpec(adapter="rulebot")
+    selector, _, base_url = raw.partition("@")
+    provider, sep, model = selector.partition(":")
+    if not sep or not provider.strip() or not model.strip():
+        raise ValueError(
+            f"bad agent selector {text!r}: use 'rulebot', 'PROVIDER:MODEL' "
+            "or 'PROVIDER:MODEL@BASE_URL'"
+        )
+    base_env, key_env = PROVIDER_ENV.get(
+        provider.lower(),
+        (f"CG_{provider.upper()}_BASE_URL", f"CG_{provider.upper()}_API_KEY"),
+    )
+    return AgentSpec(
+        adapter="llm",
+        model=model.strip(),
+        base_url=base_url.strip() or None,
+        base_url_env=None if base_url.strip() else base_env,
+        api_key_env=None if base_url.strip() else key_env,
+    )
+
+
+def merge_agent_spec(current: AgentSpec, selector: str) -> AgentSpec:
+    """선택자로 바꾸되 cadence처럼 선택자가 말하지 않은 값은 유지한다."""
+    parsed = parse_agent_selector(selector)
+    if parsed.adapter == "rulebot":
+        return AgentSpec(cadence_ticks=current.cadence_ticks)
+    updates = parsed.model_dump(exclude_none=True)
+    updates["cadence_ticks"] = current.cadence_ticks
+    if parsed.base_url is not None:
+        updates["base_url_env"] = None
+        updates["api_key_env"] = None
+    return current.model_copy(update=updates)
+
+
+def apply_agent_selectors(
+    config: MatchConfig, *, blue: str | None = None, red: str | None = None
+) -> MatchConfig:
+    """진영 전체(사령관·부대장)를 선택자로 바꾼다. `POST /matches`와 CLI가 같이 쓴다."""
+    sides: dict[Side, SideSpec] = dict(config.sides)
+    for side, selector in ((BLUE, blue), (RED, red)):
+        if selector is None:
+            continue
+        spec = sides[side]
+        sides[side] = spec.model_copy(
+            update={
+                "commander": merge_agent_spec(spec.commander, selector),
+                "battalion": merge_agent_spec(spec.battalion, selector),
+            }
+        )
+    return config.model_copy(update={"sides": sides})
 
 
 @dataclass(frozen=True)
@@ -258,8 +454,23 @@ class MatchRunner:
         self.clock = clock or TickClock(tick_ms=config.pacing_ms, speed=config.speed)
         self.router = router or OrderRouter()
         self.tracker = tracker or BudgetTracker(config.budget.quotas(), price=config.budget.price())
+        #: LLM은 틱보다 느리다. 인라인으로 돌리면 엔진이 기다리게 되므로 threaded로 올린다(N-19).
+        self.scheduler_mode: SchedulerMode = (
+            "threaded"
+            if config.scheduler_mode == "inline" and _uses_llm(config)
+            else config.scheduler_mode
+        )
+        if _uses_llm(config) and config.speed == 0:
+            # 가속 모드는 틱 간격이 0이라 데드라인이 벽시계에서 사라진다. 그러면 모든
+            # 관측이 조용히 TIMEOUT이 되어 "LLM이 한 번도 못 낸 매치"가 된다 — 모의 성공의
+            # 반대쪽 함정이다. 대신 빨리 실패하고 knobs를 알려 준다(§6.3).
+            raise MatchConfigError(
+                "accelerated mode (speed = 0) cannot run LLM adapters: agent deadlines are "
+                "counted in ticks, so every observation would time out. Use speed >= 1 with a "
+                "small pacing_ms (for example --pacing-ms 20) and --ticks to bound the run."
+            )
         self._scheduler = AgentScheduler(
-            self._build_slots(), mode=config.scheduler_mode, tracker=self.tracker
+            self._build_slots(), mode=self.scheduler_mode, tracker=self.tracker
         )
         self._artifacts: ArtifactStore | None = None
         if config.record:
@@ -504,7 +715,8 @@ class MatchRunner:
         with self._lock:
             world = self.world
             rejected = sum(self._by_reason.values())
-            issued = self._accepted + rejected + len(self._human)
+            dropped = sum(self.tracker.usage(side).orders_dropped for side in SIDES)
+            issued = self._accepted + rejected + len(self._human) + dropped
             uptime: dict[str, float] = {}
             for side in SIDES:
                 route = world.route_of(side)
@@ -523,6 +735,7 @@ class MatchRunner:
                 "orders": {
                     "accepted": self._accepted,
                     "rejected": rejected,
+                    "dropped_by_adapter": dropped,
                     "pending_delivery": len(self._human),
                     "by_reason": dict(sorted(self._by_reason.items())),
                 },
@@ -530,6 +743,7 @@ class MatchRunner:
                 "comms_severing_events": self._comms_events,
                 "human": {"orders": self._human_orders, "overrides": self._overrides},
                 "decisions": dict(sorted(self._decisions.items())),
+                "llm": {side: _usage_summary(self.tracker.usage(side)) for side in SIDES},
                 "budget": [usage.model_dump(mode="json") for usage in self.tracker.snapshot()],
                 "duration_wall_seconds": round(time.monotonic() - self._started_wall, 3),
             }
@@ -584,7 +798,8 @@ class MatchRunner:
             "record": self.config.record,
             "speed": self.config.speed,
             "pacing_ticks_ms": self.config.pacing_ms,
-            "scheduler_mode": self.config.scheduler_mode,
+            "scheduler_mode": self.scheduler_mode,
+            "scheduler_mode_requested": self.config.scheduler_mode,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "static_context_id": world.static_context_id(),
             "initial_state_hash": world.state_hash(),

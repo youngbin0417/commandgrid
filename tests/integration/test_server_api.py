@@ -224,3 +224,38 @@ def test_two_matches_same_seed_reach_same_hash(tmp_path: Path) -> None:
             final = _wait(client, match_id, lambda summary: summary["status"] == "finished")
             hashes.append(final["state_hash"])
     assert hashes[0] == hashes[1]
+
+
+def test_config_advertises_agent_selectors(client: TestClient) -> None:
+    payload = client.get("/config").json()
+    agents = payload["agents"]
+    assert agents["adapters"] == ["rulebot", "llm"]
+    assert any(selector.startswith("openai:") for selector in agents["selectors"])
+    assert set(agents["provider_ready"]) == {
+        "deepseek",
+        "muse",
+        "ollama",
+        "openai",
+        "openrouter",
+        "vllm",
+    }
+    # 가용성만 알리고 키 값은 절대 내보내지 않는다(N-13).
+    assert all(isinstance(value, bool) for value in agents["provider_ready"].values())
+
+
+def test_create_match_with_bad_agent_selector_is_400(client: TestClient) -> None:
+    response = client.post("/matches", json={"blue_agent": "not-a-real-selector"})
+    assert response.status_code == 400
+    assert "selector" in response.text
+
+
+def test_create_match_with_unconfigured_llm_is_400(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CG_ACME_API_KEY", raising=False)
+    response = client.post(
+        "/matches",
+        json={"blue_agent": "acme:some-model", "auto_start": False, "record": False},
+    )
+    assert response.status_code == 400
+    assert "CG_ACME_BASE_URL" in response.text  # 어떤 환경변수가 비었는지 알려 준다

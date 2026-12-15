@@ -50,6 +50,9 @@ export interface CreateMatchBody {
   speed: number;
   record: boolean;
   auto_start: boolean;
+  /** `rulebot` 또는 `PROVIDER:MODEL[@BASE_URL]`. 생략하면 설정 파일의 어댑터를 쓴다. */
+  blue_agent?: string;
+  red_agent?: string;
 }
 
 export class LiveApi {
