@@ -65,7 +65,7 @@
           "comms_severing_events": 251,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 3.976,
+          "duration_wall_seconds": 4.455,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -140,7 +140,7 @@
           "comms_severing_events": 251,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 3.946,
+          "duration_wall_seconds": 4.456,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -215,7 +215,7 @@
           "comms_severing_events": 168,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 5.701,
+          "duration_wall_seconds": 6.078,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -290,7 +290,7 @@
           "comms_severing_events": 168,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 5.552,
+          "duration_wall_seconds": 5.865,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -365,7 +365,7 @@
           "comms_severing_events": 251,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.047,
+          "duration_wall_seconds": 4.397,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -440,7 +440,7 @@
           "comms_severing_events": 251,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.013,
+          "duration_wall_seconds": 4.396,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -515,7 +515,7 @@
           "comms_severing_events": 167,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 5.89,
+          "duration_wall_seconds": 6.079,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -590,7 +590,7 @@
           "comms_severing_events": 167,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 5.761,
+          "duration_wall_seconds": 5.979,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -665,7 +665,7 @@
           "comms_severing_events": 251,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.072,
+          "duration_wall_seconds": 4.323,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -740,7 +740,7 @@
           "comms_severing_events": 251,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 3.928,
+          "duration_wall_seconds": 4.25,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -930,7 +930,7 @@
           "comms_severing_events": 249,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.404,
+          "duration_wall_seconds": 4.761,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1018,7 +1018,7 @@
           "comms_severing_events": 249,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.391,
+          "duration_wall_seconds": 4.799,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1106,7 +1106,7 @@
           "comms_severing_events": 207,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 18.711,
+          "duration_wall_seconds": 20.822,
           "end_reason": "score",
           "friendly_fire_rate": null,
           "human": {
@@ -1194,7 +1194,7 @@
           "comms_severing_events": 207,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 18.861,
+          "duration_wall_seconds": 20.931,
           "end_reason": "score",
           "friendly_fire_rate": null,
           "human": {
@@ -1282,7 +1282,7 @@
           "comms_severing_events": 249,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.459,
+          "duration_wall_seconds": 4.881,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1370,7 +1370,7 @@
           "comms_severing_events": 249,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.573,
+          "duration_wall_seconds": 4.613,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1458,7 +1458,7 @@
           "comms_severing_events": 175,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 7.087,
+          "duration_wall_seconds": 7.55,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1546,7 +1546,7 @@
           "comms_severing_events": 175,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 7.03,
+          "duration_wall_seconds": 7.167,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1634,7 +1634,7 @@
           "comms_severing_events": 249,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.392,
+          "duration_wall_seconds": 4.603,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1722,7 +1722,7 @@
           "comms_severing_events": 249,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.615,
+          "duration_wall_seconds": 4.617,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1883,9 +1883,9 @@
   ],
   "meta": {
     "beachhead_ticks": null,
-    "commit": null,
-    "created_at": "2026-12-15T06:32:35+00:00",
-    "duration_wall_seconds": 125.84,
+    "commit": "f14811279e780c7ef7753a6aa16dece09dca1c9d",
+    "created_at": "2026-12-15T06:44:27+00:00",
+    "duration_wall_seconds": 135.48,
     "evidence": "T0",
     "human_track": "none+scripted",
     "pacing_ms": 100,
