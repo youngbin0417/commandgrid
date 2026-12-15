@@ -14,7 +14,7 @@
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-0 계약)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-1 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -47,6 +47,13 @@
     파생값으로 남긴다.
   - 좌석 스펙 오버라이드 경로(`allowed_orders`·`max_orders`≤12·`valid_ticks`)를 열되 **기본값은 그대로**
     — 단일 C2 좌석(P4-2)이 이 경로를 쓴다. 해시 기준선(`golden/*.json`)은 계약 v2로 한 번 갱신했다.
+- **P4-1 bake 핫패스 0** — P4-0이 세운 계약에 **증거를 고정**했다. 코어 변경 0.
+  - **조회 카운터 0** — 조회 경로 21종과 bake 진입점을 세는 래퍼로 감싼 채 1,000틱·판정 200건·관측
+    전 경로(2진영 × 3역할)를 돌려 카운터가 **0**임을 확인한다. 계측기가 꺼져서 0이 나오는 일이 없도록
+    계측기 자체를 검증하는 테스트가 같이 있다.
+  - **원문 접근 경계** — `world.ontology`를 읽는 코드는 경계 계층(`agents/`·`harness/`·`server/`·
+    `scenarios/`)과 `core/`의 전달·바인딩 3파일(`world.py`·`snapshot.py`·`orders.py`)뿐임을 AST로
+    고정한다. 핫패스(`tick`·`units`·`air`·`comms`·`supply`)가 원문을 읽으면 테스트가 깨진다.
 - **LLM 어댑터(`agents/llm.py`)** — `AsyncOpenAI(base_url, api_key)` 하나로 **OpenAI 호환이면
   무엇이든** 설정만 바꿔 꽂는다(D-4). 코드에 제공자 이름은 없다. 정적 prefix는 경기 내내 바이트가
   같아 prompt caching이 히트하고, 응답 형식이 깨지면 1회 재요청, 데드라인을 넘기면 그 관측만
