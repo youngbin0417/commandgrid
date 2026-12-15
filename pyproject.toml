@@ -25,6 +25,9 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[project.scripts]
+cg = "commandgrid.cli:app"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/commandgrid"]
 
@@ -75,9 +78,10 @@ include_external_packages = true
 name = "core must not know about adapters, harness, server, or the network"
 type = "forbidden"
 source_modules = ["commandgrid.core"]
-# commandgrid.harness/.server와 openai는 도입되는 Phase에서 이 목록에 추가한다.
 forbidden_modules = [
     "commandgrid.agents",
+    "commandgrid.harness",
+    "commandgrid.server",
     "fastapi",
     "uvicorn",
     "typer",
@@ -88,4 +92,16 @@ forbidden_modules = [
 name = "adapters must not depend on harness or server"
 type = "forbidden"
 source_modules = ["commandgrid.agents"]
-forbidden_modules = ["fastapi", "uvicorn"]
+forbidden_modules = ["fastapi", "uvicorn", "commandgrid.harness", "commandgrid.server"]
+
+[[tool.importlinter.contracts]]
+name = "harness must not depend on the server (server drives harness, never the reverse)"
+type = "forbidden"
+source_modules = ["commandgrid.harness"]
+forbidden_modules = ["fastapi", "uvicorn", "commandgrid.server"]
+
+[[tool.importlinter.contracts]]
+name = "scenarios are data only"
+type = "forbidden"
+source_modules = ["commandgrid.scenarios"]
+forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server"]

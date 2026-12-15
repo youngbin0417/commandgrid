@@ -3396,6 +3396,92 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 | 초기 로드 | < 2 s (지형·이벤트 매니페스트) |
 | 리플레이 시킹 | < 300 ms (해시 앵커에서 재생) |
 
+### 7.6 하네스·서버 구현 계약 (Phase 1-B-1)
+
+`harness/`와 `server/`는 **규칙을 재구현하지 않는다.** 판정·집행은 `core`, 순서·기록은 `harness`,
+전송은 `server`다. 이 절은 구현된 계약을 요약한다. 코드 사본은 §4의 계약 모듈에만 두고,
+런타임 계층은 이 서술과 테스트로 검증한다(§12.2).
+
+| 모듈 | 책임 |
+|---|---|
+| `harness/clock.py` | `TickClock` — 100 ms/tick 실시간, `speed` 0 < s ≤ 8 배속, `speed=0` 가속, 뒤처지면 재동기화 |
+| `harness/scheduler.py` | `AgentSlot`(cadence·deadline) · `AgentScheduler`(inline/threaded) · `Decision` |
+| `harness/router.py` | `OrderRouter`(판정 기록·인간 잠금·중복 사격) · `DeliveryQueue`(전달 지연) |
+| `harness/budget.py` | `BudgetTracker` — 기본 무제한 + 호출·토큰·비용 기록(D-7) |
+| `harness/artifacts.py` | `ArtifactStore`(`runs/{id}/` 레이아웃) · `render_report` |
+| `harness/runner.py` | `MatchConfig`(`match.toml`) · `MatchRunner`(틱 루프·인간 명령·지표) |
+| `harness/replay.py` | `verify_replay` — 명령·잠금 로그로 해시 체인 대조 |
+| `server/app.py` | 앱 팩토리 · `MatchRegistry`/`MatchRuntime` · REST |
+| `server/ws.py` | `StreamSession` — 전체 상태 100틱(1초), 델타 1틱(10 Hz), 이벤트 1회 |
+| `server/human_api.py` | 인간 명령·오버라이드 본문 스키마 |
+| `server/replay_api.py` | 아티팩트 목록·리플레이 요약 |
+| `cli.py` | `cg` 엔트리포인트(`match new/run/serve`, `replay verify`, `report`) |
+
+**스케줄 모드** — 엔진은 어댑터를 기다리지 않는다(D-5, N-19).
+
+| 모드 | 언제 | 데드라인 처리 |
+|---|---|---|
+| `inline` (기본) | 룰봇처럼 틱보다 빠르고 결정적인 어댑터 | 그 틱에 실행 — 같은 시드 같은 해시 유지 |
+| `threaded` | 원격·LLM 어댑터(Phase 2) | 스레드에 던지고 기다리지 않는다. `min(snapshot.valid_until_tick, snapshot.tick + deadline_ticks)`를 넘긴 결과는 `TIMEOUT`으로 폐기 |
+
+- 데드라인(`max_latency_ms`)은 틱 예산으로 환산한다(`ceil(ms/100)`). 8배속·가속에서도 같은 규칙이다.
+- 예산이 바닥난 진영의 관측은 호출하지 않고 `SKIPPED`로 계상하고 `exhausted_reasons`에 남긴다.
+- 한 틱에 사령관·부대장이 같은 `order_id`를 낼 수 있다(룰봇은 `ord-{tick}-{n}`). 하네스가 빈 번호를
+  결정적으로 배정해 로그에서 명령 하나를 하나로 셀 수 있게 한다(규칙 값은 건드리지 않는다).
+
+**REST API** (§7.3 확장)
+
+| 엔드포인트 | 메서드 | 비고 |
+|---|---|---|
+| `/healthz` | GET | `protocol_version`, 진행 매치 수 |
+| `/matches` | POST | `MatchConfig` + `auto_start`(기본 true) → 201 `match_id` |
+| `/matches` | GET | 매치 요약 목록 |
+| `/matches/{id}` | GET | tick·phase·score·winner·speed·`state_hash` |
+| `/matches/{id}/start` | POST | 시작 또는 일시정지 해제 |
+| `/matches/{id}/pause` | POST | 일시정지(틱 정지) |
+| `/matches/{id}/speed` | POST | `{"speed": 0..8}` — 0은 가속 |
+| `/matches/{id}/stop` | POST | 중단 → `result.json`에 `stopped: true` |
+| `/matches/{id}/orders` | POST | 부록 B Order JSON + `side`. 봉투(issuer=HUMAN, priority=0, 30초 만료)는 서버가 채운다 |
+| `/matches/{id}/override` | POST | `{"unit_id", "action": "CLAIM"\|"RELEASE"}` — 클릭/해제(H-2) |
+| `/matches/{id}/snapshot` | GET | `side`·`role`·`formation_id` — 어댑터가 보는 것과 같은 `FogOfWarSnapshot` |
+| `/matches/{id}/state` | GET | 관전자 상태(최신 틱, WS `state`와 같은 형태) |
+| `/matches/{id}/metrics` | GET | §8.2 부분집합(T0) + 예산 기록 |
+| `/matches/{id}/replay` | GET | 매니페스트·해시·건수. `?verify=true`면 해시 체인 검증 |
+| `/matches/{id}/artifacts` | GET | 아티팩트 목록(화이트리스트) |
+| `/matches/{id}/artifacts/{name}` | GET | `manifest.json`·`report.md`·`replay/*.jsonl` 등 |
+| `/matches/{id}/stream` (별칭 `/ws`) | WS | 아래 메시지 |
+
+- `record = false`면 아티팩트·리플레이 엔드포인트는 404다.
+- 인간 명령은 **접수 판정**을 즉시 돌려주고, 집행 시 엔진이 다시 판정한다. 거부되면
+  `reason`(`COMMS_SEVERED`·`HUMAN_LOCK`·`OUT_OF_RANGE` 등)을 그대로 준다(§6.3).
+- 전달 지연(§6.4 H-1)은 하네스가 틱 예산으로 강제한다: 접수 틱 + `deliver_ticks`에 집행 대기열에서 나온다.
+
+**WebSocket 메시지** — 형식은 §7.3과 같고 다음이 추가된다.
+
+- 연결 즉시 `state`, 이후 델타 10 Hz · 전체 상태 1초(100틱) · 이벤트는 틱당 1회.
+- `state`에 `match_id`·`winner`·`human_controlled`가 추가되고, `contacts`는 요청한 `side`가
+  실제로 아는 것만 담는다(정보 비대칭 유지).
+- 매치가 끝나면 마지막 `state`를 보내고 연결을 닫는다.
+
+**아티팩트 확장** — §1.4 레이아웃에 한 파일이 늘어난다.
+
+- `replay/locks.jsonl` — 인간 개입 잠금 전이(`{"tick", "locks": [...]}`). 잠금은 세계 상태에
+  들어가 해시에 영향을 주므로, 이 파일이 없으면 인간 개입 매치의 리플레이가 재현되지 않는다.
+- `orders.jsonl` 한 줄: `{"tick", "status", "reason", "detail", "source", "reidentified", "order"}`.
+- `hashes.json`: `{"interval_ticks": 100, "entries": [{"tick","hash"}], "final": {...}}`.
+- `metrics.json`은 T0 지표만 담는다(`order_validity`, `msr_uptime`, 판정 사유 분포, 결정 상태 분포,
+  예산 사용, 소요 시간). LLM 성능 수치는 여기에 넣지 않는다(§6.1).
+
+**알려진 차이**
+
+- `cg eval`(§9)은 Phase 3 Evals 범위라 만들지 않았다. 밸런스 게이트는
+  `uv run python scripts/run_balance_gate.py`로 계속 돈다.
+- `cg replay serve`(§9)는 웹 리플레이 UI(Phase 1-B-2)와 함께 붙인다. 지금은 `GET /matches/{id}/replay`가
+  같은 정보를 준다.
+- 45분 완주(P1-1)는 하네스가 아니라 **밸런스**가 막고 있다 — 룰봇 매치는 여전히 4천~5천 틱에
+  전멸로 끝난다(§12.3). 하네스는 그 종료를 그대로 기록한다.
+
+
 ---
 
 ## 8. Evals
@@ -3496,6 +3582,11 @@ delta_hz = 10
 | `cg replay verify runs/{id}` | 해시 체인 검증 |
 | `cg eval --matrix evals/smoke.toml` | 매치 매트릭스 실행 |
 | `cg report runs/{id}` | `report.md` 재생성 |
+
+**구현 상태 (Phase 1-B-1)**: `cg match new`·`cg match run`·`cg match serve`·`cg replay verify`·
+`cg report`와 `cg version`이 동작한다. `cg eval`은 Phase 3(§8), `cg replay serve`는 웹 리플레이
+UI(Phase 1-B-2)와 함께 붙인다. `cg match serve`는 서버만 띄우고 매치는 `POST /matches`로 만든다
+(웹 화면은 1-B-2).
 
 ---
 
@@ -3614,6 +3705,10 @@ uv run python scripts/verify_spec.py
 
 - `SPEC.md`의 모든 파이썬 코드 블록을 추출 → **AST 파싱** → `.verify/commandgrid/**`로 기록 → import → 스모크 체크 재실행.
 - 문서 코드와 `src/commandgrid` 코드가 어긋나면 이 명령이 실패한다.
+- Phase 1-B-1부터 계층을 나눈다: **계약 계층**(`core/`·`scenarios/`·`agents/`)은 모든 모듈이
+  SPEC 코드 블록을 가져야 하고 바이트 단위로 같아야 한다. **런타임 계층**(`harness/`·`server/`·`cli.py`)은
+  스크립트의 `RUNTIME_MODULES`에 등재되어야 한다 — 목록에 없는 새 모듈이 생기면 실패한다.
+  런타임 계층의 계약은 §7.6 서술과 `tests/unit`·`tests/integration`이 지킨다.
 
 ### 12.3 관측된 것 / 아직 아닌 것
 
@@ -3628,8 +3723,38 @@ uv run python scripts/verify_spec.py
 - 남은 한계: 매치가 여전히 **전멸로 끝난다**(교착이 아님)와 45분 완주에는 못 미친다(평균 7.8분).
   계수는 "승률 밴드" 게이트를 통과한 1차 조정값이며, 목표 유지·교착 종료 튜닝은 후속 작업이다.
 
-**아직 아님**: 하네스(`harness/`), 서버(`server/`), 웹 UI(`web/`), 120부대 성능, 실제 LLM 매치,
+**아직 아님**: 웹 UI(`web/`, Phase 1-B-2), 120부대 성능, 실제 LLM 매치(Phase 2),
 SAM/CAP 격추, 공병 복구 가속 — 후속 단계.
+
+### 12.4 Phase 1-B-1에서 실행한 것 (2026-12-15)
+
+```bash
+cd projects/commandgrid
+uv run pytest                              # 91 tests (unit + determinism + integration)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy --strict src
+uv run lint-imports                        # 계약 4개
+uv run python scripts/verify_spec.py       # 계약 15 + 런타임 12 모듈
+uv run cg match run --config tmp/match-full.toml   # 헤드리스 1매치 → runs/{id}/
+uv run cg replay verify runs/{id}
+```
+
+| 항목 | 결과 |
+|---|---|
+| pytest | **91 passed** (unit 56 + determinism 3 + integration 32) |
+| ruff / ruff format | 오류 0, 변경 0 |
+| mypy --strict (src) | 오류 0 (33 files) |
+| lint-imports | 계약 4개 KEPT (core 격리, agents 격리, harness↛server, scenarios 데이터) |
+| verify_spec.py | 계약 15 모듈 문서==src, 런타임 12 모듈 선언, 스모크 20/20 |
+| 헤드리스 1매치 (시드 7) | 4,284틱 · 3.97초 wall(가속) · `BLUE` 전멸승 · 해시 `a608ca72…` |
+| 리플레이 검증 | 해시 체인 43개 일치(`cg replay verify` OK) |
+| 아티팩트 | `manifest/result/metrics/report` + `replay/{events,orders,hashes}.jsonl` |
+
+- T0 증거다. 이 수치로 승률·성능을 주장하지 않는다(AGENTS §6.1). 매치가 4,284틱에 끝난 것은
+  하네스가 아니라 §12.3의 밸런스 상태 때문이다.
+- `order_validity 0.676`은 룰봇이 이미 무력화된 부대에 계속 명령을 내서 생긴 거부
+  (`NOT_COMBAT_EFFECTIVE` 744건)다 — 거부를 조용히 버리지 않고 계상한다는 증거다(§6.3).
+- 서버는 `cg match serve`로 띄워 `GET /healthz`·`POST /matches`까지 실제 HTTP로 확인했다.
 
 ---
 

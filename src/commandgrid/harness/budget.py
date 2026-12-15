@@ -1,0 +1,80 @@
+"""진영별 모델 예산 — 기본 무제한(None) + 소비는 항상 기록 (D-7, SPEC §1.4).
+
+상한은 설정으로만 켠다. 엔진이 아니라 하네스가 초과분을 끊고 사유를 `BudgetUsage`에 남긴다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..core.agents import AgentQuota, BudgetUsage
+from ..core.ids import Side
+
+SIDES: tuple[Side, ...] = ("BLUE", "RED")
+
+
+@dataclass(frozen=True)
+class PriceCard:
+    """1,000토큰당 단가(1/1000 USD). 모델 이름은 설정에만 있고 코드에는 없다(D-4)."""
+
+    usd_milli_per_1k_in: int = 0
+    usd_milli_per_1k_out: int = 0
+
+    def cost_milli(self, *, tokens_in: int, tokens_out: int) -> int:
+        return (
+            tokens_in * self.usd_milli_per_1k_in + tokens_out * self.usd_milli_per_1k_out
+        ) // 1000
+
+
+class BudgetTracker:
+    """호출·토큰·비용을 진영별로 누적한다. 상한이 걸린 진영은 초과 시 사유를 남긴다."""
+
+    def __init__(
+        self,
+        quotas: dict[Side, AgentQuota] | None = None,
+        *,
+        price: PriceCard | None = None,
+    ) -> None:
+        self._price = price or PriceCard()
+        self._quotas: dict[Side, AgentQuota] = {side: AgentQuota() for side in SIDES}
+        for side, quota in (quotas or {}).items():
+            self._quotas[side] = quota
+        self._usage: dict[Side, BudgetUsage] = {side: BudgetUsage(side=side) for side in SIDES}
+
+    @property
+    def price(self) -> PriceCard:
+        return self._price
+
+    def quota(self, side: Side) -> AgentQuota:
+        return self._quotas[side]
+
+    def usage(self, side: Side) -> BudgetUsage:
+        return self._usage[side]
+
+    def blocked_reason(self, side: Side) -> str | None:
+        """상한을 넘었으면 사유를 돌려주고 기록한다. 무제한이면 항상 None."""
+        reason = self._usage[side].exhausted_by(self._quotas[side])
+        if reason is not None:
+            self._mark_exhausted(side, reason)
+        return reason
+
+    def charge(self, side: Side, *, tokens_in: int = 0, tokens_out: int = 0) -> BudgetUsage:
+        """호출 1회를 계상한다. 상한이 없어도 기록은 남긴다."""
+        usage = self._usage[side].add(
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_milli=self._price.cost_milli(tokens_in=tokens_in, tokens_out=tokens_out),
+        )
+        self._usage[side] = usage
+        return usage
+
+    def snapshot(self) -> tuple[BudgetUsage, ...]:
+        return tuple(self._usage[side] for side in SIDES)
+
+    def _mark_exhausted(self, side: Side, reason: str) -> None:
+        usage = self._usage[side]
+        if reason in usage.exhausted_reasons:
+            return
+        self._usage[side] = usage.model_copy(
+            update={"exhausted_reasons": (*usage.exhausted_reasons, reason)}
+        )
