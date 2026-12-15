@@ -72,13 +72,6 @@ RUNTIME_MODULES = frozenset(
     }
 )
 
-INITS = {
-    "commandgrid/__init__.py": '"CommandGrid — SPEC.md에서 추출한 계약 패키지."',
-    "commandgrid/core/__init__.py": '"순수 엔진 코어."',
-    "commandgrid/agents/__init__.py": '"어댑터 구현."',
-    "commandgrid/scenarios/__init__.py": '"시나리오 팩토리."',
-}
-
 
 def fail(message: str) -> None:
     print(f"FAIL {message}")
@@ -94,10 +87,12 @@ def main() -> int:
     if BUILD.exists():
         shutil.rmtree(BUILD)
     (BUILD / "commandgrid").mkdir(parents=True)
-    for rel, _docstring in INITS.items():
-        target = BUILD / rel
+    # 패키지 `__init__.py`는 SPEC 코드 블록이 아니라 배관이다 — 실제 패키지에서 그대로 복사한다.
+    # (하드코딩하면 `commandgrid.agents`처럼 재수출하는 패키지가 추출본에서 비어 버린다.)
+    for init in sorted(SRC.rglob("__init__.py")):
+        target = BUILD / "commandgrid" / init.relative_to(SRC)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f'"""{_docstring.removeprefix(chr(34)).removesuffix(chr(34))}"""\n')
+        target.write_text(init.read_text())
 
     extracted: dict[str, str] = {}
     headerless = 0
@@ -120,10 +115,16 @@ def main() -> int:
             ast.parse(body)
         except SyntaxError as exc:
             fail(f"{rel} syntax error: {exc}")
-        target = BUILD / Path(rel).relative_to("src/commandgrid")
+        target = BUILD / "commandgrid" / Path(rel).relative_to("src/commandgrid")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(body)
         extracted[rel] = body
+
+    # 패키지 데이터(`commandgrid/data/*.json`)도 계약의 일부다 — 온톨로지 카탈로그처럼 코드가 아닌
+    # 파일로 들어가는 데이터는 추출한 패키지에도 같이 넣어야 스모크 테스트가 읽을 수 있다.
+    data_src = SRC / "data"
+    if data_src.is_dir():
+        shutil.copytree(data_src, BUILD / "commandgrid" / "data")
 
     extracted_rel = {rel.removeprefix("src/") for rel in extracted}
     documented = sorted(extracted_rel)
@@ -159,11 +160,16 @@ def main() -> int:
         f" ({len(actual) - len(RUNTIME_MODULES)} contract + {len(RUNTIME_MODULES)} runtime)"
     )
 
+    # 스모크 테스트는 **추출한 패키지**를 import해야 한다. 원본 경로에서 실행하면 `sys.path[0]`이
+    # `design/contract`가 되어 옛 Phase 0 사본(design/contract/commandgrid)이 먼저 잡힌다.
+    # 그러면 문서-코드 검증이 조용히 무력해진다. 그래서 `.verify/`로 복사해 실행한다.
+    runner = BUILD / "smoke_test.py"
+    shutil.copyfile(SMOKE, runner)
     env = dict(os.environ)
     env["PYTHONPATH"] = str(BUILD)
     proc = subprocess.run(
-        [sys.executable, str(SMOKE)],
-        cwd=str(ROOT),
+        [sys.executable, str(runner)],
+        cwd=str(BUILD),
         check=False,
         env=env,
         capture_output=True,

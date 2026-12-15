@@ -38,8 +38,8 @@ def test_sector_math_is_deterministic() -> None:
 
 def test_terrain_road_faster_than_ridge_and_shadow_blocks(world) -> None:
     armor = world.unit("BLU-ARM-101")
-    road = march_speed(armor, world.terrain.effect(sector(10, 9)).movement)
-    ridge = march_speed(armor, world.terrain.effect(sector(20, 9)).movement)
+    road = march_speed(armor, world.terrain.effect(sector(10, 9)).movement, world.ontology)
+    ridge = march_speed(armor, world.terrain.effect(sector(20, 9)).movement, world.ontology)
     assert road > ridge
     assert ridge_shadow(sector(5, 5), sector(25, 5), world.terrain)
     assert not ridge_shadow(sector(20, 8), sector(21, 8), world.terrain)
@@ -81,6 +81,7 @@ def _ctx(world):
         formations=world.formations,
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
+        ontology=world.ontology,
     )
 
 
@@ -204,7 +205,7 @@ def test_fuel_burn_triggers_rtb() -> None:
 
 def test_unit_power_integer_math(world) -> None:
     armor = world.unit("BLU-ARM-101")
-    power = unit_power(armor)
+    power = unit_power(armor, world.ontology)
     expected = 1000 * 1000 * (500 + armor.morale // 2) * 1000 // 1_000_000_000
     assert power == expected
 

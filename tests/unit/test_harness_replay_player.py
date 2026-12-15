@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+from pathlib import Path
+
 import pytest
 
 from commandgrid.harness.artifacts import ArtifactStore
@@ -71,3 +75,27 @@ def test_verify_replay_still_matches_after_timeline_refactor(store: ArtifactStor
     verification = verify_replay(store)
     assert verification.ok is True
     assert verification.checked_hashes > 0
+
+
+def test_manifest_records_the_ontology_catalog_hash(store: ArtifactStore) -> None:
+    """리플레이는 같은 카탈로그에서만 성립한다 — 매니페스트가 지문을 남긴다(PR #6)."""
+    manifest = store.read_json("manifest.json")
+    timeline = load_timeline(store)
+    assert manifest["catalog_hash"] == timeline.world.catalog_hash
+    assert len(str(manifest["catalog_hash"])) == 32
+
+
+def test_verify_replay_reports_a_catalog_mismatch(store: ArtifactStore, tmp_path: Path) -> None:
+    """카탈로그가 다른 리플레이는 '해시 불일치'가 아니라 '카탈로그 불일치'로 알려 준다."""
+    source = store.root
+    run_copy = tmp_path / "runs" / source.name
+    shutil.copytree(source, run_copy)
+    manifest = json.loads((run_copy / "manifest.json").read_text())
+    manifest["catalog_hash"] = "0" * 32
+    (run_copy / "manifest.json").write_text(json.dumps(manifest))
+
+    verification = verify_replay(ArtifactStore.from_run_path(run_copy))
+
+    assert verification.ok is False
+    assert verification.reason == "ontology catalog mismatch"
+    assert verification.expected == "0" * 32

@@ -294,7 +294,7 @@ class OntologyCatalog(BaseModel):
         return self.unit_type(kind).has(capability)
 
     def weapon_for(self, kind: UnitKind, capability: Capability) -> WeaponSpec | None:
-        """그 병종이 그 능력으로 쓰는 주 무기 — 사거리가 가장 긴 것(정렬 튜플에서 마지막)."""
+        """그 병종이 그 능력으로 쓰는 주 무기 — 사거리가 가장 긴 것. 없으면 None."""
         spec = self.unit_type(kind)
         candidates = [
             self.weapon(weapon_id)

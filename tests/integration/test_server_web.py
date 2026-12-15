@@ -58,7 +58,8 @@ def test_root_without_build_explains_how_to_build(client_without_web: TestClient
 
 def test_config_endpoint_offers_defaults(client_with_web: TestClient) -> None:
     body = client_with_web.get("/config").json()
-    assert body["scenarios"] == ["sc-east-coast-01"]
+    # 두 번째 시나리오가 등록되면서 웹 선택지가 늘었다 — 기본값은 그대로다(§2.7).
+    assert body["scenarios"] == ["sc-east-coast-01", "sc-ridge-defense-01"]
     assert body["defaults"]["scenario"] == "sc-east-coast-01"
     assert body["defaults"]["seed"] == 7
     assert body["defaults"]["time_limit_ticks"] == 27_000

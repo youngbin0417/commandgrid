@@ -1,7 +1,8 @@
 """core 사거리·관측자·항공 계약 단위 테스트 — 이번 수정이 연 규칙의 회귀 방어선.
 
-- 재밍 사거리(`JAM_RANGE`): EW 부대는 6 sector 안의 섹터만 재밍한다.
-- 함포 사거리(`NAVAL_RANGE`)·관측자(`spotter_id`): 해안선 밖 표적과 볼 수 없는 관측자는 거부된다.
+- 재밍 사거리(온톨로지 `JAMMING`): EW 부대는 6 sector 안의 섹터만 재밍한다.
+- 함포 사거리(온톨로지 `WPN-NAVAL-GUN`)·관측자(`spotter_id`): 해안선 밖 표적과 볼 수 없는
+  관측자는 거부된다.
 - 관측 판정(`sector_visible`)은 지상 관측과 함포 관측자가 같은 함수를 쓴다.
 - SAM/CAP 교전 상수와 SEAD 제압은 순수 함수로 고정한다.
 """
@@ -35,13 +36,8 @@ from commandgrid.core.orders import (
     validate_order,
 )
 from commandgrid.core.snapshot import update_contacts
-from commandgrid.core.units import (
-    ARTILLERY_RANGE,
-    JAM_RANGE,
-    NAVAL_RANGE,
-    naval_in_range,
-    sector_visible,
-)
+from commandgrid.core.units import naval_in_range, sector_visible
+from commandgrid.scenarios import DEFAULT_CATALOG
 
 
 def _ctx(world: Any, *, with_terrain: bool = True) -> OrderContext:
@@ -55,6 +51,7 @@ def _ctx(world: Any, *, with_terrain: bool = True) -> OrderContext:
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
         terrain=world.terrain if with_terrain else None,
+        ontology=world.ontology,
     )
 
 
@@ -89,20 +86,25 @@ def _naval(target: Any, **extra: Any) -> NavalGunfireOrder:
 
 
 def test_jam_range_is_six_sectors() -> None:
-    assert JAM_RANGE == 6
-    assert ARTILLERY_RANGE == 8  # 재밍 사거리가 포병 사거리를 대신하지 않는다
+    catalog = DEFAULT_CATALOG
+    assert catalog.range_for("EW", "JAMMING") == 6
+    assert catalog.range_for("ARTILLERY", "INDIRECT_FIRE") == 8
+    # 재밍 사거리가 포병 사거리를 대신하지 않는다 — 능력이 다르면 사거리도 다르다
+    assert not catalog.has_capability("EW", "INDIRECT_FIRE")
 
 
 def test_jam_order_within_range_accepted(world: Any) -> None:
     ew = world.unit("BLU-EW-101")  # (5, 11)
-    order = _jam(sector(ew.sector.x + JAM_RANGE, ew.sector.y))
+    reach = world.ontology.range_for("EW", "JAMMING")
+    order = _jam(sector(ew.sector.x + reach, ew.sector.y))
     verdict = validate_order(_ctx(world), order)
     assert verdict.accepted, verdict.reason
 
 
 def test_jam_order_one_sector_past_range_rejected(world: Any) -> None:
     ew = world.unit("BLU-EW-101")
-    order = _jam(sector(ew.sector.x + JAM_RANGE + 1, ew.sector.y))
+    reach = world.ontology.range_for("EW", "JAMMING")
+    order = _jam(sector(ew.sector.x + reach + 1, ew.sector.y))
     verdict = validate_order(_ctx(world), order)
     assert verdict.reason == "OUT_OF_RANGE"
     assert verdict.retryable is False
@@ -123,11 +125,12 @@ def test_jam_order_from_non_ew_unit_rejected(world: Any) -> None:
 
 
 def test_naval_range_covers_the_beachhead_not_the_ridge() -> None:
-    assert NAVAL_RANGE == 8
-    assert naval_in_range(sector(4, 9))  # 교두보
-    assert naval_in_range(sector(9, 9))  # 해안선에서 딱 사거리
-    assert not naval_in_range(sector(10, 9))
-    assert not naval_in_range(sector(22, 9))  # 342 고지
+    catalog = DEFAULT_CATALOG
+    assert catalog.naval_range() == 8
+    assert naval_in_range(sector(4, 9), catalog)  # 교두보
+    assert naval_in_range(sector(9, 9), catalog)  # 해안선에서 딱 사거리
+    assert not naval_in_range(sector(10, 9), catalog)
+    assert not naval_in_range(sector(22, 9), catalog)  # 342 고지
 
 
 def test_naval_gunfire_on_inland_target_rejected(world: Any) -> None:
@@ -202,12 +205,13 @@ def test_naval_gunfire_spotter_with_line_of_sight_accepted(world: Any) -> None:
 
 def test_sector_visible_respects_sensor_range(world: Any) -> None:
     recon = world.unit("BLU-REC-101")  # (5,7), 관측 4
-    assert sector_visible(recon, sector(5, 9), world.terrain)
-    assert not sector_visible(recon, sector(5, 14), world.terrain)
-    assert not sector_visible(recon, sector(20, 7), world.terrain)
+    catalog = world.ontology
+    assert sector_visible(recon, sector(5, 9), catalog, world.terrain)
+    assert not sector_visible(recon, sector(5, 14), catalog, world.terrain)
+    assert not sector_visible(recon, sector(20, 7), catalog, world.terrain)
     # 지형이 없으면 거리만 본다(최소 컨텍스트).
-    assert sector_visible(recon, sector(5, 9), None)
-    assert not sector_visible(recon, sector(5, 14), None)
+    assert sector_visible(recon, sector(5, 9), catalog, None)
+    assert not sector_visible(recon, sector(5, 14), catalog, None)
 
 
 def test_sector_visible_and_ground_contacts_agree(world: Any) -> None:

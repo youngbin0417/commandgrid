@@ -11,7 +11,7 @@ import sys
 import time
 from statistics import quantiles
 
-from commandgrid.agents import RuleBotAdapter
+from commandgrid.core import tick as _engine_probe  # noqa: F401  (엔진만 먼저 import한다)
 from commandgrid.core.air import AirPool, aew_up
 from commandgrid.core.comms import Jammer, resolve_comms
 from commandgrid.core.ids import PROTOCOL_VERSION, sector
@@ -33,6 +33,12 @@ from commandgrid.core.supply import (
 from commandgrid.core.tick import run_ticks, step
 from commandgrid.core.units import HumanLock, march_speed
 from commandgrid.scenarios import build_beachhead_scenario
+
+#: 엔진만 import한 상태에서 모델 SDK가 따라 들어왔는가 (D-1: 엔진은 모델을 모른다).
+ENGINE_IS_LLM_FREE = "openai" not in sys.modules
+
+# `commandgrid.agents`는 LLM 어댑터를 함께 재수출하므로 모델 SDK를 끌어온다 — 그 뒤에 import한다.
+from commandgrid.agents import RuleBotAdapter  # noqa: E402
 
 PASSED: list[str] = []
 
@@ -58,10 +64,10 @@ def main() -> int:
     from commandgrid.core.terrain import ridge_shadow
 
     road = march_speed(
-        world.unit("BLU-ARM-101"), world.terrain.effect(sector(10, 9)).movement
+        world.unit("BLU-ARM-101"), world.terrain.effect(sector(10, 9)).movement, world.ontology
     )
     ridge = march_speed(
-        world.unit("BLU-ARM-101"), world.terrain.effect(sector(20, 9)).movement
+        world.unit("BLU-ARM-101"), world.terrain.effect(sector(20, 9)).movement, world.ontology
     )
     assert road > ridge, (road, ridge)
     assert ridge_shadow(sector(5, 5), sector(25, 5), world.terrain)
@@ -110,6 +116,8 @@ def main() -> int:
         human_locks=(),
         naval_rounds={"BLUE": 1, "RED": 2},
         air_pool=world.air_pool("BLUE"),
+        terrain=world.terrain,
+        ontology=world.ontology,
     )
     assert validate_order(ctx, move).accepted
 
@@ -308,7 +316,11 @@ def main() -> int:
             order.kind,
             validate_order(ctx, order).reason,
         )
-    assert "openai" not in sys.modules
+    # 엔진·룰봇 경로는 모델을 부르지 않는다: 엔진 import만으로는 SDK가 따라오지 않았고,
+    # 룰봇 관측은 하네스·서버 계층을 끌어오지 않는다(D-1, N-4).
+    assert ENGINE_IS_LLM_FREE
+    assert "commandgrid.harness" not in sys.modules
+    assert "commandgrid.server" not in sys.modules
     ok("rulebot_orders_valid_and_llm_free")
 
     # 12. 인간 개입 → AI 명령 차단 (Human-in-the-Loop)
@@ -341,6 +353,8 @@ def main() -> int:
         human_locks=human_world.human_locks,
         naval_rounds=human_world.naval_rounds,
         air_pool=human_world.air_pool("BLUE"),
+        terrain=human_world.terrain,
+        ontology=human_world.ontology,
     )
     assert validate_order(h_ctx, override).accepted
     assert validate_order(h_ctx, ai_follow).reason == "HUMAN_LOCK"
