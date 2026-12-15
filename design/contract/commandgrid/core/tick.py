@@ -1,0 +1,578 @@
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping, Sequence
+
+from .agents import AgentAdapter
+from .air import Sortie, aew_up, burn_fuel
+from .comms import Jammer, resolve_comms, worst_comms
+from .ids import Sector, Side
+from .orders import (
+    AttackOrder,
+    DefendOrder,
+    HoldOrder,
+    JamOrder,
+    MoveOrder,
+    NavalGunfireOrder,
+    Order,
+    OrderContext,
+    ReconOrder,
+    ResupplyOrder,
+    SortieOrder,
+    SupportFireOrder,
+    WithdrawOrder,
+    validate_order,
+)
+from .snapshot import build_snapshot, merge_contacts, update_contacts
+from .supply import accrue_uptime, decay_interdiction
+from .terrain import ridge_shadow
+from .units import ARTILLERY_RANGE, DIRECT_RANGE, Unit, march_speed, unit_power
+from .world import Event, WorldState
+
+MOVE_TASKS = ("MOVE", "ATTACK", "WITHDRAW", "RECON", "RESUPPLY")
+
+
+def counter_uniform(seed: int, tick: int, purpose: str, a: str, b: str = "") -> int:
+    """카운터 기반 난수. 전역 RNG 상태가 없어 호출 순서와 무관하게 결정적이다."""
+    payload = f"{seed}|{tick}|{purpose}|{a}|{b}".encode()
+    return int.from_bytes(hashlib.blake2b(payload, digest_size=8).digest(), "big")
+
+
+def _roll(seed: int, tick: int, purpose: str, a: str, b: str = "") -> int:
+    """0..999 균등."""
+    return counter_uniform(seed, tick, purpose, a, b) % 1000
+
+
+def _event(
+    world: WorldState,
+    out: list[Event],
+    kind: str,
+    *,
+    side: Side | None,
+    summary: str,
+    sector: object | None = None,
+    magnitude: int = 0,
+) -> None:
+    out.append(
+        Event(
+            event_id=f"evt-{world.tick:06d}-{len(out):04d}",
+            tick=world.tick,
+            kind=kind,  # type: ignore[arg-type]
+            side=side,
+            sector=sector,  # type: ignore[arg-type]
+            summary=summary[:120],
+            magnitude=magnitude,
+        )
+    )
+
+
+def _apply_order(
+    order: Order, units: dict[str, Unit], world: WorldState
+) -> tuple[dict[str, Unit], list[Event]]:
+    """수락된 명령을 부대 태스크로 반영. 즉시 효과(포격·재밍·소티)도 여기서 만든다."""
+    events: list[Event] = []
+    if isinstance(order, SupportFireOrder):
+        battery = units.get(order.battery_id)
+        if (
+            battery is None
+            or battery.ammo < 50
+            or battery.sector.chebyshev(order.target) > ARTILLERY_RANGE
+        ):
+            return units, events
+        for enemy in world.units:
+            if enemy.side == order.side or not enemy.alive:
+                continue
+            if enemy.sector.chebyshev(order.target) <= 1:
+                dmg = (
+                    order.rounds
+                    * 25
+                    * world.terrain.effect(enemy.sector).artillery_vuln
+                    // 1000
+                )
+                hit = units[enemy.unit_id]
+                units[enemy.unit_id] = hit.model_copy(
+                    update={
+                        "strength": max(0, hit.strength - dmg),
+                        "suppression": min(1000, hit.suppression + 120),
+                        "morale": max(0, hit.morale - 40),
+                    }
+                )
+        units[battery.unit_id] = battery.model_copy(
+            update={
+                "ammo": max(0, battery.ammo - order.rounds * 20),
+                "rounds_fired": battery.rounds_fired + order.rounds,
+            }
+        )
+        events.append(
+            Event(
+                event_id=f"evt-{world.tick:06d}-{len(events):04d}",
+                tick=world.tick,
+                kind="ENGAGEMENT",
+                side=order.side,
+                sector=order.target,
+                summary=f"artillery {order.rounds} rounds",
+                magnitude=order.rounds,
+            )
+        )
+        return units, events
+    if isinstance(order, SortieOrder):
+        pool = world.air_pool(order.side)
+        if pool is not None and pool.available(order.role) > 0:
+            count = sum(1 for s in world.sorties if s.side == order.side)
+            sortie = Sortie(
+                sortie_id=f"{order.side[:3]}-AIR-{count + 1:03d}",
+                side=order.side,
+                role=order.role,
+                sector=order.sector,
+                mission=order.mission,
+            )
+            events.append(
+                Event(
+                    event_id=f"evt-{world.tick:06d}-{len(events):04d}",
+                    tick=world.tick,
+                    kind="AIR_CONTACT",
+                    side=order.side,
+                    sector=order.sector,
+                    summary=f"{order.role} sortie {sortie.sortie_id}",
+                )
+            )
+        return units, events
+    if isinstance(order, JamOrder):
+        unit = units.get(order.unit_id)
+        if unit is not None:
+            events.append(
+                Event(
+                    event_id=f"evt-{world.tick:06d}-{len(events):04d}",
+                    tick=world.tick,
+                    kind="COMMS_SEVERED",
+                    side=order.side,
+                    sector=order.target,
+                    summary="jamming mission",
+                )
+            )
+        return units, events
+    if isinstance(order, NavalGunfireOrder):
+        for enemy in world.units:
+            if enemy.side == order.side or not enemy.alive:
+                continue
+            if enemy.sector.chebyshev(order.target) <= 1:
+                hit = units[enemy.unit_id]
+                units[enemy.unit_id] = hit.model_copy(
+                    update={
+                        "strength": max(0, hit.strength - order.rounds * 40),
+                        "suppression": min(1000, hit.suppression + 150),
+                    }
+                )
+        return units, events
+
+    unit_id = getattr(order, "unit_id", None)
+    if unit_id is None:
+        return units, events
+    unit = units.get(str(unit_id))
+    if unit is None:
+        return units, events
+    if isinstance(order, MoveOrder):
+        updated = unit.model_copy(
+            update={"task": "MOVE", "waypoint": order.to, "posture": "MOVING"}
+        )
+    elif isinstance(order, AttackOrder):
+        updated = unit.model_copy(
+            update={"task": "ATTACK", "waypoint": order.target, "posture": "MOVING"}
+        )
+    elif isinstance(order, DefendOrder):
+        updated = unit.model_copy(
+            update={"task": "DEFEND", "waypoint": order.sector, "posture": "DEFENDING"}
+        )
+    elif isinstance(order, WithdrawOrder):
+        updated = unit.model_copy(
+            update={"task": "WITHDRAW", "waypoint": order.to, "posture": "WITHDRAWING"}
+        )
+    elif isinstance(order, ReconOrder):
+        updated = unit.model_copy(
+            update={"task": "RECON", "waypoint": order.area, "posture": "MOVING"}
+        )
+    elif isinstance(order, ResupplyOrder):
+        target = units.get(order.receiver_id)
+        updated = unit.model_copy(
+            update={
+                "task": "RESUPPLY",
+                "waypoint": target.sector if target else unit.sector,
+                "posture": "MOVING",
+            }
+        )
+    elif isinstance(order, HoldOrder):
+        updated = unit.model_copy(
+            update={"task": "HOLD", "waypoint": None, "posture": "IDLE"}
+        )
+    else:
+        return units, events
+    units[unit.unit_id] = updated.model_copy(update={"last_order_id": order.order_id})
+    return units, events
+
+
+def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
+    power = unit_power(attacker)
+    cover = world.terrain.effect(defender.sector).cover
+    roll = (
+        700
+        + _roll(world.seed, world.tick, purpose, attacker.unit_id, defender.unit_id)
+        % 600
+    )
+    raw = power * roll // 1000
+    mitigated = raw * (1000 - cover) // 1000
+    return max(1, mitigated // 1200)
+
+
+def _centroid(points: tuple[Sector, ...]) -> Sector:
+    """대대 지휘소는 생존 부대의 무게중심을 따라 이동한다(정수 평균)."""
+    if not points:
+        return Sector(x=1, y=1)
+    return Sector(
+        x=sum(p.x for p in points) // len(points),
+        y=sum(p.y for p in points) // len(points),
+    )
+
+
+def _advance(unit: Unit, world: WorldState) -> Unit:
+    if unit.waypoint is None or unit.task not in MOVE_TASKS or unit.fuel == 0:
+        return unit
+    if unit.sector == unit.waypoint:
+        done = "DEFEND" if unit.task in ("MOVE", "ATTACK") else "HOLD"
+        return unit.model_copy(
+            update={"task": done, "waypoint": None, "move_progress": 0}
+        )
+    effect = world.terrain.effect(unit.sector)
+    progress = unit.move_progress + march_speed(unit, effect.movement)
+    position = unit.sector
+    fuel = unit.fuel
+    while progress >= 1000 and position != unit.waypoint:
+        nxt = position.step_toward(unit.waypoint)
+        if not world.terrain.passable(nxt):
+            break
+        position = nxt
+        progress -= 1000
+        fuel = max(0, fuel - 2 * effect.fuel_burn // 1000)
+    return unit.model_copy(
+        update={
+            "sector": position,
+            "move_progress": progress,
+            "fuel": fuel,
+            "posture": "MOVING",
+        }
+    )
+
+
+def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
+    """1틱(100ms) 진행. 아래 7단계 순서는 계약이다 — 바꾸면 replay 해시가 달라진다.
+
+    P0 명령 수락(P0: validate_order) → P1 보급 → P2 통신 → P3 기동 → P4 화력
+    → P5 탐지/목표 → P6 국면·종료 → P7 해시
+    """
+    tick = world.tick
+    events: list[Event] = []
+    units = {u.unit_id: u for u in world.units}
+    jammers = list(world.jammers)
+    sorties = list(world.sorties)
+    air_pools = list(world.air_pools)
+    naval = dict(world.naval_rounds)
+
+    ctx = OrderContext(
+        side="BLUE",
+        phase=world.phase,
+        tick=tick,
+        units=world.units,
+        formations=world.formations,
+        human_locks=world.human_locks,
+        naval_rounds=world.naval_rounds,
+        air_pool=world.air_pool("BLUE"),
+    )
+    for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
+        side_ctx = ctx.model_copy(
+            update={
+                "side": order.side,
+                "naval_rounds": naval,
+                "air_pool": next((p for p in air_pools if p.side == order.side), None),
+                "units": tuple(units[k] for k in sorted(units)),
+            }
+        )
+        verdict = validate_order(side_ctx, order)
+        if not verdict.accepted:
+            if verdict.reason in ("COMMS_SEVERED", "HUMAN_LOCK"):
+                _event(
+                    world,
+                    events,
+                    "COMMS_SEVERED",
+                    side=order.side,
+                    summary=f"order rejected: {verdict.reason}",
+                )
+            continue
+        if isinstance(order, SortieOrder):
+            pool = next((p for p in air_pools if p.side == order.side), None)
+            if pool is not None:
+                air_pools = [
+                    pool.spend(order.role) if p.side == order.side else p
+                    for p in air_pools
+                ]
+        if isinstance(order, NavalGunfireOrder):
+            naval[order.side] = max(0, naval.get(order.side, 0) - order.rounds)
+        if isinstance(order, JamOrder):
+            jammers.append(
+                Jammer(
+                    jammer_id=order.unit_id,
+                    side=order.side,
+                    sector=order.target,
+                    radius=3,
+                    strength=700,
+                    expires_tick=tick + order.duration_ticks,
+                )
+            )
+        units, new_events = _apply_order(
+            order,
+            units,
+            world.model_copy(update={"units": tuple(units[k] for k in sorted(units))}),
+        )
+        events.extend(new_events)
+
+    # P1 보급 — 차단 피해 감소, 보급로 복구, 인접 부대 재보급
+    supply = []
+    for route in world.supply:
+        route = accrue_uptime(decay_interdiction(route, 1), tick)
+        supply.append(route)
+        for unit_id in sorted(units):
+            unit = units[unit_id]
+            if (
+                unit.side != route.side
+                or route.status == "SEVERED"
+                or not route.near(unit.sector)
+            ):
+                continue
+            gain = 40 * route.throughput // 1000
+            units[unit_id] = unit.model_copy(
+                update={
+                    "ammo": min(1000, unit.ammo + gain),
+                    "fuel": min(1000, unit.fuel + gain),
+                    "suppression": max(0, unit.suppression - 10),
+                    "morale": min(1000, unit.morale + 2),
+                }
+            )
+
+    # P2 통신 — 재밍·능선 음영·AEW 중계 반영
+    for unit_id in sorted(units):
+        unit = units[unit_id]
+        formation = world.formation(unit.formation_id)
+        distance = unit.sector.chebyshev(formation.sector)
+        jam = max(
+            (
+                j.strength
+                for j in jammers
+                if j.side != unit.side and j.affects(unit.sector, tick)
+            ),
+            default=0,
+        )
+        relay = any(
+            other.side == unit.side
+            and other.kind == "RECON"
+            and other.unit_id != unit.unit_id
+            and other.alive
+            and other.sector.chebyshev(unit.sector) <= 2
+            for other in units.values()
+        )
+        outcome = resolve_comms(
+            distance=distance,
+            ridge_shadowed=ridge_shadow(unit.sector, formation.sector, world.terrain),
+            jam_strength=jam,
+            local_relay=relay,
+            aew_up=aew_up(tuple(sorties), unit.side),
+        )
+        units[unit_id] = unit.model_copy(update={"comms": outcome.state})
+    formations = tuple(
+        f.model_copy(
+            update={
+                "sector": _centroid(
+                    tuple(units[u].sector for u in f.unit_ids if u in units)
+                ),
+                "comms": worst_comms(
+                    tuple(units[u].comms for u in f.unit_ids if u in units)
+                ),
+            }
+        )
+        for f in world.formations
+    )
+
+    # P3 기동 — 사기 붕괴 부대는 자력 후퇴한다
+    for unit_id in sorted(units):
+        unit = units[unit_id]
+        if unit.morale < 150 and unit.task != "WITHDRAW":
+            home = next((r.origin for r in supply if r.side == unit.side), unit.sector)
+            unit = unit.model_copy(
+                update={"task": "WITHDRAW", "waypoint": home, "posture": "WITHDRAWING"}
+            )
+        units[unit_id] = _advance(unit, world)
+
+    # P4 화력 — 직접사거리 교전. 결정적 난수로 피해를 계산한다
+    for attacker_id in sorted(units):
+        attacker = units[attacker_id]
+        if not attacker.is_combat_effective():
+            continue
+        reach = DIRECT_RANGE[attacker.kind]
+        if reach == 0 or attacker.ammo < 5:
+            continue
+        targets = [
+            units[d.unit_id]
+            for d in units.values()
+            if d.side != attacker.side
+            and d.alive
+            and attacker.sector.chebyshev(d.sector) <= reach
+            and not ridge_shadow(attacker.sector, d.sector, world.terrain)
+        ]
+        if not targets:
+            continue
+        target = min(targets, key=lambda d: (d.strength, d.unit_id))
+        damage = _damage(attacker, target, world, "direct_fire")
+        units[target.unit_id] = target.model_copy(
+            update={
+                "strength": max(0, target.strength - damage),
+                "suppression": min(1000, target.suppression + 30),
+                "morale": max(0, target.morale - 10),
+            }
+        )
+        units[attacker_id] = attacker.model_copy(
+            update={
+                "ammo": max(0, attacker.ammo - 3),
+                "rounds_fired": attacker.rounds_fired + 1,
+            }
+        )
+        if units[target.unit_id].strength == 0:
+            _event(
+                world,
+                events,
+                "LOSS",
+                side=target.side,
+                sector=target.sector,
+                summary=f"{target.unit_id} destroyed",
+            )
+
+    # P4b 항공 — 연료 소모, RTB
+    sorties = [burn_fuel(s) for s in sorties]
+
+    # P5 탐지·목표
+    probe = world.model_copy(
+        update={
+            "units": tuple(units[k] for k in sorted(units)),
+            "sorties": tuple(sorties),
+            "jammers": tuple(jammers),
+            "tick": tick,
+        }
+    )
+    contacts = merge_contacts(world.contact_memory, update_contacts(probe), tick)
+    objectives = []
+    for obj in world.objectives:
+        own = any(
+            u.side == "BLUE" and u.alive and u.sector.chebyshev(obj.sector) <= 1
+            for u in units.values()
+        )
+        enemy = any(
+            u.side == "RED" and u.alive and u.sector.chebyshev(obj.sector) <= 1
+            for u in units.values()
+        )
+        holder = "BLUE" if own and not enemy else ("RED" if enemy and not own else None)
+        held = (
+            obj.held_ticks + 1
+            if holder == obj.holder and holder is not None
+            else (1 if holder else 0)
+        )
+        objectives.append(obj.model_copy(update={"holder": holder, "held_ticks": held}))
+
+    # P6 국면 전환·종료
+    phase = world.phase
+    if phase == "H_HOUR" and tick + 1 >= world.beachhead_ticks:
+        phase = "INLAND"
+        naval = {"BLUE": 0, "RED": 0}
+        supply = [
+            r.model_copy(update={"mode": "ROAD"}) if r.side == "BLUE" else r
+            for r in supply
+        ]
+        _event(world, events, "PHASE_CHANGED", side=None, summary="beachhead → inland")
+    alive_blue = any(u.side == "BLUE" and u.strength > 0 for u in units.values())
+    alive_red = any(u.side == "RED" and u.strength > 0 for u in units.values())
+    winner: Side | None = world.winner
+    if phase != "ENDED" and (
+        tick + 1 >= world.time_limit_ticks or not alive_blue or not alive_red
+    ):
+        phase = "ENDED"
+        score_blue = sum(
+            o.weight * o.held_ticks for o in objectives if o.holder == "BLUE"
+        )
+        score_red = sum(
+            o.weight * o.held_ticks for o in objectives if o.holder == "RED"
+        )
+        winner = (
+            "BLUE"
+            if score_blue > score_red
+            else ("RED" if score_red > score_blue else None)
+        )
+        _event(
+            world,
+            events,
+            "OBJECTIVE_CHANGED",
+            side=winner,
+            summary=f"match ended {score_blue}:{score_red}",
+            magnitude=abs(score_blue - score_red),
+        )
+
+    return world.model_copy(
+        update={
+            "tick": tick + 1,
+            "units": tuple(units[k] for k in sorted(units)),
+            "formations": formations,
+            "supply": tuple(supply),
+            "jammers": tuple(j for j in jammers if j.effective(tick + 1)),
+            "sorties": tuple(sorties),
+            "air_pools": tuple(air_pools),
+            "naval_rounds": naval,
+            "contact_memory": contacts,
+            "objectives": tuple(objectives),
+            "events": (world.events + tuple(events))[-200:],
+            "phase": phase,
+            "winner": winner,
+        }
+    )
+
+
+def run_ticks(
+    world: WorldState,
+    bots: Mapping[Side, AgentAdapter],
+    ticks: int,
+    *,
+    battalion_every: int = 10,
+    commander_every: int = 100,
+) -> tuple[WorldState, tuple[str, ...]]:
+    """기준 하네스: LLM 없이 봇 두 개로 매치를 돌린다. 규칙·해시 검증용."""
+    hashes: list[str] = []
+    for _ in range(ticks):
+        orders: list[Order] = []
+        for side in ("BLUE", "RED"):
+            bot = bots[side]
+            if world.tick % commander_every == 0:
+                orders.extend(bot.observe(build_snapshot(world, side, "COMMANDER")))
+            if world.tick % battalion_every == 0:
+                orders.extend(bot.observe(build_snapshot(world, side, "BATTALION")))
+        world = step(world, orders)
+        if world.tick % 100 == 0:
+            hashes.append(world.state_hash())
+        if world.phase == "ENDED":
+            break
+    return world, tuple(hashes)
+
+
+def replay_orders(
+    world: WorldState, log: Sequence[tuple[int, Order]], ticks: int
+) -> WorldState:
+    """명령 로그만으로 같은 최종 상태에 도달하는지 확인하는 재생기 (리플레이 계약)."""
+    ordered = list(log)
+    for _ in range(ticks):
+        due = [order for tick, order in ordered if tick == world.tick]
+        world = step(world, due)
+        if world.phase == "ENDED":
+            break
+    return world

@@ -1,0 +1,24 @@
+{
+  "7": {
+    "final_hash": "79f13c2a6a1b06eee6130e83",
+    "every_100_ticks": [
+      "76b0c1e774390485470e9d3b",
+      "0d85c64a5214fbbeab42d45d",
+      "860f490a3f9ce059736c9540",
+      "d1aa4e223349ef8b7320cc06",
+      "25367d7944f930977a846e2c",
+      "79f13c2a6a1b06eee6130e83"
+    ]
+  },
+  "11": {
+    "final_hash": "3928a2739da0e43585e5fd9b",
+    "every_100_ticks": [
+      "adc7da693e2ea5821ec0cec9",
+      "24701b3c178ebdede717bbaf",
+      "55d66d2897d2e33fd36147a3",
+      "b8c6572dc1c980c93f36331b",
+      "4c371e2274e758eeac51d8fb",
+      "3928a2739da0e43585e5fd9b"
+    ]
+  }
+}

@@ -1,0 +1,605 @@
+# AGENTS.md — CommandGrid 코딩 에이전트 지침
+
+| 항목 | 값 |
+|---|---|
+| 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
+| 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
+| 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
+| 최종 갱신 | 2026-12-15 (Phase 1-A) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 1차 조정·테스트) → Phase 1-B(harness/server/web) 착수 전 |
+
+---
+
+## 0. 이 문서의 지위
+
+CommandGrid는 **"모델이 없어도 돌아간다"** 는 주장 위에 서 있다. 그 주장은 코드 구조가 지켜 줄 때만 참이다. 그래서 규칙은 "권장"이 아니라 **기계적으로 검사 가능한 형태**로 적는다. 검사할 수 없는 규칙은 여기 쓰지 않는다(그건 취향이다).
+
+---
+
+## 1. 프로젝트 한눈에
+
+100 ms 결정론적 틱으로 육군 작전 단위 전투를 돌리는 실시간 C2 워게임. 지휘관·부대장 자리에 룰봇·인간·LLM을 꽂을 수 있다. LLM은 **선택적 상위 지휘관**이고, 엔진은 LLM을 모른다.
+
+너가 만드는 것은 6개 계층이다:
+
+```text
+core/      순수 엔진 (ids terrain units comms supply air orders intent snapshot world tick)
+scenarios/ 시나리오 데이터 (엔진 기능 추가 없이 새 전장)
+agents/    어댑터 (rulebot, llm, human bridge, replay)
+harness/   실시간 루프·스케줄·예산·아티팩트
+server/    FastAPI + WebSocket + 정적 웹
+web/       캔버스 UI (그리기만)
+```
+
+상태 확인:
+
+```bash
+make check      # ruff + mypy + unit + determinism (커밋 전)
+make bench      # 틱 p95, 매치 wall-clock
+make evals      # 룰봇 매치 매트릭스 (LLM 없음)
+```
+
+### 1.1 확정된 결정 (2026-12-15)
+
+| # | 결정 | 저장소에서의 의미 |
+|---|---|---|
+| **D-1** | **모델 완전 비의존.** 엔진·틱·명령 프로토콜은 LLM을 모른다. 어댑터는 `observe(FogOfWarSnapshot) -> list[Order]` 하나 | `core/`는 `agents/`를 import하지 않는다. LLM 호출 0회로 매치가 완주한다(CI) |
+| **D-2** | **육군 작전 단위 전투가 주축.** 공군은 상시 소티 레이어, 해병·함포는 상륙 이벤트에서만 | 함대전·물리 공중전·대전략 코드는 만들지 않는다 |
+| **D-3** | **결정론 = 제품 기능.** 정수 시뮬레이션, 카운터 RNG, 정렬 순회, 상태 해시 | 리플레이 해시가 다르면 기능 회귀다 |
+| **D-4** | **BYO-LLM은 설정 변경.** OpenAI 호환 `base_url`/`model`만 바꾼다 | 새 모델 추가에 코드 변경 금지 |
+| **D-5** | **실시간은 기다리지 않는다.** 늦은 판단은 폐기, 부대는 마지막 태스크 지속 | 엔진은 절대 블로킹 대기하지 않는다 |
+| **D-6** | **웹 UI는 TypeScript + Canvas 2D.** 프레임워크 없음 | `web/`은 정적 TS. 규칙 계산 금지(N-18) |
+| **D-7** | **모델 예산 기본 무제한(None) + 소비 추적.** 상한은 설정으로만 켠다 | `AgentQuota` 기본 None, `BudgetUsage`는 항상 기록 |
+| **D-8** | **프롬프트는 영어 시스템 프롬프트 + 한국어 지명·시나리오명** | §부록 C 템플릿 유지 |
+| **D-9** | **코어는 Python으로 쭉 진행.** 경계(core/agents/harness)를 유지해 추후 코어만 최적화 가능하게 | N-4 경계 계약을 계속 지킨다 |
+
+이 다섯 줄을 바꾸는 일은 곧 계약 변경이다: `SPEC.md` §1.3·§3.5와 이 표를 함께 고치고 PR 본문에 이유를 쓴다.
+
+### 1.2 로드맵 (요약 — 상세 AC는 SPEC §10)
+
+| Phase | 목표 | 끝났다고 말할 수 있는 조건 |
+|---|---|---|
+| **1. 엔진 + 룰봇 + 웹 캔버스** | LLM 없이 45분 경기가 완주되고 브라우저에서 관전·개입 | 27,000틱 완주, 같은 시드 동일 해시, 틱 p95 ≤ 8 ms @60부대, 인간 개입 H-1~H-6, 리플레이 해시 일치, **밸런스 게이트(승률 20~80%)** |
+| **2. 모델 비의존 어댑터 + 계층형 AI + Human Override** | LLM 지휘관을 꽂으면 이기고 질 수 있고, 통신이 끊겨도 무너지지 않는다 | 룰봇+LLM 매치 완주, `order_validity ≥ 0.95`, cadence·예산 준수, fallback 준수율 ≥ 0.90, `override_alignment ≥ 0.6`, 설정만으로 모델 교체 |
+| **3. 리플레이 + BYO-LLM 대전 + Evals** | 서로 다른 모델을 같은 조건에서 붙여 승률·효율을 숫자로 말한다 | 진영 스왑 n≥20, §8.2 지표 전부 + CI, 비교 리포트, 명령 로그 리플레이 일치 100% |
+
+**Phase를 건너뛰지 않는다.** Phase 1의 결정성·밸런스 게이트가 없으면 Phase 2의 승률은 측정 오차인지 실력인지 구분할 수 없다.
+
+### 1.3 디렉토리 구조
+
+```text
+projects/commandgrid/
+├── SPEC.md                 ← 이 계약
+├── AGENTS.md               ← 이 문서
+├── README.md
+├── pyproject.toml · uv.lock · Makefile
+├── BALANCE.md               ← 계수 변경 기록 (N-17)
+├── golden/hashes.json       ← 결정론 기준선
+├── .importlinter → pyproject [tool.importlinter] · .gitignore
+├── design/
+│   ├── VERIFICATION.md     ← Phase 0 검증 기록
+│   └── contract/           ← SPEC 코드의 실행 사본 (Phase 1에서 src로 승격)
+├── scripts/
+│   ├── verify_spec.py      ← SPEC 코드 블록 추출·검증
+│   ├── bench_tick.py
+│   └── check_determinism.py
+├── src/commandgrid/
+│   ├── core/               ← ids terrain units comms supply air orders intent
+│   │                         snapshot agents world tick
+│   ├── scenarios/          ← east_coast.py, inland_crossing.py (데이터)
+│   ├── agents/             ← rulebot.py, llm.py, human.py, replay.py, registry.py
+│   ├── harness/            ← clock.py, scheduler.py, router.py, budget.py, artifacts.py
+│   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py
+│   └── cli.py
+├── web/                    ← index.html, canvas.ts, hud.ts, replay.ts (빌드 없는 정적)
+├── tests/
+│   ├── unit/               ← core 규칙·검증
+│   ├── determinism/        ← 해시 회귀
+│   ├── integration/        ← 룰봇 매치 완주
+│   ├── e2e/                ← 웹 개입·리플레이
+│   └── real/               ← pytest -m real (LLM, 비용)
+├── bench/                  ← tick_bench.json, match_bench.json
+├── evals/                  ← 매치 매트릭스 설정·리포트
+└── runs/                   ← gitignore. 매치 아티팩트
+```
+
+**규칙**
+
+- `src/` 레이아웃 고정. `uv run`으로 실행.
+- `runs/`, `bench/` 결과물, `.verify/`는 커밋하지 않는다(기준선 JSON만 예외).
+- `web/`은 빌드 도구 없이 정적 파일로 서빙한다(의존성 최소화).
+
+---
+
+## 2. 절대 규칙 (Non-negotiables)
+
+위반하면 리뷰 반려가 아니라 **CI가 막는다**.
+
+| # | 규칙 | 강제 수단 |
+|---|---|---|
+| N-1 | Python **3.12+**, 의존성은 **`uv`만** | `uv.lock`, CI `uv sync --frozen` |
+| N-2 | `ruff check` 오류 0, `ruff format --check` 변경 0 | `make lint` |
+| N-3 | `mypy --strict` 오류 0 (`src/` 전체) | `make typecheck` |
+| N-4 | `core/`는 **stdlib + pydantic만** import. `agents/`, `harness/`, `server/`, `web` import 금지 | `import-linter` 계약 + `tests/unit/test_core_purity.py` |
+| N-5 | `core/`에 **네트워크·파일 I/O·벽시계·환경변수·전역 `random`** 금지 | N-4 계약 + 코드 리뷰 |
+| N-6 | 시뮬레이션 수치는 **정수**(1/1000 고정소수점). `float` 금지 | 리뷰 + `test_no_floats_in_state` |
+| N-7 | 난수는 `counter_uniform(seed, tick, purpose, a, b)`만. 호출 순서 의존 금지 | `grep -r "random\." src/commandgrid/core` CI |
+| N-8 | 모든 순회는 `sorted(...)`. dict/set 삽입 순서 의존 금지 | 리뷰 + 해시 회귀 테스트 |
+| N-9 | **같은 시드 → 같은 `state_hash`**. 실패하면 기능 회귀 | `pytest -m determinism` |
+| N-10 | **LLM 없는 매치 완주 테스트가 항상 CI에 있다** | `tests/integration/test_rulebot_match.py` |
+| N-11 | 어댑터는 `FogOfWarSnapshot`만 받는다. `WorldState` 직접 접근 금지 | 타입 시그니처 + 하네스 |
+| N-12 | 적이 쓴 텍스트(이름·rationale·의도)를 프롬프트에 넣지 않는다 | `build_snapshot` 단위 테스트 |
+| N-13 | 시크릿·API 키·엔드포인트 경로를 코드·로그·커밋에 넣지 않는다. 호스트만 | `pre-commit` 시크릿 스캔 |
+| N-14 | 테스트는 결정적이다. 시드 없는 난수, 벽시계, 네트워크 금지 | `pytest` 설정 + 리뷰 |
+| N-15 | **모의 성공은 통과가 아니다.** LLM 스텁·룰봇 결과를 "성능"으로 쓰지 않는다 | §6.3 |
+| N-16 | 새 Order 종류·병과·국면은 **계약(스키마+검증+테스트) 먼저** | PR 템플릿 체크박스 |
+| N-17 | 밸런스 계수(`BAND_EFFECTS`, `BASE_POWER`, `DIRECT_RANGE`, 피해 제수) 변경은 **별도 PR** + 리플레이 영향 기록 | 리뷰 + `BALANCE.md` |
+| N-18 | 웹은 상태를 **그리기만** 한다. 규칙·보간 외 계산 금지 | 리뷰 |
+| N-19 | 엔진은 LLM 응답을 기다리며 **블로킹하지 않는다** | `ASYNC` 린트 + 타임아웃 테스트 |
+| N-20 | PR 하나 = 관심사 하나. 변경 ≤ 400줄(테스트·데이터 제외) | PR 템플릿 |
+
+### 2.1 비밀·로그 가드레일
+
+1. 키는 `.env`에만. `.env.example`에는 **이름**만.
+2. `AgentDescriptor.endpoint_host`에는 호스트만. 경로·쿼리·토큰 금지.
+3. 로그에 프롬프트 전문 금지. `snapshot.digest()`, `order_id`, 판정 사유만.
+4. 적 텍스트를 로그에 남길 때는 280자·줄바꿈 제거.
+5. 키가 새면 회전한다. 이력 재작성은 공개된 것을 되돌리지 못한다.
+
+---
+
+## 3. 툴체인과 명령
+
+```bash
+uv sync
+uv run pre-commit install
+```
+
+| 명령 | 용도 |
+|---|---|
+| `make check` | lint + typecheck + unit + determinism (커밋 전) |
+| `make test` | 전체 T0 테스트 (LLM 없음) |
+| `make bench` | 틱 p95·매치 wall-clock 측정 → `bench/*.json` |
+| `make evals` | 룰봇 20시드 매치 → `evals/balance.json` |
+| `make match` | 기준 시나리오 1매치 헤드리스 실행 |
+| `make serve` | 웹 UI |
+| `make replay` | 리플레이 검증 |
+| `make spec-check` | SPEC 코드 블록 검증 (`scripts/verify_spec.py`) |
+| `make test-real` | LLM 실측 (비용 발생, `CG_ALLOW_REAL=1` + 예산 상한 필수) |
+
+```toml
+# pyproject.toml 기준값
+[project]
+name = "commandgrid"
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic>=2.9",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "typer>=0.12",
+  # "openai>=1.40" 은 LLM 어댑터를 도입하는 Phase 2에서 추가한다 (D-4)
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "httpx>=0.27", "ruff>=0.6", "mypy>=1.11", "import-linter>=2.0"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "mypy>=1.11", "import-linter>=2.0", "pre-commit>=3.8"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RET", "PTH", "ASYNC", "PGH", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+markers = ["determinism: 해시 회귀", "slow: 10초 이상", "real: 실제 LLM 호출"]
+addopts = "-q --strict-markers"
+```
+
+---
+
+## 4. 모듈 경계
+
+```text
+server ──► harness ──► core
+             │  ▲
+             ▼  │
+           agents ┘
+web (정적, 서버 API만)
+scenarios ──► core
+```
+
+`pyproject.toml`의 `[tool.importlinter]`:
+
+```toml
+[tool.importlinter]
+root_packages = ["commandgrid"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core must not know about adapters, harness, server, or the network"
+type = "forbidden"
+source_modules = ["commandgrid.core"]
+forbidden_modules = ["commandgrid.agents", "fastapi", "uvicorn", "typer", "httpx"]
+# harness/.server 도입 시 "commandgrid.harness", "commandgrid.server", "openai"를 추가한다.
+
+[[tool.importlinter.contracts]]
+name = "adapters must not depend on harness or server"
+type = "forbidden"
+source_modules = ["commandgrid.agents"]
+forbidden_modules = ["fastapi", "uvicorn"]
+```
+
+> 계약 코드는 Phase 1-A에서 `design/contract/` → `src/commandgrid/`로 승격됐다.
+> `design/contract/`는 Phase 0 기록으로 남기고, `scripts/verify_spec.py`는 이제 SPEC 블록을
+> `src/commandgrid`와 비교한다.
+
+| 모듈 | 하는 일 | **하지 않는 일** |
+|---|---|---|
+| `core/` | 상태·규칙·틱·검증·해시 | 모델 호출, 파일 쓰기, 클록, 설정 로딩 |
+| `scenarios/` | 전장 데이터·편성·목표 | 규칙 구현, 엔진 상태 변경 |
+| `agents/` | 룰봇·LLM·인간 브리지 | 세계 직접 수정, 명령 집행 |
+| `harness/` | 틱 클록, 스케줄, 전달, 예산, 아티팩트 | 규칙 재구현 |
+| `server/` | HTTP/WS, 수명주기, 관전 팬아웃 | 시뮬레이션 계산 |
+| `web/` | 렌더·입력 | 규칙·판정 |
+
+---
+
+## 5. 코드 규칙
+
+### 5.1 타입과 모델
+
+- 공개 함수는 파라미터·반환 모두 주석. `Any`는 경계(LLM 응답 파싱)에서만, 즉시 좁힌다.
+- 모델은 pydantic v2, 상태·계약은 `ConfigDict(frozen=True, extra="forbid")`.
+- ID는 패턴으로 강제한다(`BLU-INF-101`). 문자열 검증을 테스트에 맡기지 않는다.
+- `Optional[X]` 대신 `X | None`.
+
+### 5.2 정수와 결정론
+
+```python
+# ❌ 금지: float 상태
+unit.strength -= 0.03
+
+# ❌ 금지: 전역 RNG
+damage = random.randint(1, 10)
+
+# ✅ 정수 + 카운터 RNG
+damage = max(1, mitigated // 300)
+roll = counter_uniform(seed, tick, "direct_fire", attacker_id, defender_id) % 1000
+```
+
+- `float`는 설정·리포트·벤치마크에만. `WorldState`·`Order`·`Snapshot`에는 없다.
+- 나눗셈은 정수 나눗셈(`//`)만. 반올림이 필요하면 `(a + b//2) // b`.
+- `sum()`·`min()`·`max()`의 입력 순서를 정렬해 고정한다.
+
+### 5.3 async·실시간
+
+- 엔진 `step()`은 **동기**다. 비동기는 하네스·어댑터에만.
+- 어댑터 호출에는 항상 타임아웃. 초과 시 `asyncio.CancelledError`를 삼키지 말고 기록 후 폐기.
+- `time.sleep`, 동기 `httpx.get` 금지(`ASYNC` 린트).
+- 틱 루프에서 `await` 금지. 엔진은 절대 기다리지 않는다.
+
+### 5.4 예외
+
+- `except Exception: pass` 금지.
+- 경계(어댑터 응답·명령 파싱)에서만 잡고, **거부 사유를 데이터로** 남긴다(`OrderVerdict`).
+- 예외는 우리 잘못에만. 사용자·모델 입력 오류는 verdict/diagnostic.
+
+### 5.5 로깅
+
+- JSON lines. 필드: `ts, match_id, tick, side, unit_id, order_id, event, reason, latency_ms`.
+- `print()` 금지(CLI 출력은 `typer.echo`).
+- 프롬프트·적 텍스트·키 금지.
+
+### 5.6 이름
+
+- 모듈: `core/supply.py`, `agents/rulebot.py` (소문자).
+- 이벤트: `COMMS_SEVERED`, `MSR_INTERDICTED` (대문자 스네이크).
+- 테스트: `test_{대상}_{조건}_{기대}` 예: `test_validate_order_human_lock_rejected`.
+
+---
+
+## 6. 검증 원칙 — 모의 성공은 통과가 아니다
+
+### 6.1 증거 3계층
+
+| 계층 | 무엇을 검증 | 어디서 | 표기 |
+|---|---|---|---|
+| **T0** | 구조·결정론·리플레이·UI 동작 (LLM 없음) | unit/integration/determinism/e2e | `[T0]` |
+| **T1** | 과거 명령 로그 재생 회귀 | `replay_orders`, `cg replay verify` | `[T1]` |
+| **T2** | 실제 LLM으로 얻은 승률·지연·토큰 | `make test-real`, evals | `[T2]` |
+
+- T0로 말할 수 있는 것은 **"구조가 맞다"** 까지다. "승률 62%"는 T0에서 절대 말하지 않는다.
+- SPEC에서 `[T2]`로 표시된 AC는 T2 증거 없이 완료 처리 불가.
+- 모든 수치에 **n(시드·매치 수)** 과 조건(모델·시드 범위)을 붙인다.
+
+### 6.2 "완료"의 정의 (DoD)
+
+작업 하나를 끝냈다고 말하려면 9개 전부:
+
+1. `make check` 통과 (ruff, mypy --strict, unit, determinism).
+2. 새 동작에 테스트가 있다. 버그 수정이면 **재현 테스트가 먼저** 있다.
+3. 증거 파일 경로를 말할 수 있다 (`bench/…`, `runs/…`, `evals/…`).
+4. `[T2]` 항목이면 실제 모델 매치 아티팩트가 있다.
+5. 실패 경로를 실제로 돌려 봤다 (타임아웃, 명령 거부, 통신 두절 중 최소 1개).
+6. 로그·리포트에 비밀·적 텍스트가 없다.
+7. SPEC과 다르게 구현했다면 차이와 이유를 PR 본문에 적었다.
+8. 재현 명령 1줄로 같은 결과가 나온다.
+9. 남은 일은 이슈로 만들었다.
+
+### 6.3 실패를 성공으로 계산하지 않는 구체 규칙
+
+| 상황 | ❌ 잘못된 처리 | ✅ 올바른 처리 |
+|---|---|---|
+| LLM 타임아웃 | 그 관측 건너뛰고 "정상" | `decision_timeout` 계상, 부대는 마지막 태스크 지속 |
+| 스키마 위반 응답 | 조용히 버림 | `order_validity`에 계상, 재요청 1회, 사유 기록 |
+| 명령 거부 | 무시 | `orders.jsonl`에 사유, 지표에 반영 |
+| 룰봇 매치 승리 | "모델 성능" | `[T0]` 구조 증거로만 |
+| LLM 스텁 응답 | "연동 확인 = 성능" | 연동(T0)일 뿐. 성능 수치 없음 |
+| 리플레이 불일치 | "환경 문제" | 첫 불일치 틱·해시 기록, 원인 규명 전 완료 불가 |
+| 밸런스 조정 후 | 이전 승률과 비교 | 계수 변경 기록 + 새 기준선으로 재측정 |
+| 일부 시드만 실행 | 성공한 것만 평균 | n을 실제 실행 수로 기록 |
+
+### 6.4 결정론 검증 규약
+
+```python
+# tests/determinism/test_hash_stability.py (개념)
+def test_same_seed_same_hash() -> None:
+    a, _ = run_ticks(build_beachhead_scenario(seed=7), bots(), 600)
+    b, _ = run_ticks(build_beachhead_scenario(seed=7), bots(), 600)
+    assert a.state_hash() == b.state_hash()
+
+
+def test_different_seed_differs() -> None:
+    a, _ = run_ticks(build_beachhead_scenario(seed=7), bots(), 600)
+    c, _ = run_ticks(build_beachhead_scenario(seed=11), bots(), 600)
+    assert a.state_hash() != c.state_hash()
+```
+
+- `golden/hashes.json`에 기준 해시를 커밋한다. 의도적 변경이면 PR에 이유를 쓰고 갱신한다.
+- 계수 변경 PR은 **해시 기준선 갱신을 포함**해야 한다(안 하면 CI 실패).
+
+### 6.5 LLM 실측 규약
+
+```python
+# tests/real/conftest.py (개념)
+@pytest.fixture(scope="session", autouse=True)
+def _guard() -> None:
+    if os.environ.get("CG_ALLOW_REAL") != "1":
+        pytest.skip("real model tests need CG_ALLOW_REAL=1")
+    if "CG_MAX_USD" not in os.environ:
+        pytest.fail("set CG_MAX_USD to cap spend")
+```
+
+- 실측은 진영당 예산 상한 필수. 결과는 `runs/real/{timestamp}/`에 남기고 **커밋하지 않는다**.
+- PR CI는 T0만 돈다. **PR 초록불은 실측 통과가 아니다.** 이 문장을 PR 템플릿에 넣는다.
+
+---
+
+## 7. 작업 단위와 PR
+
+### 7.1 브랜치·커밋
+
+```text
+feat/core-msr-interdiction
+fix/determinism-dict-order
+feat/agents-openai-adapter
+test/balance-20-seeds
+docs/spec-order-schema
+```
+
+Conventional Commits. 본문에 무엇을 왜.
+
+```text
+feat(core): add MSR interdiction decay
+
+Interdiction rises from enemy artillery and decays 1/tick. Status thresholds
+are contract (OPEN>=600, DEGRADED>=200); changing them breaks replay hashes.
+```
+
+### 7.2 PR 분할
+
+- 한 PR = 한 관심사. 400줄 초과면 쪼갠다.
+- **절대 섞지 않는다**: 계약(스키마) 변경 + 밸런스 계수 / 리팩터 + 동작 변경 / 시나리오 데이터 + 엔진 규칙.
+- 큰 기능은 "계약 PR → 구현 PR → 실측 PR".
+
+### 7.3 PR 템플릿
+
+```markdown
+## 무엇을
+(한 문단)
+
+## 왜
+SPEC 절: §X.Y / AC: P?-?
+
+## 검증
+- [ ] `make check` 통과
+- [ ] 새/수정 테스트: (경로)
+- [ ] 증거: (bench/…, runs/…, evals/…)
+- [ ] `[T2]` 항목이면 실제 모델 매치 아티팩트: (경로)
+- [ ] 실패 경로 1개 실제 실행: (무엇)
+- [ ] 결정론 영향: 해시 기준선 갱신 여부
+- [ ] PR CI 초록불은 실측 통과가 아님을 확인
+
+## SPEC과 다른 점
+(없으면 "없음")
+
+## 남은 일
+(이슈)
+```
+
+### 7.4 리뷰 순서
+
+1. **경계**: core에 모델·I/O·클록이 들어오지 않았나?
+2. **결정론**: float, dict 순서, 전역 RNG, 벽시계가 없나?
+3. **정보 비대칭**: 적 정보가 스냅샷으로 새지 않나?
+4. **실패 경로**: 거부·타임아웃이 성공으로 계산되지 않나?
+5. **계약**: SPEC과 어긋나지 않나? 어긋나면 어느 쪽을 고치나?
+6. **크기**: 쪼갤 수 있나?
+
+---
+
+## 8. 안티패턴 (보면 반려)
+
+| 안티패턴 | 왜 나쁜가 | 대신 |
+|---|---|---|
+| `core/`에서 `httpx`/`openai` import | 모델 비의존 붕괴 | `agents/`로 |
+| 엔진에서 `asyncio.sleep(0.1)` | 틱은 하네스가 소유 | 하네스 클록 |
+| 명령을 엔진이 직접 해석해 유닛 필드 수정 | 검증·로그 우회 | `validate_order` → 집행 |
+| 스냅샷에 적 `strength` 포함 | 정보 비대칭 붕괴 | 접촉 추정치만 |
+| 적 `rationale`을 프롬프트에 삽입 | 프롬프트 주입 | 제외 |
+| `float` 피해 계산 | 리플레이 불일치 | 정수·천분율 |
+| `dict` 순회로 부대 처리 | 해시 불안정 | `sorted()` |
+| LLM 응답을 신뢰해 바로 집행 | 잘못된 명령·치트 | `parse_order` + `validate_order` |
+| 테스트에서 실제 모델 호출 | 비용·비결정성 | `-m real` 분리 |
+| 룰봇 승률을 성능으로 표기 | 제품 주장 훼손 | `[T0]` 구조 증거 |
+| 밸런스 계수를 리팩터 PR에 섞기 | 비교 불가 | 별도 PR + 기준선 갱신 |
+| 웹에서 유닛 위치를 자체 보간해 판정 | 서버·클라 불일치 | 서버 상태만 그린다 |
+
+---
+
+## 9. 자주 하는 작업 레시피
+
+### 9.1 새 Order 종류 추가 (예: `smoke`)
+
+1. SPEC §4.7 표에 행을 추가하고 필드·거부 사유를 정한다 (**문서 먼저**).
+2. `core/orders.py`: `XOrder(OrderBase)` + `kind: Literal["x"]` + `Order` 유니온에 추가.
+3. `validate_order`에 플랫폼·국면·사거리 검증 추가. 새 `RejectReason`이면 목록에 추가.
+4. `core/tick.py` P0에 집행 의미 구현(즉시 효과인지 태스크인지 명시).
+5. 테스트: 직렬화 왕복 1, 수락 1, 거부 1, 집행 1.
+6. `build_snapshot`의 `allowed_orders`에 역할별로 추가.
+7. SPEC §4.7 판정 매트릭스 갱신.
+
+### 9.2 새 병과 추가 (예: `MLRS`)
+
+1. SPEC §2.3 표 + `core/units.py`의 `UnitKind`, `BASE_POWER`, `DIRECT_RANGE`, `SENSOR_RANGE`, `SPEED_PER_100_TICKS_MILLI`.
+2. `snapshot.py`의 `_visible_by_ground`는 자동 적용. 특수 능력이 있으면 여기에 명시.
+3. `scenario` 팩토리에 편성 예시 추가.
+4. 테스트: 이동 속도·관측·전투력 표 1개씩.
+5. 밸런스 영향이면 별도 PR(N-17).
+
+### 9.3 새 모델 어댑터 (D-4)
+
+1. OpenAI 호환이면 **코드 변경 없음**: `match.toml`에 `model`, `base_url_env`만 추가.
+2. 비호환이면 `agents/`에 새 어댑터 클래스. `AgentAdapter`/`AsyncAgentAdapter` 구현.
+3. `AgentDescriptor`에 모델·호스트 기록. 키는 `.env`만.
+4. 계약 테스트: 같은 스냅샷에 유효한 Order 배열 반환, 타임아웃 시 빈 배열.
+5. 실측은 `CG_ALLOW_REAL=1` + 예산 상한, `[T2]`.
+
+### 9.4 새 시나리오 (엔진 변경 금지)
+
+1. `scenarios/`에 팩토리 추가. `WorldState`를 만들 뿐 규칙을 건드리지 않는다.
+2. 지형·편성·목표·MSR·소티 예산·국면 길이를 데이터로.
+3. 검증: 로드 → 27,000틱 완주(T0), 룰봇 n=20 밸런스 게이트.
+4. SPEC §2.7 표에 추가.
+
+### 9.5 `protocol_version` 올리기
+
+1. 왜 필요한지 이슈에 적는다. **대부분의 경우 필요 없다** — 필드 추가는 기본값으로 해결.
+2. 의미 변경(단위·계수·순서·임계값)이면 반드시 올린다: 리플레이 호환성이 깨진다.
+3. `core/ids.py`의 `PROTOCOL_VERSION`, 골든 해시 재생성, SPEC §4.0 갱신.
+4. 과거 리플레이와 비교 불가임을 리포트에 명시.
+
+### 9.6 프롬프트(prefix) 변경
+
+1. prefix는 **경기 중 불변**이다. 바꾸려면 새 버전으로 취급한다.
+2. `static_context_id` 입력(프로토콜·시나리오·지형)에 영향이 없는지 확인.
+3. 변경 전후 토큰·캐시 히트율·`order_validity`를 `[T2]`로 비교한다.
+4. 적 텍스트가 들어가지 않았는지 N-12 테스트.
+
+---
+
+## 10. 에이전트 행동 규칙
+
+### 10.1 작업 순서 (건너뛰지 않는다)
+
+```text
+1. 탐색  — SPEC 절, 기존 테스트, design/contract의 실행 코드를 읽는다. 추측 금지.
+2. 계획  — docs/plan/{issue}.md 5줄: 목표 / 건드릴 파일 / 테스트 / 검증 명령 / 위험.
+3. 계약  — 타입·인터페이스·거부 사유를 먼저 쓰고, 실패하는 테스트를 만든다.
+4. 구현  — 작게. 한 계층씩. core → agents → harness → server → web.
+5. 검증  — make check → 해당 계층 테스트 → (필요시) bench / 1매치.
+6. 보고  — §11 템플릿.
+```
+
+### 10.2 멈춰야 하는 순간
+
+다음을 발견하면 **진행하지 말고 멈춰서 묻는다.**
+
+- SPEC이 두 가지로 읽히고, 선택에 따라 명령 스키마·승리 조건·해시가 달라진다.
+- 새 의존성이 필요하다 (`uv add` 전 승인).
+- 밸런스 계수를 바꿔야 게임이 성립한다 (P1-8 실패) — 계수·근거·대안 2개를 함께.
+- `protocol_version`을 올려야 한다 (리플레이 호환성 포기).
+- 실측 비용이 예산 상한을 넘을 것 같다.
+- 리플레이가 재현되지 않는다 (기준을 낮추지 않는다).
+
+멈출 때는 **무엇이 막혔는지 / 지금까지 확인한 것 / 선택지 2개와 추천**을 함께 적는다.
+
+### 10.3 하면 안 되는 것
+
+- 테스트를 통과시키려고 assertion을 약하게 만들기.
+- 룰봇·스텁 결과를 `[T2]`로 승격하기.
+- 실패한 실측을 "환경 문제"로 규정하고 넘어가기.
+- 리플레이 해시 기준선을 이유 없이 갱신하기.
+- SPEC을 조용히 고치기 (PR 본문에 "계약 변경" 절).
+- 웹에서 규칙을 재구현해 서버와 다르게 동작시키기.
+
+### 10.4 범위 감각
+
+- "일단 돌아가게"보다 **"같은 시드에 같은 결과"** 가 이 제품의 핵심이다.
+- Phase를 건너뛰지 않는다. Phase 1의 밸런스·결정성 없이 Phase 2 승률은 의미가 없다.
+- 같은 방법으로 30분 이상 막히면 다른 경로를 찾거나 §10.2로 멈춘다.
+
+---
+
+## 11. 완료 보고 템플릿
+
+```markdown
+### 완료: {작업 이름}
+
+**결과**: (한 문장. 무엇이 이제 가능해졌나)
+
+**증거**
+| 항목 | 값 | 계층 | 경로 |
+|---|---|---|---|
+| 틱 p95 (18부대) | 0.95~1.04 ms | T0 | bench/tick_bench.json |
+| 룰봇 매치 n=20 승률 | 55% (CI …) | T0 | evals/balance.json |
+
+**검증한 것**
+- (명령 + 결과 요약)
+
+**검증하지 못한 것 / 가정**
+- (예: 120부대 성능 미측정 — Phase 1)
+
+**SPEC과 다른 점**
+- 없음 / (내용 + SPEC 수정 필요 여부)
+
+**다음**
+- (한 줄)
+```
+
+빈칸이 남아 있으면 작업은 끝난 것이 아니다.
+
+---
+
+## 12. 자주 틀리는 것
+
+1. **`Sector`는 500 m 칸**이다. 픽셀·미터 좌표를 섞지 않는다. 거리는 `chebyshev`(관측·사거리)와 `manhattan`(이동)을 구분한다.
+2. **천분율**: `strength=1000`이 100%다. `1.0`이 아니다.
+3. **아군은 정확히, 적은 추정으로.** 스냅샷에 적 ID·편성률이 들어가면 그 순간 벤치마크가 무의미해진다.
+4. **통신 두절은 명령을 막지, 부대를 멈추지 않는다.** 부대는 마지막 태스크를 계속한다.
+5. **인간도 통신을 우회하지 않는다**(H-1). 재밍 앞에서 인간은 특권이 없다.
+6. **포병 사거리는 8 sector(4 km)**. 사거리 밖 지원사격은 `OUT_OF_RANGE`로 거부된다.
+7. **AEW는 통신 중계다.** 격추되면 지상이 `SEVERED`로 떨어진다 — 이 인과가 게임의 핵심 장면이다.
+8. **해시는 상태 전체**다. 필드 하나를 추가하면 해시가 바뀐다(의도된 변경이면 기록).
+9. **`run_ticks`는 기준 하네스**다. 실서비스 하네스는 별도이며, 여기에 기능을 더하지 않는다.
+10. **밸런스는 아직 검증되지 않았다.** 기준 시나리오는 룰봇끼리 5분에 공격군이 전멸한다. P1-8 게이트 전까지 승률을 인용하지 않는다.

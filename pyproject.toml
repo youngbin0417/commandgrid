@@ -1,0 +1,91 @@
+[project]
+name = "commandgrid"
+version = "0.1.0"
+description = "Real-time deterministic C2 wargame engine with model-independent commander adapters"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.9",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "typer>=0.12",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "httpx>=0.27",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "import-linter>=2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/commandgrid"]
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "scripts"]
+extend-exclude = ["design", ".verify"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RET", "PTH", "ASYNC", "PGH", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*" = ["PTH"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["pytest.*", "importlinter.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = [
+    "determinism: same seed produces the same state hash",
+    "slow: takes more than 10 seconds",
+    "real: real LLM calls (never in CI)",
+]
+addopts = "-q --strict-markers"
+
+[tool.coverage.run]
+source = ["src/commandgrid"]
+
+[tool.importlinter]
+root_packages = ["commandgrid"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core must not know about adapters, harness, server, or the network"
+type = "forbidden"
+source_modules = ["commandgrid.core"]
+# commandgrid.harness/.server와 openai는 도입되는 Phase에서 이 목록에 추가한다.
+forbidden_modules = [
+    "commandgrid.agents",
+    "fastapi",
+    "uvicorn",
+    "typer",
+    "httpx",
+]
+
+[[tool.importlinter.contracts]]
+name = "adapters must not depend on harness or server"
+type = "forbidden"
+source_modules = ["commandgrid.agents"]
+forbidden_modules = ["fastapi", "uvicorn"]

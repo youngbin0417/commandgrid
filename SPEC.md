@@ -1,0 +1,4050 @@
+# CommandGrid — 실시간 C2 워게임 설계 명세서 (SPEC)
+
+| 항목 | 값 |
+|---|---|
+| 문서 버전 | 0.2.0 (Phase 1-A 반영) |
+| 작성일 | 2026-12-15 |
+| 상태 | Phase 1-A — 계약 코드 `src/` 승격, 밸런스 1차 조정(P1-8 게이트 통과). 하네스·서버·웹은 다음 단계 |
+| 대상 | `projects/commandgrid` 구현 담당 코딩 에이전트 |
+| 짝 문서 | [`AGENTS.md`](./AGENTS.md) — 코딩 규칙·검증 규율·작업 단위 |
+| 프로토콜 버전 | `protocol_version = 1` |
+| 검증 | §4~§6의 파이썬 코드는 실행·검증됨. 20개 스모크 체크 통과(§12) |
+
+> 이 문서는 **계약**이다. 구현이 이 문서와 다르면 문서를 고치거나 구현을 고친다. 둘 다 하지 않는 상태를 남기지 않는다.
+>
+> 이 문서의 코드 블록은 `design/contract/`의 실행 사본과 **같은 파일**이다. 문서에 있는 코드가 테스트를 통과하지 않으면 문서가 틀린 것이다(§12.2 검증 명령).
+
+---
+
+## 0. 5분 요약
+
+**CommandGrid는 육군 작전 단위 전투를 100 ms 틱으로 돌리는 실시간 지휘통제(C2) 워게임이자, 그 위에서 LLM 지휘관을 서로 붙여 볼 수 있는 모델 비의존 벤치마크다.**
+
+읽는 순서:
+
+| 시간 | 읽을 곳 | 얻는 것 |
+|---|---|---|
+| 1분 | §1 | 무엇을 만들고 무엇을 만들지 않는가 |
+| 2분 | §2 | 전장 규모·지형·병과·승리 조건 |
+| 3분 | §3 | 엔진/어댑터/웹 경계, 100 ms 틱이 0토큰인 이유 |
+| 5분 | §4.0 + §4.7 + §5.1 | 검증된 도메인 계약, 명령 판정, 틱 단계 |
+| 그다음 | §6~§9 | 2계층 지휘, 인간 개입, Evals, 로드맵 |
+
+**한 문장 계약**: *"LLM을 한 줄도 호출하지 않고도 두 룰봇이 45분 경기를 완주하고, 같은 시드는 비트 단위로 같은 해시를 낸다. LLM은 그 위에 꽂는 교체 가능한 지휘관일 뿐이다."*
+
+---
+
+## 1. 개요
+
+### 1.1 한 문장 정의
+
+**CommandGrid는 16 km × 10 km 한정 전장에서 보병·기갑·포병·수색·방공·공병·보급·전자전 부대를 100 ms 결정론적 틱으로 실시간 지휘하는 C2 워게임이며, 지휘관·부대장 자리에 룰봇·인간·임의의 LLM(OpenAI 호환 API·vLLM·로컬 모델)을 진영별로 교체해 꽂을 수 있는 모델 비의존 시뮬레이터다.**
+
+### 1.2 왜 필요한가
+
+기존 LLM 워게임·에이전트 벤치마크는 두 가지 중 하나로 무너진다.
+
+1. **모델에 종속된다.** "에이전트가 판단하는 게임"은 판단이 없으면 게임이 멈춘다. 모델이 느리면 전투가 멈추고, 모델이 죽으면 매치가 죽고, 모델이 바뀌면 룰이 바뀐다. 결과를 재현할 수 없으니 비교도 불가능하다.
+2. **전술이 얇다.** "전쟁 게임"이라면서 실제로는 자원 채집·유닛 생산·땅따먹기다. 보급선(MSR), 통신 두절, 고저차, 매복, 제공권 같은 **지휘가 어려운 이유**가 빠져 있으면 LLM은 그냥 빠른 클릭 봇이 된다.
+
+CommandGrid는 반대로 간다.
+
+| 기존 | CommandGrid |
+|---|---|
+| 모델이 있어야 게임이 돈다 | **엔진·틱·명령 프로토콜은 모델을 모른다.** 룰봇+인간만으로 100% 완주 |
+| 판단이 곧 행동 | 판단은 `Order`(데이터), 행동은 **엔진이 검증·전달·집행** |
+| 결과 재현 불가 | 시드+시나리오+명령 로그 → **비트 동일 리플레이** |
+| 전술 = 유닛 조합 | 지형 3단·MSR·재밍·AEW 중계·SAM/SEAD·상륙 이벤트 |
+| 모델 비교가 인상평 | 승률·MSR 유지율·통신 복구율·인간 협업률·토큰 효율의 **Evals 하네스** |
+
+### 1.3 핵심 주장 5개
+
+| # | 주장 | 이 문서에서의 근거 | 검증 방법 |
+|---|---|---|---|
+| C-1 | **모델 완전 비의존** | `core/`는 LLM·네트워크·파일 I/O를 import하지 않는다(§3.2). 매치 완주에 모델 호출 0회 | `smoke_test` #11, #13 — 룰봇 2개로 600틱·전장 완주, `openai` 미로드 |
+| C-2 | **결정론적 실시간 엔진** | 정수 연산, 카운터 기반 RNG, 정렬된 순회, 상태 해시(§3.4) | `smoke_test` #13 — 같은 시드 동일 해시, 다른 시드 상이 |
+| C-3 | **지휘가 어려운 전장** | 지형 3단, MSR, 재밍/AEW/능선 음영, SAM/SEAD, 상륙 페이즈(§2) | `smoke_test` #7, #8, #17 — 통신·보급·국면 계약 |
+| C-4 | **2계층 지휘 + 인간 개입** | 의도(Intent)/명령(Order) 분리, 통신 두절 시 자율 판단, Human Lock(§6) | `smoke_test` #12 — 인간 명령 수락 후 AI 명령 차단 |
+| C-5 | **모델 비교가 가능한 Evals** | 진영 스왑·시드 반복·지표 정의·샌드박스(§8) | Phase 3에서 실측 (아직 없음 — §10) |
+
+### 1.4 입출력 계약
+
+**입력** — 매치 설정 하나.
+
+```jsonc
+// match.toml (요약)
+[match]
+scenario   = "sc-east-coast-01"     // 또는 "sc-inland-crossing-01"
+seed       = 7
+time_limit_ticks = 27000           // 45분
+record     = true                  // replay 아티팩트 생성
+
+[side.blue]
+commander  = { adapter = "llm",  model = "muse-ember-1.1", cadence_ticks = 150 }
+battalion  = { adapter = "llm",  model = "deepseek-v4.1",  cadence_ticks = 30 }
+human_override = true              // 플레이어가 부대를 직접 잡을 수 있다
+
+[side.red]
+commander  = { adapter = "rulebot" }
+battalion  = { adapter = "rulebot" }
+
+[budget]
+# 확정(Q-5): 기본값은 무제한(None). 상한은 설정으로만 켠다 — 소비는 항상 기록된다.
+max_calls_per_side   = 600        # 생략 시 무제한
+max_tokens_in_side   = 1000000    # 생략 시 무제한
+max_tokens_out_side  = 240000     # 생략 시 무제한
+```
+
+**출력** — `runs/{match_id}/`
+
+```text
+runs/m-2026-12-15T11-30-00-blue-vs-rulebot/
+├── manifest.json          # 설정·시드·프로토콜 버전·모델 식별자·데이터 해시
+├── replay/
+│   ├── events.jsonl       # 틱별 이벤트 (관전·분석용)
+│   ├── orders.jsonl       # 수락/거부된 모든 명령 + 판정 사유
+│   └── hashes.json        # 100틱마다 상태 해시 (무결성 체인)
+├── result.json            # 승자·점수·지표·소요 틱
+├── metrics.json           # §8.2 지표 전체 + 표본 수
+└── report.md              # 사람이 읽는 결과 (지표 + 대표 장면 + 한계)
+```
+
+### 1.5 비목표 (Non-goals)
+
+명시적으로 만들지 않는다. 만들고 싶어지면 §11에 적고 묻는다.
+
+- **함대전·해전 시뮬레이션 없음.** 해군은 상륙 페이즈의 **오프맵 함포 지원(제한 횟수)** 뿐이다.
+- **물리 공중전 없음.** 항공기는 섹터 체공·연료·격추 판정만 갖는 **소티 레이어**다. 선회율·고도·미사일 비행 모델은 없다.
+- **대전략·생산·자원 채집 없음.** 유닛을 뽑거나 건물을 짓지 않는다. 시작 편성이 전부다.
+- **모델 학습·파인튜닝 없음.**
+- **멀티플레이 SaaS 아님.** 한 프로세스가 한 매치를 소유한다(관전자는 WebSocket 구독).
+- **LLM이 없으면 안 되는 기능 없음.** 룰봇이 1급 시민이고, LLM은 선택적 상위 지휘관이다.
+
+### 1.6 용어
+
+| 용어 | 정의 |
+|---|---|
+| **Tick** | 시뮬레이션 1스텝 = 100 ms. 45분 = 27,000틱 |
+| **Sector** | 500 m 격자 칸. 32×20 = 16 km × 10 km |
+| **Unit** | 중대·포대급 기동 단위. 이동·교전·보급의 주체 |
+| **Formation** | 대대급 편성. 부대장 AI 1개가 소속 Unit 전체에 명령 |
+| **Intent** | 사령관이 내리는 임무형 지휘(목표·주노력·제약·fallback). 명령이 아니라 **의도** |
+| **Order** | 실행 가능한 명령 데이터(이동·공격·방어·지원사격·재밍·소티 등 11종) |
+| **MSR** | 주보급로. 해안 페이즈는 SEALIFT, 내륙은 ROAD |
+| **FogOfWarSnapshot** | 어댑터가 보는 유일한 세계. 적의 정확한 상태는 없다 |
+| **AgentAdapter** | `observe(snapshot) -> list[Order]` 표준 인터페이스. 룰봇·LLM·인간이 같은 자리에 꽂힌다 |
+| **Human Override** | 플레이어가 특정 부대를 직접 조종하는 것. 해당 부대는 `HUMAN_LOCK` |
+| **T0/T1/T2** | 구조 검증 / 리플레이 회귀 / 실측 — AGENTS §6 |
+
+
+---
+
+## 2. 전장과 스코프
+
+### 2.1 규모와 시간
+
+| 항목 | 값 | 근거 |
+|---|---|---|
+| 전장 | 32 × 20 sectors = **16 km × 10 km** | 한반도 해안~산악 능선 하루 작전 범위 |
+| Sector | 500 m | 관측·사거리·기동을 정수로 다루는 최소 단위 |
+| 틱 | **100 ms** (10 Hz) | 이동·교전 해상도와 CPU 예산의 균형 |
+| 경기 길이 | 45분 = **27,000틱** (시나리오별 조정) | 지휘 판단이 드러날 최소 길이 |
+| 상륙 페이즈 | 10분 = **6,000틱** (H_HOUR) | 교두보 확보·확장에 필요한 시간 |
+| 기본 편성 | 진영당 **1대대(9개 부대)** / 목표 30~120 부대 | Phase 1은 1대대, Phase 3은 다대대 |
+| 동시 접속 | 1 매치 = 1 프로세스, 관전자 다수(읽기 전용) | 단일 소유권 = 재현성 |
+
+**시간 압축 원칙**: 실제 전투의 분 단위를 그대로 쓰지 않는다. 보병 1 sector/20초, 기갑 1 sector/8초로 압축해 16 km 종심을 5~10분에 가로지르게 한다(§4.3 표). 이 압축은 **게임 감각**이지 물리 정확성이 아니며, 계수는 Phase 1 밸런스 게이트에서 조정한다(§10).
+
+### 2.2 지형 3단 구조
+
+```text
+ x=0        2        7                15                       31
+  |  바다   | 해안 교두보 |   계곡 도로    |        산악 능선        |
+  | (불통)  |  상륙/보급  |  고속 기동·매복 |  고저차 시야·사거리·통신  |
+  |         |   시작점    |  포격 취약      |        우위            |
+```
+
+| 지형대 | 이동 | 엄폐 | 관측 | 통신 감쇠 | 포격 취약 | 연료 |
+|---|---|---|---|---|---|---|
+| **COASTAL** 해안 교두보 | ×1.0 | 20% | ×0.9 | 0 | ×1.2 | ×1.0 |
+| **VALLEY_ROAD** 계곡 도로 | ×1.6 (도로) | 10% | ×0.8 | +100 | ×1.4 | ×0.9 |
+| **RIDGE** 산악 능선 | ×0.5 | 50% | ×1.5 | **+400** | ×0.8 | ×1.5 |
+
+**핵심 딜레마(설계 의도)**: 계곡 도로로 찌르면 2배 빠르지만 능선 위 적에게 각개격파되고, 능선을 하나씩 잡으며 가면 시간이 끌려 해안 보급선이 마른다. 이 딜레마가 매치의 중심이다.
+
+**능선 음영**: 관측자와 표적 사이에 관측자보다 높은 능선 셀이 있으면 LOS·통신이 막힌다(`ridge_shadow`). ISR·AEW는 이를 무시한다 — 그래서 정찰기와 지휘통제기가 값비싸다.
+
+### 2.3 병과
+
+| 병과 | 역할 | 직접사거리 | 관측 | 전투력 | 기동(1 sector) |
+|---|---|---|---|---|---|
+| `INFANTRY` 보병 | 거점 점령·방어의 기본 | 2 | 2 | 700 | 20 s |
+| `ARMOR` 기갑 | 돌파·기동 타격 | 3 | 2 | 1000 | 8 s |
+| `ARTILLERY` 포병 | 간접화력(사거리 8 = 4 km) | 0 | 1 | 350 | 25 s |
+| `RECON` 수색 | 전방 관측·국지 통신 중계 | 2 | 4 | 400 | 6.7 s |
+| `SAM` 방공 | 적기 격추·공역 거부 | 1 | 4 | 250 | 14 s |
+| `ENGINEER` 공병 | MSR 복구·장애물 제거 | 1 | 1 | 300 | 25 s |
+| `SUPPLY` 보급 | 탄약·연료 전달 | 0 | 1 | 100 | 11 s |
+| `EW` 전자전 | 재밍(통신 두절 유발) | 0 | 3 | 150 | 14 s |
+| `MARINE` 해병 | **상륙 페이즈 전용** 돌격 | 2 | 2 | 650 | 17 s |
+
+항공은 병과가 아니라 **소티(Sortie)** 다(§2.5).
+
+### 2.4 전투 해석
+
+전투는 물리 시뮬레이션이 아니라 **정수 기반 소모 해석**이다. 모든 식은 `core/tick.py`에 있고, 순서·계수는 계약이다.
+
+**전투력**
+
+```text
+power = strength × BASE_POWER[kind] × (500 + morale/2) × (1000 − suppression/2) / 1e9
+```
+
+**직접사격** — 사거리 내·능선 음영 없음·탄약 ≥ 5:
+
+```text
+damage = (power × roll(0.7~1.3) × (1 − cover)) / 300      // roll은 (seed, tick, 공격자, 표적) 해시
+```
+
+- 표적은 **가장 약한 적**(strength, unit_id)부터. 집중화력이 자연스럽게 나온다.
+- 피격 시 `suppression += 30`, `morale −= 10`. 매 틱 `suppression −= 5`, 보급 중 `morale += 2`.
+- `morale < 150`이면 부대는 **자력 후퇴**한다(자기 보급원 방향). 통신이 끊겨도 후퇴는 계속된다 — 마지막 명령의 일부다.
+- `strength == 0`이면 파괴. `LOSS` 이벤트.
+
+**간접화력** — `SupportFireOrder`(포병, 사거리 ≤ 8):
+
+```text
+damage = rounds × 25 × artillery_vuln / 1000     // 표적 sector 반경 1 내 모든 적
+탄약 소모 = rounds × 20
+```
+
+**함포 지원** — `NavalGunfireOrder`(상륙 페이즈 한정, 진영당 6발):
+
+```text
+damage = rounds × 40                              // 표적 sector 반경 1
+```
+
+**사거리·플랫폼은 엔진이 강제한다**: 포병이 아닌 부대의 지원사격, 사거리 밖 표적, 탄약 부족은 `validate_order` 단계에서 거부된다(§4.7 판정 매트릭스).
+
+### 2.5 항공 소티 레이어
+
+물리 공중전 대신 **섹터 체공 + 연료 + 격추 판정**만 둔다.
+
+| 역할 | 하는 일 | 센서 반경 | 체공 한계 | 소티 예산/경기 |
+|---|---|---|---|---|
+| `ISR` 정찰기·무인기 | **산악 음영 무시** 탐지. 적 SAM·요격에 취약 | 5 | 60 s | 4 |
+| `AEW` 지휘통제기(AEW&C) | 원거리 탐지 + **산악 통신 음영 중계**(12 sector) | 8 | 120 s | 2 |
+| `CAP` 제공권 | 적 ISR/AEW/CAS 요격, 공역 장악 | 3 | 30 s | 6 |
+| `CAS` 근접지원 | 지상 화력 지원. 적 공역에서는 투입 불가(Phase 1 규칙) | 2 | 18 s | 4 |
+
+- 연료는 틱당 1. 250 이하가 되면 자동 `RTB`.
+- **AEW 격추 = 지상 통신 두절.** AEW가 없으면 재밍 상황에서 `SEVERED`가 되던 부대가 `SEVERED`로 떨어진다(§4.4 공식, `smoke_test` #16).
+- **SEAD 연동**: 적 SAM이 살아 있으면 그 구역 CAS 투입은 손실 위험이 크다. 포병·별동대로 SAM을 먼저 제거하는 순서가 자연스럽게 강제된다.
+
+### 2.6 상륙 이벤트 (함대전 제외)
+
+상륙 시나리오의 **초반 해안 교두보 페이즈에서만** 다음이 작동한다.
+
+| 요소 | 규칙 |
+|---|---|
+| 해병 | `MARINE` 부대는 상륙 시나리오에서만 편성. 내륙 전환 후 일반 보병으로 취급 |
+| 함포 | 오프맵. `NavalGunfireOrder`, 진영당 6발, `H_HOUR`에서만 |
+| 보급 | `SEALIFT`(해상 양륙). 교두보 capacity가 낮아 확장 전까지 취약 |
+| 전환 | `tick ≥ beachhead_ticks` → `INLAND`. 함포 예산 0, 보급로 `ROAD`로 교체, `PHASE_CHANGED` 이벤트 |
+
+### 2.7 대표 시나리오 2종
+
+| | ① 동해안 상륙 및 산악 능선 돌파전 | ② 내륙 도하 회랑 공방전 |
+|---|---|---|
+| ID | `sc-east-coast-01` | `sc-inland-crossing-01` |
+| 진영 | BLUE 공격(상륙) / RED 방어(능선) | BLUE 공격(도하) / RED 방어(교량·고지) |
+| 국면 | H_HOUR(교두보) → INLAND | 단일(도하 회랑) |
+| 해병·함포 | 사용 | 없음 |
+| 지형 병목 | 해안 → 계곡 도로 → 고지 342 | 중앙 철교 + 북쪽 여울 + 고지 342 |
+| 승리 조건 | 제한 시간 내 `OBJ-RG-02` 점령 + 60초 연속 유지 | 동일 + 보급선(MSR) 60초 유지 |
+| 방어군 승리 | 시간까지 교두보 봉쇄 또는 MSR 절단 | 교량 폭파·선봉 고립·재밍으로 MSR 절단 |
+| 핵심 딜레마 | 속도(계곡) vs 생존(능선 축차 점령) | 정공(철교) vs 우회(여울), 포병·재밍 제거 순서 |
+| Phase 1 범위 | **구현 대상** | Phase 2 (동일 엔진, 시나리오 데이터만 추가) |
+
+`sc-inland-crossing-01`은 엔진 기능을 하나도 추가하지 않는다. **시나리오 데이터만으로 성립해야** 엔진이 범용이라는 증거가 된다(§7.5 계약 테스트).
+
+### 2.8 승리 조건과 점수
+
+```text
+score(side) = Σ_objective weight × held_ticks
+winner      = 더 높은 score (동점이면 무승부)
+종료        = time_limit_ticks 도달 | 한쪽 전투부대 전멸 | 목표 유지 조건 달성
+```
+
+- 목표 점령 판정: 목표 sector 반경 1에 아군만 있고 적이 없으면 `holder = side`, `held_ticks += 1`. 양측이 있으면 교전 중(`holder = None`).
+- `required_hold_ticks`(기본 600 = 60초)를 채우면 즉시 승리로 종료할 수 있다(시나리오 옵션).
+- 보급선 유지율·통신 복구율은 **승패가 아니라 지표**다. 승패는 목표 점유로만 난다 — 지표가 승패를 오염시키지 않게.
+- **Phase 1 구현 노트**: 전멸 종료 시 살아 남은 쪽이 승리한다(동점 무승부보다 우선). 목표 유지 승리
+  (`required_hold_ticks`)는 "한 번이라도 점유가 흔들린(`ever_contested`) 목표"에만 적용된다 —
+  시작부터 방어군이 쥐고 있던 목표로 즉시 승리하는 것을 막기 위해서다. 계약 필드는
+  `Objective.hold_victory`·`Objective.ever_contested`다.
+
+---
+
+## 3. 아키텍처
+
+### 3.1 컴포넌트 경계
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│  web/  (브라우저 캔버스)                                              │
+│  관전·플레이·리플레이. 상태를 그리기만 한다 — 규칙 계산 없음           │
+└───────────────▲──────────────────────────────────────┬───────────────┘
+                │ WebSocket: state 10 Hz, events       │ REST: 명령/개입
+┌───────────────┴──────────────────────────────────────▼───────────────┐
+│  server/  (FastAPI)                                                  │
+│  매치 수명주기 · 관전 팬아웃 · 인간 명령 접수 · 리플레이 서빙           │
+└───────────────▲──────────────────────────────────────┬───────────────┘
+                │                                      │
+┌───────────────┴──────────┐              ┌────────────▼───────────────┐
+│  harness/  (실시간 루프)  │              │  agents/  (어댑터 구현)     │
+│  틱 클록 · 에이전트 스케줄 │─────────────▶│  rulebot · llm(openai-compat)│
+│  명령 라우팅 · 전달 지연   │  snapshot    │  human bridge · replay      │
+│  예산·데드라인 · 아티팩트  │◀─────────────│  ※ core를 import한다        │
+└───────────────┬──────────┘    orders     └────────────────────────────┘
+                │
+┌───────────────▼──────────────────────────────────────────────────────┐
+│  core/  (순수 엔진)                                                   │
+│  ids terrain units comms supply air orders intent snapshot world tick │
+│  LLM·네트워크·파일 I/O·벽시계·난수(전역) 없음                          │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 3.2 의존 방향
+
+```text
+web        ──► server
+server     ──► harness, core
+harness    ──► core, agents(Protocol만)
+agents     ──► core
+core       ──► stdlib, pydantic
+scenarios  ──► core (데이터만)
+```
+
+**core는 아무도 import하지 않는다.** `core/`가 `agents/`, `harness/`, `server/`를 import하면 "모델 없이도 돈다"는 보장이 즉시 깨진다. AGENTS §4의 `import-linter` 계약으로 CI에서 강제한다.
+
+### 3.3 한 틱의 흐름
+
+```text
+ harness (10 Hz)
+   │  tick = t
+   ▼
+ P0 명령 접수   어댑터가 낸 Order → validate_order → 수락/거부(사유 기록)
+   │            통신 SEVERED·Human Lock·국면 위반은 여기서 걸린다
+   ▼
+ P1 보급        차단 피해 감소 → MSR 유지율 누적 → 인접 부대 탄약·연료 보충
+   ▼
+ P2 통신        거리·능선 음영·재밍·AEW/국지 중계 → 부대/대대 CommsState
+   ▼
+ P3 기동        태스크 수행(이동·후퇴), 지형 배율, 연료, 사기 붕괴 시 자력 후퇴
+   ▼
+ P4 화력        직접사격(결정적 RNG) → 항공 연료/RTB
+   ▼
+ P5 탐지·목표   접촉 기억 갱신(관측별) → 목표 점유/held_ticks
+   ▼
+ P6 국면·종료   H_HOUR→INLAND 전환, 승패 판정
+   ▼
+ P7 해시        state_hash (100틱마다 hashes.json에 기록)
+```
+
+**단계 순서는 계약이다.** 순서를 바꾸면 같은 명령 로그가 다른 결과를 내고 리플레이가 깨진다.
+
+### 3.4 결정론 규칙
+
+| 규칙 | 이유 |
+|---|---|
+| 시뮬레이션 수치는 **정수** (1/1000 고정소수점) | float 연산 순서·아키텍처 차이 제거 |
+| 난수는 **카운터 기반**: `blake2b(seed, tick, purpose, a, b)` | 전역 RNG 상태가 없어 호출 순서와 무관 |
+| 모든 순회는 **정렬된 키** (`sorted(units)`) | dict 삽입 순서 의존 제거 |
+| 벽시계(`time.time`, `datetime.now`) 금지 | 리플레이·테스트 재현성 |
+| 상태는 항상 **정렬된 튜플**로 보관 | 해시 안정성 |
+| `state_hash = blake2b(canonical_json, 12)` | 무결성 체인·리플레이 검증 |
+| 실시간 클록은 **하네스에만** | 엔진은 틱 번호만 안다 |
+
+`canonical_json`은 `json.dumps(model_dump(mode="json"), sort_keys=True, separators=(",",":"))`다. 같은 상태면 플랫폼·프로세스와 무관하게 같은 문자열이 나온다.
+
+### 3.5 모델 비의존 경계
+
+```python
+# 에이전트가 세계를 보는 유일한 통로
+class AgentAdapter(Protocol):
+    def describe(self) -> AgentDescriptor: ...
+    def observe(self, snapshot: FogOfWarSnapshot) -> list[Order]: ...
+```
+
+| 경계 규칙 | 강제 |
+|---|---|
+| 어댑터는 `FogOfWarSnapshot` 외의 세계 상태를 받지 않는다 | 하네스가 `build_snapshot`만 호출 |
+| 어댑터는 세계를 바꾸지 못한다 | `WorldState`는 frozen, 명령은 엔진이 검증 후 집행 |
+| core는 어떤 SDK도 모른다 | `import-linter`: core → `openai`, `httpx`, `fastapi` 금지 |
+| 새 모델 추가 = 설정 변경 | `base_url`/`model`만 바꾼다 (OpenAI 호환) |
+| LLM 없이 완주 | 룰봇이 `AgentAdapter`를 구현. `smoke_test` #11 |
+
+예: 사령관에 **Muse Ember 1.1**, 부대장에 **DeepSeek V4.1**, 또는 사내 vLLM·Ollama. 모델 이름은 `match.toml`에만 등장하고 코드에는 없다.
+
+### 3.6 실시간 루프와 AI 스케줄링
+
+엔진은 100 ms마다 **기다리지 않고** 전진한다. AI 판단은 별도 스레드/이벤트 루프에서 돌고, 늦게 도착한 명령은 **다음 틱에 접수**된다.
+
+| 역할 | 주기(틱) | 트리거 | 응답 데드라인 | 1회 명령 상한 |
+|---|---|---|---|---|
+| 사령관 | 150 (15 s) | 큰 이벤트(목표 상실, MSR 절단, AEW 격추) | 4,000 ms | 3 |
+| 부대장 | 30 (3 s) | 교전 시작, 손실 임계, 통신 두절/복구 | 1,500 ms | 8 |
+| 소티 관제 | 50 (5 s) | 적기 탐지, SAM 제거, 소티 손실 | 1,500 ms | 2 |
+| 인간 | 즉시 | 클릭 | 없음(엔진은 다음 틱 접수) | 1 |
+
+**지연이 전투를 멈추지 않는다.** 모델이 데드라인을 넘기면 그 관측은 폐기되고 부대는 **마지막 태스크를 계속 수행**한다. 이것이 "모델이 느려도 게임은 돈다"의 구현이다.
+
+**이벤트 병합**: 같은 부대·같은 종류 이벤트는 10틱 창에서 1회로 합친다. 관측당 호출은 최소 간격(`cadence_ticks`)을 지킨다.
+
+### 3.7 프롬프트 캐싱 친화적 컨텍스트
+
+```text
+┌───────────────────────────── 정적 prefix (경기 내 불변) ─────────────────────────────┐
+│ 시스템 규칙 · 시나리오 브리핑 · 지형 요약 · Order 스키마 · 출력 규약 · few-shot 1개   │
+│ static_context_id = blake2b(protocol_version|scenario_id|terrain_hash)              │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────── 동적 suffix (관측마다) ────────────────────────────────┐
+│ FogOfWarSnapshot.payload() — 압축 JSON (1.3~1.6k 토큰)                              │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+| 규칙 | 이유 |
+|---|---|
+| prefix는 **바이트 단위로 고정** — 경기 중 재생성·재정렬 금지 | 제공자 캐시 히트 |
+| 동적 내용은 prefix에 섞지 않는다 | 캐시 무효화 방지 |
+| `snapshot.payload()`에서 `snapshot_id` 제외 | 같은 상태 = 같은 digest |
+| 지형은 요약만(전체 640셀 금지) | 토큰 예산 |
+| 적 `rationale`·적 의도는 절대 넣지 않는다 | 정보 비대칭·프롬프트 주입 차단 |
+
+목표: 캐싱 지원 제공자에서 **prefix 히트율 ≥ 90%**, 관측당 입력 ≤ 2,500 토큰(실측 1,322 / 접촉 9건 시 1,605).
+
+
+---
+
+## 4. 도메인 계약 (실행 검증됨)
+
+### 4.0 검증 환경과 결과
+
+| 항목 | 값 |
+|---|---|
+| Python | 3.12.16 |
+| pydantic | 2.14.4 |
+| 실행 | `python design/contract/smoke_test.py` (PYTHONPATH=design/contract) |
+| 검사 | **20개 전부 통과** (`design/VERIFICATION.md`) |
+| 코드 위치 | `design/contract/commandgrid/**` = 이 문서의 코드 블록과 동일 |
+| 문서 코드 검증 | `python scripts/verify_spec.py` — 문서에서 코드 블록을 추출해 **문법·import·스모크 체크**를 다시 돌린다 |
+
+검사 항목(요약):
+
+| # | 검사 | 증명하는 것 |
+|---|---|---|
+| 1~2 | protocol/sector | 좌표·버전 계약 |
+| 3 | terrain | 지형 배율·능선 음영 |
+| 4~6b | orders | 직렬화 왕복, 봉투 규칙, 판정 매트릭스, 포병 사거리 |
+| 7 | comms | 근거리/재밍/중계/음영 |
+| 8 | supply | 차단·복구·유지율 |
+| 9~10 | snapshot | 적 정보 비대칭, 토큰 예산, 캐시 키 |
+| 11~12 | agents/override | 룰봇 유효 명령, LLM 미로드, 인간 잠금 |
+| 13~15 | tick | 600틱 결정성, 명령 로그 리플레이, p95 0.95~1.04 ms |
+| 16~20 | air/전투/국면/불변량 | AEW 격추 영향, 교전, 상륙→내륙 전환 |
+
+### 4.1 원시 타입 — `core/ids.py`
+
+- 좌표는 `Sector(x, y)` 하나뿐이다. 실수 좌표·연속 위치는 없다(정보 비대칭과 결정론을 동시에 얻는다).
+- ID 패턴에 **진영 접두사**를 강제한다(`BLU-INF-101`). 로그·리플레이에서 소속이 즉시 보이고, 잘못된 진영 명령이 모델 단계에서 걸린다.
+- `PROTOCOL_VERSION`은 계약 버전이다. 필드 의미가 바뀌면 올린다(AGENTS §9.5).
+
+```python
+# file: src/commandgrid/core/ids.py
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+PROTOCOL_VERSION: int = 1
+TICK_MS: int = 100
+TICKS_PER_SECOND: int = 1000 // TICK_MS
+
+Side = Literal["BLUE", "RED"]
+Milli = Annotated[int, Field(ge=0, le=1000)]
+Factor = Annotated[int, Field(ge=0, le=5000)]
+Tick = Annotated[int, Field(ge=0)]
+CommsState = Literal["LINKED", "DEGRADED", "SEVERED"]
+
+UnitId = Annotated[str, Field(pattern=r"^(BLU|RED)-[A-Z]{2,4}-\d{3}$")]
+FormationId = Annotated[str, Field(pattern=r"^(BLU|RED)-FMN-\d{2}$")]
+SortieId = Annotated[str, Field(pattern=r"^(BLU|RED)-AIR-\d{3}$")]
+OrderId = Annotated[str, Field(pattern=r"^ord-\d{6}-\d{3}$")]
+IntentId = Annotated[str, Field(pattern=r"^int-\d{6}-\d{3}$")]
+ObjectiveId = Annotated[str, Field(pattern=r"^OBJ-[A-Z]{2}-\d{2}$")]
+
+GRID_W: int = 32
+GRID_H: int = 20
+SECTOR_M: int = 500  # 32 x 20 sectors = 16 km x 10 km
+
+
+class Sector(BaseModel):
+    """전장 격자 좌표. 1 sector = 500 m. 지상 기동·탐지·사거리의 단위."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    x: int = Field(ge=0, lt=GRID_W)
+    y: int = Field(ge=0, lt=GRID_H)
+
+    def key(self) -> str:
+        return f"{self.x},{self.y}"
+
+    def chebyshev(self, other: Sector) -> int:
+        return max(abs(self.x - other.x), abs(self.y - other.y))
+
+    def manhattan(self, other: Sector) -> int:
+        return abs(self.x - other.x) + abs(self.y - other.y)
+
+    def step_toward(self, other: Sector) -> Sector:
+        """한 sector 전진. 축 우선순위 x → y (결정적)."""
+        dx = (other.x > self.x) - (other.x < self.x)
+        dy = (other.y > self.y) - (other.y < self.y)
+        if dx != 0:
+            return Sector(x=self.x + dx, y=self.y)
+        if dy != 0:
+            return Sector(x=self.x, y=self.y + dy)
+        return self
+
+
+def sector(x: int, y: int) -> Sector:
+    return Sector(x=x, y=y)
+
+
+def parse_sector(key: str) -> Sector:
+    xs, ys = key.split(",", 1)
+    return Sector(x=int(xs), y=int(ys))
+```
+
+### 4.2 지형 — `core/terrain.py`
+
+- 지형은 **고정 격자 + 3개 지형대**다. 자유 지형 편집은 없다.
+- `BAND_EFFECTS`는 계약 상수다. 값을 바꾸면 밸런스가 아니라 **replay 호환성**이 깨진다(과거 리플레이의 해시가 달라진다). 변경 시 `protocol_version`을 올린다.
+- `ridge_shadow`는 Bresenham 대신 정수 보간 8점 샘플을 쓴다. 시각적 정밀도보다 **재현성**이 중요하다.
+
+```python
+# file: src/commandgrid/core/terrain.py
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .ids import Factor, Milli, Sector
+
+Band = Literal["COASTAL", "VALLEY_ROAD", "RIDGE"]
+
+
+class BandEffect(BaseModel):
+    """지형대별 고정 계수. 모두 1/1000 고정소수점."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    movement: Factor  # 이동 속도 배율 (1000 = 기준)
+    cover: Milli  # 피해 감소
+    los: Factor  # 관측 사거리 배율
+    comms_loss: int = Field(ge=0, le=1000)  # 통신 감쇠 가산점
+    artillery_vuln: Factor  # 포격 피해 배율
+    fuel_burn: Factor  # 기동 연료 소모 배율
+
+
+BAND_EFFECTS: dict[Band, BandEffect] = {
+    "COASTAL": BandEffect(
+        movement=1000,
+        cover=200,
+        los=900,
+        comms_loss=0,
+        artillery_vuln=1200,
+        fuel_burn=1000,
+    ),
+    "VALLEY_ROAD": BandEffect(
+        movement=1600,
+        cover=100,
+        los=800,
+        comms_loss=100,
+        artillery_vuln=1400,
+        fuel_burn=900,
+    ),
+    "RIDGE": BandEffect(
+        movement=500,
+        cover=500,
+        los=1500,
+        comms_loss=400,
+        artillery_vuln=800,
+        fuel_burn=1500,
+    ),
+}
+
+
+class TerrainCell(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    band: Band
+    elevation: int = Field(ge=0, le=3)  # 0 해수면, 3 최고 능선
+    road: bool = False
+    passable: bool = True
+    supply_node: str | None = None
+
+    @property
+    def effect(self) -> BandEffect:
+        return BAND_EFFECTS[self.band]
+
+
+class TerrainMap(BaseModel):
+    """행 우선(row-major) 고정 격자. `cells[y * width + x]`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    width: Literal[32] = 32
+    height: Literal[20] = 20
+    cells: tuple[TerrainCell, ...]
+
+    @model_validator(mode="after")
+    def _check_size(self) -> TerrainMap:
+        if len(self.cells) != self.width * self.height:
+            raise ValueError(f"cells must have {self.width * self.height} entries")
+        return self
+
+    def cell(self, s: Sector) -> TerrainCell:
+        return self.cells[s.y * self.width + s.x]
+
+    def effect(self, s: Sector) -> BandEffect:
+        return self.cell(s).effect
+
+    def passable(self, s: Sector) -> bool:
+        return self.cell(s).passable
+
+    def static_hash(self) -> str:
+        payload = [c.model_dump(mode="json") for c in self.cells]
+        blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()
+
+
+def ridge_shadow(observer: Sector, target: Sector, terrain: TerrainMap) -> bool:
+    """관측자와 표적 사이에 관측자보다 높은 능선이 끼어 LOS/통신이 막히는가.
+
+    Bresenham 없이 정수 보간으로 8점 샘플. 표적 자체는 판정에서 제외한다.
+    """
+    steps = max(abs(target.x - observer.x), abs(target.y - observer.y))
+    if steps <= 1:
+        return False
+    obs_elev = terrain.cell(observer).elevation
+    for i in range(1, steps):
+        x = observer.x + (target.x - observer.x) * i // steps
+        y = observer.y + (target.y - observer.y) * i // steps
+        mid = Sector(x=x, y=y)
+        cell = terrain.cell(mid)
+        if cell.band == "RIDGE" and cell.elevation > obs_elev:
+            return True
+    return False
+```
+
+### 4.3 부대 — `core/units.py`
+
+- `Unit`은 **중대·포대급**이다. 대대 단위 지휘는 `Formation`이 담당한다.
+- `strength/morale/ammo/fuel/suppression`은 모두 0~1000 정수다. 퍼센트가 아니라 **천분율**이다.
+- `control`은 `AI`/`HUMAN`. `HUMAN`인 동안 AI는 그 부대에 명령할 수 없다(§6.4).
+- `unit_power`는 순수 함수다. 전투력 계산에 세계 상태가 필요 없다 — 테스트가 쉽고 결정적이다.
+
+```python
+# file: src/commandgrid/core/units.py
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .ids import CommsState, FormationId, Milli, OrderId, Sector, Side, Tick, UnitId
+
+UnitKind = Literal[
+    "INFANTRY",
+    "ARMOR",
+    "ARTILLERY",
+    "RECON",
+    "SAM",
+    "ENGINEER",
+    "SUPPLY",
+    "EW",
+    "MARINE",
+]
+Posture = Literal["IDLE", "MOVING", "DEFENDING", "SUPPORTING", "WITHDRAWING", "SUPPRESSED"]
+Task = Literal[
+    "HOLD",
+    "MOVE",
+    "ATTACK",
+    "DEFEND",
+    "WITHDRAW",
+    "SUPPORT",
+    "RESUPPLY",
+    "RECON",
+    "JAM",
+]
+Control = Literal["AI", "HUMAN"]
+
+#: 100틱(=10초)당 이동 가능 sector 수 * 1000. 지형 배율을 곱해 쓴다.
+SPEED_PER_100_TICKS_MILLI: dict[UnitKind, int] = {
+    "INFANTRY": 500,  # 1 sector / 20 s
+    "ARMOR": 1250,  # 1 sector / 8 s
+    "ARTILLERY": 400,  # 1 sector / 25 s
+    "RECON": 1500,  # 1 sector / 6.7 s
+    "SAM": 700,
+    "ENGINEER": 400,
+    "SUPPLY": 900,
+    "EW": 700,
+    "MARINE": 600,
+}
+
+#: 교전 시 기본 전투력 (고정소수점). 보급·사기·억제가 여기에 곱해진다.
+BASE_POWER: dict[UnitKind, int] = {
+    "INFANTRY": 700,
+    "ARMOR": 1000,
+    "ARTILLERY": 350,
+    "RECON": 400,
+    "SAM": 250,
+    "ENGINEER": 300,
+    "SUPPLY": 100,
+    "EW": 150,
+    "MARINE": 650,
+}
+
+#: 직접사거리(sector). 0이면 직접 교전을 하지 않는다.
+DIRECT_RANGE: dict[UnitKind, int] = {
+    "INFANTRY": 2,
+    "ARMOR": 3,
+    "ARTILLERY": 0,
+    "RECON": 2,
+    "SAM": 1,
+    "ENGINEER": 1,
+    "SUPPLY": 0,
+    "EW": 0,
+    "MARINE": 2,
+}
+
+#: 야포 지원사거리(sector). 이 밖의 표적에는 SupportFireOrder가 거부된다.
+ARTILLERY_RANGE: int = 8
+
+#: 관측 사거리(sector). 지형 LOS 배율이 곱해진다.
+SENSOR_RANGE: dict[UnitKind, int] = {
+    "INFANTRY": 2,
+    "ARMOR": 2,
+    "ARTILLERY": 1,
+    "RECON": 4,
+    "SAM": 4,
+    "ENGINEER": 1,
+    "SUPPLY": 1,
+    "EW": 3,
+    "MARINE": 2,
+}
+
+
+class Unit(BaseModel):
+    """기동 단위(중대·포대급). 지휘는 소속 `Formation`(대대)을 통해 내려온다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    unit_id: UnitId
+    formation_id: FormationId
+    side: Side
+    kind: UnitKind
+    name: str = Field(default="", max_length=40)
+    sector: Sector
+    strength: Milli = 1000
+    morale: Milli = 700
+    ammo: Milli = 800
+    fuel: Milli = 800
+    suppression: Milli = 0
+    posture: Posture = "IDLE"
+    control: Control = "AI"
+    comms: CommsState = "LINKED"
+    task: Task = "HOLD"
+    waypoint: Sector | None = None
+    move_progress: Milli = 0
+    last_order_id: OrderId | None = None
+    rounds_fired: int = Field(default=0, ge=0)
+
+    @property
+    def alive(self) -> bool:
+        return self.strength > 0
+
+    def is_combat_effective(self) -> bool:
+        return self.alive and self.morale > 150 and self.ammo > 0
+
+
+class Formation(BaseModel):
+    """대대급 편성. 부대장 AI 하나가 이 편성의 모든 Unit에 명령을 낸다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    formation_id: FormationId
+    side: Side
+    name: str = Field(default="", max_length=40)
+    echelon: Literal["BATTALION"] = "BATTALION"
+    sector: Sector
+    unit_ids: tuple[UnitId, ...]
+    comms: CommsState = "LINKED"
+    intent_ref: str | None = None
+
+    @model_validator(mode="after")
+    def _check_units(self) -> Formation:
+        if not self.unit_ids:
+            raise ValueError("formation needs at least one unit")
+        return self
+
+
+class HumanLock(BaseModel):
+    """인간이 직접 조종 중인 부대. 잠금이 풀릴 때까지 AI는 이 부대에 명령할 수 없다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    unit_id: UnitId
+    side: Side
+    since_tick: Tick
+    until_tick: Tick
+    by: Literal["HUMAN"] = "HUMAN"
+
+    @model_validator(mode="after")
+    def _check_window(self) -> HumanLock:
+        if self.until_tick <= self.since_tick:
+            raise ValueError("until_tick must be after since_tick")
+        return self
+
+    def active(self, tick: int) -> bool:
+        return self.since_tick <= tick < self.until_tick
+
+
+def unit_power(unit: Unit) -> int:
+    """전투력 = 편성률 * 기본전투력 * 사기 * (1-억제) - 모두 정수 연산."""
+    if not unit.alive:
+        return 0
+    morale_factor = 500 + unit.morale // 2  # 500..1000
+    suppression_factor = 1000 - unit.suppression // 2  # 500..1000
+    return (
+        unit.strength * BASE_POWER[unit.kind] * morale_factor * suppression_factor // 1_000_000_000
+    )
+
+
+def march_speed(unit: Unit, movement_factor: int) -> int:
+    """틱당 이동 진행도(0..1000 단위). 1000을 넘으면 1 sector 전진."""
+    base = SPEED_PER_100_TICKS_MILLI[unit.kind]  # /100틱
+    return max(1, base * movement_factor // 1000 // 100)
+```
+
+### 4.4 통신 — `core/comms.py`
+
+통신은 **손실 점수 하나**로 상태를 정한다. 점수가 계약이고, 임계값이 계약이다.
+
+```text
+loss = 10 × 거리(sector)
+     + 400 (능선 음영, 중계 없을 때)
+     + 재밍 세기 (0~1000)
+     − 400 (AEW 중계, 거리 ≤ 12)
+     − 250 (국지 중계: 2 sector 내 아군 수색부대)
+
+LINKED   loss < 500   지연 1틱
+DEGRADED 500 ≤ loss < 850  지연 3틱
+SEVERED  loss ≥ 850   명령 전달 불가 (부대는 마지막 태스크 지속)
+```
+
+| 상황 | 결과 | 설계 의도 |
+|---|---|---|
+| 근거리·무재밍 | LINKED | 정상 지휘 |
+| 재밍 900 + 근거리 | SEVERED | 전자전만으로 지휘가 끊긴다 |
+| 같은 상황 + AEW | DEGRADED | 지휘통제기의 가치 |
+| 12 sector + 능선 음영 | DEGRADED | 산악전에서 중계가 필수 |
+| AEW 격추 | 위 상황이 SEVERED로 | "AEW 잃으면 지상이 눈멀고 귀머거리" |
+
+`worst_comms`는 대대 **표시** 상태를 정한다(최악 링크). 명령 가능 여부는 **부대별 `comms`**로 판정한다 — 끊긴 부대만 명령을 받지 못하고, 나머지는 계속 지휘된다.
+
+```python
+# file: src/commandgrid/core/comms.py
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .ids import CommsState, Milli, Sector, Side, Tick, UnitId
+
+#: 통신 품질 임계값 (손실 점수). 이 값은 계약이다 — 바꾸면 replay 비교가 깨진다.
+LINKED_MAX: int = 500
+DEGRADED_MAX: int = 850
+
+#: AEW&C 중계가 유효한 최대 거리(sector).
+AEW_RELAY_RANGE: int = 12
+
+
+class Jammer(BaseModel):
+    """전자전 재밍 플랫폼. 반경 내 부대의 통신 손실에 strength를 그대로 더한다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    jammer_id: UnitId  # EW 중대의 unit_id
+    side: Side
+    sector: Sector
+    radius: int = Field(default=3, ge=1, le=4)
+    strength: Milli = 700
+    band: Literal["VHF", "UHF", "SAT"] = "VHF"
+    active: bool = True
+    expires_tick: Tick = 0  # 0 = 시나리오 고정 재머, 그 외에는 이 틱까지만 유효
+
+    def effective(self, tick: int) -> bool:
+        return self.active and (self.expires_tick == 0 or tick < self.expires_tick)
+
+    def affects(self, target: Sector, tick: int = 0) -> bool:
+        return self.effective(tick) and self.sector.chebyshev(target) <= self.radius
+
+
+class CommsOutcome(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: CommsState
+    delay_ticks: int = Field(ge=0, le=20)
+    loss: int = Field(ge=0, le=2000)
+    relayed: bool = False
+
+
+def resolve_comms(
+    *,
+    distance: int,
+    ridge_shadowed: bool,
+    jam_strength: int,
+    local_relay: bool,
+    aew_up: bool,
+    base_delay: int = 1,
+) -> CommsOutcome:
+    """통신 상태 결정. 입력은 전부 정수이고 결과는 순수 함수다.
+
+    loss = 10*distance + (능선 음영 400) + 재밍 세기 - (AEW 중계 400) - (국지 중계 250)
+    LINKED < 500 ≤ DEGRADED < 850 ≤ SEVERED
+    """
+    loss = 10 * distance
+    if ridge_shadowed:
+        loss += 400
+    loss += jam_strength
+    relayed = False
+    if aew_up and distance <= AEW_RELAY_RANGE:
+        loss -= 400
+        relayed = True
+    if local_relay:
+        loss -= 250
+        relayed = True
+    loss = max(0, min(2000, loss))
+    if loss >= DEGRADED_MAX:
+        return CommsOutcome(state="SEVERED", delay_ticks=0, loss=loss, relayed=relayed)
+    if loss >= LINKED_MAX:
+        return CommsOutcome(
+            state="DEGRADED", delay_ticks=base_delay + 2, loss=loss, relayed=relayed
+        )
+    return CommsOutcome(state="LINKED", delay_ticks=base_delay, loss=loss, relayed=relayed)
+
+
+def worst_comms(states: tuple[CommsState, ...]) -> CommsState:
+    """여러 링크 중 가장 나쁜 상태. 대대 통신은 최악 링크가 결정한다."""
+    rank = {"LINKED": 0, "DEGRADED": 1, "SEVERED": 2}
+    return max(states, key=lambda s: rank[s]) if states else "LINKED"
+```
+
+### 4.5 보급 — `core/supply.py`
+
+- 보급로는 **구간(segment)의 연속**이다. 처리량은 최악 구간이 결정한다(병목).
+- `interdiction`은 적 포격·차단으로 오르고, 매 틱 1씩 자연 복구된다. 공병이 인접하면 더 빨리 복구한다(Phase 1).
+- 상태 임계: **OPEN ≥ 600, DEGRADED ≥ 200, SEVERED < 200**.
+- `uptime_ticks`는 SEVERED가 아닌 틱 수다. `msr_uptime = uptime_ticks / 경과 틱`(§8.2).
+- 상륙 페이즈의 `SEALIFT`는 capacity가 낮고, 내륙 전환 시 `ROAD`로 교체된다(§2.6).
+
+```python
+# file: src/commandgrid/core/supply.py
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .ids import Milli, Sector, Side, Tick
+
+RouteStatus = Literal["OPEN", "DEGRADED", "SEVERED"]
+SupplyMode = Literal["SEALIFT", "ROAD"]
+
+
+class SupplySegment(BaseModel):
+    """MSR의 한 구간. `a` → `b` 사이 도로/해상 구간."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    segment_id: str = Field(pattern=r"^seg-[a-z0-9-]{1,24}$")
+    a: Sector
+    b: Sector
+    capacity: Milli = 900
+    interdiction: Milli = 0
+
+    @property
+    def throughput(self) -> int:
+        return self.capacity * (1000 - self.interdiction) // 1000
+
+
+class SupplyRoute(BaseModel):
+    """보급로. 해안 교두보 페이즈는 SEALIFT, 내륙 전환 후 ROAD(MSR)로 바뀐다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    route_id: str = Field(pattern=r"^msr-[a-z0-9-]{1,24}$")
+    side: Side
+    mode: SupplyMode
+    origin: Sector
+    destination: Sector
+    segments: tuple[SupplySegment, ...]
+    uptime_ticks: Tick = 0
+    severed_since: Tick | None = None
+
+    def segment(self, segment_id: str) -> SupplySegment | None:
+        for seg in self.segments:
+            if seg.segment_id == segment_id:
+                return seg
+        return None
+
+    @property
+    def throughput(self) -> int:
+        if not self.segments:
+            return 0
+        return min(seg.throughput for seg in self.segments)
+
+    @property
+    def status(self) -> RouteStatus:
+        value = self.throughput
+        if value >= 600:
+            return "OPEN"
+        if value >= 200:
+            return "DEGRADED"
+        return "SEVERED"
+
+    def near(self, s: Sector, radius: int = 1) -> bool:
+        return any(
+            s.chebyshev(seg.a) <= radius or s.chebyshev(seg.b) <= radius for seg in self.segments
+        )
+
+
+def add_interdiction(route: SupplyRoute, segment_id: str, amount: Milli) -> SupplyRoute:
+    """적 포격·차단으로 구간 피해가 올라간다. 상한 1000."""
+    segments = tuple(
+        seg.model_copy(update={"interdiction": min(1000, seg.interdiction + amount)})
+        if seg.segment_id == segment_id
+        else seg
+        for seg in route.segments
+    )
+    return route.model_copy(update={"segments": segments})
+
+
+def decay_interdiction(route: SupplyRoute, amount: Milli = 5) -> SupplyRoute:
+    """공병 복구·시간 경과로 피해가 줄어든다 (틱당 기본 5)."""
+    segments = tuple(
+        seg.model_copy(update={"interdiction": max(0, seg.interdiction - amount)})
+        for seg in route.segments
+    )
+    return route.model_copy(update={"segments": segments})
+
+
+def accrue_uptime(route: SupplyRoute, tick: Tick) -> SupplyRoute:
+    """MSR 유지율 계산용 누적. SEVERED가 아닌 틱만 센다."""
+    if route.status == "SEVERED":
+        return route.model_copy(
+            update={
+                "severed_since": route.severed_since if route.severed_since is not None else tick
+            }
+        )
+    return route.model_copy(update={"uptime_ticks": route.uptime_ticks + 1, "severed_since": None})
+```
+
+### 4.6 항공 — `core/air.py`
+
+- 소티는 유닛이 아니라 **상태 기계**다: `ON_STATION → RTB → (재출격) / LOST`.
+- `AirPool`은 진영의 출격 가능 수와 사용 수를 센다. 예산은 시나리오가 정한다.
+- `aew_up`은 "체공 중인 AEW가 하나라도 있는가"만 본다. 위치·경로는 모델링하지 않는다.
+- 격추 판정은 Phase 1에서 `SAM`·`CAP`과의 단순 확률(결정적 RNG)로 구현한다. 물리 요격은 없다.
+
+```python
+# file: src/commandgrid/core/air.py
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .ids import Milli, Sector, Side, SortieId, Tick
+
+SortieRole = Literal["ISR", "AEW", "CAP", "CAS"]
+SortieState = Literal["READY", "ON_STATION", "RTB", "LOST"]
+AirControl = Literal["OWN", "CONTESTED", "ENEMY"]
+
+#: 역할별 센서 반경(sector). ISR은 산악 음영을 무시한다.
+SENSOR_RADIUS: dict[SortieRole, int] = {"ISR": 5, "AEW": 8, "CAP": 3, "CAS": 2}
+
+#: 체공 한계(틱). 10초 = 100틱.
+MAX_STATION_TICKS: dict[SortieRole, int] = {
+    "ISR": 600,
+    "AEW": 1200,
+    "CAP": 300,
+    "CAS": 180,
+}
+
+#: 출격 1회당 소티 예산(경기 전체).
+SORTIE_BUDGET: dict[SortieRole, int] = {"ISR": 4, "AEW": 2, "CAP": 6, "CAS": 4}
+
+FUEL_RTB_THRESHOLD: int = 250
+
+
+class Sortie(BaseModel):
+    """섹터 기반 항공 소티. 물리 공중전 대신 체공·연료·격추 판정만 둔다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sortie_id: SortieId
+    side: Side
+    role: SortieRole
+    sector: Sector
+    state: SortieState = "ON_STATION"
+    fuel: Milli = 1000
+    station_ticks: Tick = 0
+    kills: int = Field(default=0, ge=0)
+    mission: Literal["STATION", "RECON", "INTERCEPT", "CAS", "SEAD"] = "STATION"
+
+    @property
+    def sensor_radius(self) -> int:
+        return SENSOR_RADIUS[self.role]
+
+    @property
+    def max_station_ticks(self) -> int:
+        return MAX_STATION_TICKS[self.role]
+
+    @property
+    def effective(self) -> bool:
+        return self.state == "ON_STATION" and self.fuel > 0
+
+
+class AirPool(BaseModel):
+    """진영의 출격 가능 기체 수와 재출격 대기."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    side: Side
+    ready: dict[SortieRole, int]
+    used: dict[SortieRole, int] = Field(default_factory=dict)
+    turnaround_ticks: int = Field(default=900, ge=0)
+
+    def available(self, role: SortieRole) -> int:
+        return self.ready.get(role, 0)
+
+    def spend(self, role: SortieRole) -> AirPool:
+        if self.available(role) <= 0:
+            raise ValueError(f"no {role} airframe ready")
+        ready = dict(self.ready)
+        used = dict(self.used)
+        ready[role] = ready[role] - 1
+        used[role] = used.get(role, 0) + 1
+        return self.model_copy(update={"ready": ready, "used": used})
+
+
+class AirspaceCell(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sector: Sector
+    control: AirControl = "CONTESTED"
+
+
+def aew_up(sorties: tuple[Sortie, ...], side: Side) -> bool:
+    """AEW&C가 한 대라도 체공 중이면 통신 중계가 살아 있다."""
+    return any(s.side == side and s.role == "AEW" and s.effective for s in sorties)
+
+
+def air_control_at(airspace: tuple[AirspaceCell, ...], target: Sector) -> AirControl:
+    for cell in airspace:
+        if cell.sector == target:
+            return cell.control
+    return "CONTESTED"
+
+
+def burn_fuel(sortie: Sortie) -> Sortie:
+    """틱당 연료 1. 연료가 임계 이하면 RTB로 전환한다."""
+    fuel = max(0, sortie.fuel - 1)
+    if fuel <= FUEL_RTB_THRESHOLD and sortie.state == "ON_STATION":
+        return sortie.model_copy(update={"fuel": fuel, "state": "RTB"})
+    return sortie.model_copy(update={"fuel": fuel})
+```
+
+### 4.7 명령 — `core/orders.py`
+
+**명령 11종**
+
+| kind | 발행자 | 대상 | 핵심 필드 | 거부되는 경우 |
+|---|---|---|---|---|
+| `move` | 부대장·인간 | 부대 | `to`, `mode`, `dispersion` | 통신 두절, 인간 잠금 |
+| `attack` | 부대장·인간 | 부대 | `target`, `target_unit_id`, `fire` | 통신 두절, 잠금 |
+| `defend` | 부대장·인간 | 부대 | `sector`, `posture`, `fallback` | 통신 두절 |
+| `support_fire` | 부대장·사령관 | 포병 | `target`, `rounds`, `duration_ticks` | **포병 아님, 사거리 초과, 탄약 부족** |
+| `resupply` | 부대장 | 보급부대 | `receiver_id`, `urgency` | 통신 두절 |
+| `recon` | 부대장 | 수색 | `area`, `radius` | 통신 두절 |
+| `jam` | 부대장 | EW | `target`, `band`, `duration_ticks` | **EW 아님** |
+| `withdraw` | 부대장·인간 | 부대 | `to` | 통신 두절 |
+| `hold` | 부대장 | 부대 | — | 통신 두절 |
+| `sortie` | 사령관 | 항공 | `role`, `sector`, `mission` | **가용 기체 없음** |
+| `naval_gunfire` | 사령관 | 오프맵 | `target`, `rounds` | **내륙 국면, 함포 예산 소진** |
+
+**봉투 규칙** — 모든 명령에 강제된다.
+
+| 필드 | 규칙 | 이유 |
+|---|---|---|
+| `order_id` | `ord-{tick:06d}-{seq:03d}` | 결정적 ID, 로그 추적 |
+| `issued_at_tick` / `expires_at_tick` | 만료 > 발행 (모델 검증) | 늦게 도착한 명령이 영원히 살아 있지 않게 |
+| `issuer` | `COMMANDER`/`BATTALION`/`HUMAN`/`BOT`/`SYSTEM` | 책임·Evals 집계 |
+| `formation_id` | `BATTALION` 발행 시 필수 | 부대장 권한 범위 강제 |
+| `priority` | 0(인간 직권)~3(후순위) | 충돌 해소(§6.5) |
+| `rationale` | ≤ 280자, **적 스냅샷에 절대 포함 금지** | 감사·프롬프트 주입 차단 |
+
+**판정 매트릭스** (`validate_order`)
+
+| reason | 조건 | 재시도 가능 |
+|---|---|---|
+| `OK` | 수락 | — |
+| `WRONG_SIDE` | 명령 진영 ≠ 컨텍스트 진영 | 아니오 |
+| `UNKNOWN_UNIT` / `UNKNOWN_FORMATION` | 없는 부대·편성 | 아니오 |
+| `SCOPE_VIOLATION` | 대대장이 자기 편성 밖 부대에 명령 | 아니오 |
+| `HUMAN_LOCK` | 인간이 조종 중인 부대에 AI 명령 | **예** |
+| `COMMS_SEVERED` | 대상 부대 링크 두절 | **예** |
+| `PHASE_NOT_ALLOWED` | 내륙에서 함포, 종료된 매치 | 아니오 |
+| `NO_NAVAL_ROUNDS` / `NO_AIRFRAME` | 예산·기체 소진 | 아니오 |
+| `OUT_OF_RANGE` | 포병 사거리(8) 초과 | 아니오 |
+| `WRONG_PLATFORM` | 포병 아닌 부대의 지원사격, EW 아닌 부대의 재밍 | 아니오 |
+| `NOT_COMBAT_EFFECTIVE` | 파괴된 부대, 탄약 부족 | 아니오 |
+| `EXPIRED` | 만료 틱 경과 | 아니오 |
+
+> **재시도 가능(`retryable`)** 은 하네스가 같은 명령을 다음 관측에서 다시 낼 수 있다는 뜻이다. 통신 복구·인간 잠금 해제를 기다리는 것이지, 엔진이 큐에 쌓아 두는 것이 아니다.
+
+```python
+# file: src/commandgrid/core/orders.py
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+
+from .air import AirPool, SortieRole
+from .ids import FormationId, IntentId, OrderId, Sector, Side, Tick, UnitId
+from .units import ARTILLERY_RANGE, Formation, HumanLock, Unit
+
+Issuer = Literal["COMMANDER", "BATTALION", "HUMAN", "BOT", "SYSTEM"]
+OrderKind = Literal[
+    "move",
+    "attack",
+    "defend",
+    "support_fire",
+    "resupply",
+    "recon",
+    "jam",
+    "withdraw",
+    "hold",
+    "sortie",
+    "naval_gunfire",
+]
+VerdictStatus = Literal["ACCEPT", "REJECT"]
+RejectReason = Literal[
+    "WRONG_SIDE",
+    "UNKNOWN_UNIT",
+    "UNKNOWN_FORMATION",
+    "SCOPE_VIOLATION",
+    "HUMAN_LOCK",
+    "COMMS_SEVERED",
+    "PHASE_NOT_ALLOWED",
+    "NO_NAVAL_ROUNDS",
+    "NO_AIRFRAME",
+    "OUT_OF_BOUNDS",
+    "EXPIRED",
+    "DUPLICATE",
+    "NOT_COMBAT_EFFECTIVE",
+    "OUT_OF_RANGE",
+    "WRONG_PLATFORM",
+]
+
+
+class OrderBase(BaseModel):
+    """모든 명령의 공통 봉투. 엔진은 이 봉투만 보고 수락·전달을 판정한다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    order_id: OrderId
+    side: Side
+    issuer: Issuer
+    formation_id: FormationId | None = None  # BATTALION 발행 시 필수
+    issued_at_tick: Tick
+    expires_at_tick: Tick
+    priority: int = Field(default=1, ge=0, le=3)  # 0 = 인간 직권, 3 = 후순위
+    intent_ref: IntentId | None = None
+    rationale: str = Field(default="", max_length=280)  # 감사·Evals용, 적 스냅샷에는 안 들어감
+
+    @model_validator(mode="after")
+    def _check_envelope(self) -> OrderBase:
+        if self.expires_at_tick <= self.issued_at_tick:
+            raise ValueError("expires_at_tick must be after issued_at_tick")
+        if self.issuer == "BATTALION" and self.formation_id is None:
+            raise ValueError("BATTALION issuer requires formation_id")
+        return self
+
+
+class MoveOrder(OrderBase):
+    kind: Literal["move"] = "move"
+    unit_id: UnitId
+    to: Sector
+    mode: Literal["FOOT", "TRACK", "ROAD"] = "TRACK"
+    dispersion: Literal["COLUMN", "SPREAD"] = "SPREAD"
+
+
+class AttackOrder(OrderBase):
+    kind: Literal["attack"] = "attack"
+    unit_id: UnitId
+    target: Sector
+    target_unit_id: UnitId | None = None
+    fire: Literal["DIRECT", "SUPPRESS", "ASSAULT"] = "DIRECT"
+
+
+class DefendOrder(OrderBase):
+    kind: Literal["defend"] = "defend"
+    unit_id: UnitId
+    sector: Sector
+    posture: Literal["HASTY", "DELIBERATE"] = "HASTY"
+    fallback: Sector | None = None
+
+
+class SupportFireOrder(OrderBase):
+    kind: Literal["support_fire"] = "support_fire"
+    battery_id: UnitId
+    target: Sector
+    rounds: int = Field(default=6, ge=1, le=40)
+    duration_ticks: int = Field(default=100, ge=1, le=600)
+    observed_by: UnitId | None = None
+
+
+class ResupplyOrder(OrderBase):
+    kind: Literal["resupply"] = "resupply"
+    supplier_id: UnitId
+    receiver_id: UnitId
+    urgency: Literal["ROUTINE", "PRIORITY", "EMERGENCY"] = "PRIORITY"
+
+
+class ReconOrder(OrderBase):
+    kind: Literal["recon"] = "recon"
+    unit_id: UnitId
+    area: Sector
+    radius: int = Field(default=2, ge=1, le=5)
+
+
+class JamOrder(OrderBase):
+    kind: Literal["jam"] = "jam"
+    unit_id: UnitId
+    target: Sector
+    band: Literal["VHF", "UHF", "SAT"] = "VHF"
+    duration_ticks: int = Field(default=300, ge=1, le=1200)
+
+
+class WithdrawOrder(OrderBase):
+    kind: Literal["withdraw"] = "withdraw"
+    unit_id: UnitId
+    to: Sector
+
+
+class HoldOrder(OrderBase):
+    kind: Literal["hold"] = "hold"
+    unit_id: UnitId
+
+
+class SortieOrder(OrderBase):
+    kind: Literal["sortie"] = "sortie"
+    role: SortieRole
+    sector: Sector
+    mission: Literal["STATION", "RECON", "INTERCEPT", "CAS", "SEAD"] = "STATION"
+    duration_ticks: int = Field(default=300, ge=1, le=1200)
+
+
+class NavalGunfireOrder(OrderBase):
+    kind: Literal["naval_gunfire"] = "naval_gunfire"
+    target: Sector
+    rounds: int = Field(default=2, ge=1, le=3)
+    spotter_id: UnitId | None = None
+
+
+Order = Annotated[
+    MoveOrder
+    | AttackOrder
+    | DefendOrder
+    | SupportFireOrder
+    | ResupplyOrder
+    | ReconOrder
+    | JamOrder
+    | WithdrawOrder
+    | HoldOrder
+    | SortieOrder
+    | NavalGunfireOrder,
+    Field(discriminator="kind"),
+]
+ORDER_ADAPTER: TypeAdapter[Order] = TypeAdapter(Order)
+
+
+class OrderVerdict(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: VerdictStatus
+    reason: RejectReason | Literal["OK"] = "OK"
+    detail: str = Field(default="", max_length=200)
+    retryable: bool = False
+    deliver_ticks: int = Field(default=0, ge=0, le=20)
+
+    @property
+    def accepted(self) -> bool:
+        return self.status == "ACCEPT"
+
+
+class OrderContext(BaseModel):
+    """검증에 필요한 세계의 최소 투영. 엔진은 이 컨텍스트만 넘긴다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    side: Side
+    phase: Literal["H_HOUR", "INLAND", "ENDED"]
+    tick: Tick
+    units: tuple[Unit, ...]
+    formations: tuple[Formation, ...]
+    human_locks: tuple[HumanLock, ...] = ()
+    naval_rounds: dict[Side, int] = Field(default_factory=dict)
+    air_pool: AirPool | None = None
+
+    def unit(self, unit_id: str) -> Unit | None:
+        for unit in self.units:
+            if unit.unit_id == unit_id:
+                return unit
+        return None
+
+    def formation(self, formation_id: str) -> Formation | None:
+        for f in self.formations:
+            if f.formation_id == formation_id:
+                return f
+        return None
+
+
+TARGET_UNIT_FIELDS = (
+    "unit_id",
+    "battery_id",
+    "supplier_id",
+    "receiver_id",
+    "spotter_id",
+)
+
+
+def target_unit_id(order: Order) -> UnitId | None:
+    """명령이 지시하는 1차 부대. 통신·잠금 판정의 기준."""
+    for name in TARGET_UNIT_FIELDS:
+        value = getattr(order, name, None)
+        if value is not None and name != "spotter_id":
+            return str(value)
+    return None
+
+
+def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
+    """명령 수락 판정. 부작용 없음 — 세계를 바꾸지 않는다."""
+    if order.side != ctx.side:
+        return OrderVerdict(status="REJECT", reason="WRONG_SIDE", detail=f"order side {order.side}")
+    if order.expires_at_tick <= ctx.tick:
+        return OrderVerdict(status="REJECT", reason="EXPIRED", detail="past expiry")
+    if ctx.phase == "ENDED":
+        return OrderVerdict(status="REJECT", reason="PHASE_NOT_ALLOWED", detail="match ended")
+
+    if isinstance(order, SortieOrder):
+        if ctx.air_pool is None or ctx.air_pool.available(order.role) <= 0:
+            return OrderVerdict(status="REJECT", reason="NO_AIRFRAME", detail=order.role)
+        return OrderVerdict(status="ACCEPT", deliver_ticks=1)
+
+    if isinstance(order, NavalGunfireOrder):
+        if ctx.phase != "H_HOUR":
+            return OrderVerdict(status="REJECT", reason="PHASE_NOT_ALLOWED", detail="inland phase")
+        if ctx.naval_rounds.get(ctx.side, 0) < order.rounds:
+            return OrderVerdict(
+                status="REJECT",
+                reason="NO_NAVAL_ROUNDS",
+                detail=f"left={ctx.naval_rounds.get(ctx.side, 0)}",
+            )
+        return OrderVerdict(status="ACCEPT", deliver_ticks=2)
+
+    unit_id = target_unit_id(order)
+    if unit_id is None:
+        return OrderVerdict(status="REJECT", reason="UNKNOWN_UNIT", detail="order names no unit")
+    unit = ctx.unit(unit_id)
+    if unit is None or unit.side != ctx.side:
+        return OrderVerdict(status="REJECT", reason="UNKNOWN_UNIT", detail=unit_id)
+    if not unit.alive:
+        return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="destroyed")
+    if order.issuer == "BATTALION":
+        formation = ctx.formation(str(order.formation_id))
+        if formation is None or formation.side != ctx.side:
+            return OrderVerdict(
+                status="REJECT",
+                reason="UNKNOWN_FORMATION",
+                detail=str(order.formation_id),
+            )
+        if unit.unit_id not in formation.unit_ids:
+            return OrderVerdict(
+                status="REJECT",
+                reason="SCOPE_VIOLATION",
+                detail="unit not in issuing formation",
+            )
+    if order.issuer != "HUMAN":
+        for lock in ctx.human_locks:
+            if lock.unit_id == unit.unit_id and lock.active(ctx.tick):
+                return OrderVerdict(
+                    status="REJECT",
+                    reason="HUMAN_LOCK",
+                    detail=f"human until {lock.until_tick}",
+                    retryable=True,
+                )
+    if isinstance(order, SupportFireOrder):
+        if unit.kind != "ARTILLERY":
+            return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
+        if unit.sector.chebyshev(order.target) > ARTILLERY_RANGE:
+            return OrderVerdict(
+                status="REJECT",
+                reason="OUT_OF_RANGE",
+                detail=f"{unit.sector.chebyshev(order.target)} > {ARTILLERY_RANGE}",
+            )
+        if unit.ammo < 50:
+            return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="ammo")
+    if isinstance(order, JamOrder) and unit.kind != "EW":
+        return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
+    if unit.comms == "SEVERED":
+        return OrderVerdict(
+            status="REJECT", reason="COMMS_SEVERED", detail="link down", retryable=True
+        )
+    delay = 1 if unit.comms == "LINKED" else 3
+    return OrderVerdict(status="ACCEPT", deliver_ticks=delay)
+
+
+def parse_order(payload: object) -> Order:
+    """JSON → Order. 어댑터 응답 검증의 단일 진입점."""
+    return ORDER_ADAPTER.validate_python(payload)
+
+
+def max_orders_for(snapshot_role: str) -> int:
+    """관측 역할별 1회 응답 명령 상한. 지휘관은 적게, 부대장은 조금 더."""
+    return {"COMMANDER": 3, "BATTALION": 8, "SORTIE": 2}.get(snapshot_role, 4)
+```
+
+### 4.8 사령관 의도 — `core/intent.py`
+
+- `CommanderIntent`는 **명령이 아니다.** 하위 부대가 스스로 판단할 때 참조하는 목표·제약·fallback이다.
+- `main_effort`(주노력)는 지도 위 한 점이다. 부대장 AI는 "어디로 갈지"를 여기서 얻는다.
+- `fallback_policy`는 **통신 두절 시 행동 강령**이다. 짧은 자연어지만 판단 기준이므로, 시나리오가 소유하고 LLM이 임의로 바꾸지 않는다.
+- `valid_until_tick`이 지나면 그 의도는 더 이상 유효하지 않다. 사령관은 15초마다 또는 큰 이벤트에서 갱신한다.
+
+```python
+# file: src/commandgrid/core/intent.py
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .ids import IntentId, ObjectiveId, Sector, Side, Tick
+
+
+class ObjectiveDirective(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    objective_id: ObjectiveId
+    weight: int = Field(default=3, ge=1, le=5)
+    hold_ticks: int = Field(default=600, ge=0, le=6000)
+    note: str = Field(default="", max_length=120)
+
+
+class CommanderIntent(BaseModel):
+    """임무형 지휘(Commander's Intent). 통신 두절 시 부대장 AI의 최후 기준선."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    intent_id: IntentId
+    side: Side
+    issued_at_tick: Tick
+    valid_until_tick: Tick
+    main_effort: Sector
+    objectives: tuple[ObjectiveDirective, ...]
+    msr_priority: Literal["LOW", "NORMAL", "HIGH"] = "HIGH"
+    air_priority: Literal["CAP", "CAS", "ISR", "SEAD"] = "ISR"
+    constraints: tuple[str, ...] = ()
+    fallback_policy: str = Field(min_length=10, max_length=240)
+    authority: Literal["LLM", "HUMAN", "BOT"] = "BOT"
+
+    @model_validator(mode="after")
+    def _check(self) -> CommanderIntent:
+        if self.valid_until_tick <= self.issued_at_tick:
+            raise ValueError("valid_until_tick must be after issued_at_tick")
+        if not self.objectives:
+            raise ValueError("intent needs at least one objective directive")
+        return self
+
+    @property
+    def objective_ids(self) -> tuple[str, ...]:
+        return tuple(o.objective_id for o in self.objectives)
+
+
+DEFAULT_FALLBACK = (
+    "통신이 끊기면 현재 점령 구역을 사수하고, 계곡 도로 단독 돌파는 하지 않는다. "
+    "보급로가 복구되면 상급 의도(main_effort) 방향으로 재개한다."
+)
+```
+
+### 4.9 관측 스냅샷 — `core/snapshot.py`
+
+**정보 비대칭 규칙 (계약)**
+
+| 대상 | 스냅샷에 들어가는 것 | 절대 들어가지 않는 것 |
+|---|---|---|
+| 아군 부대 | 정확한 위치·편성률·탄약·연료·사기·통신 | — |
+| 적 부대 | **추정 sector + 불확실성 + 신뢰도 + 나이** | 정확한 위치·편성률·탄약·ID·의도 |
+| 적 편성 | (없음) | 대대 편성·지휘관 의도 |
+| 목표 | 점유 상태(아군/적/교전/미상) | 적의 목표 우선순위 |
+| 보급 | 내 보급로 상태 | 적 보급로 |
+| 항공 | 내 소티·가용 기체·적 SAM 위협 구역(기억) | 적 소티 위치 |
+
+- `track_id`는 관측마다 재부여되는 **익명 추적 ID**다(`T-001`). 적 유닛 ID를 노출하지 않는다.
+- 접촉 기억은 900틱(90초) 동안 유지된다. 오래될수록 `uncertainty`가 커지고 `kind_guess`가 사라진다.
+- `payload()`는 `snapshot_id`를 제외한 JSON이다 — 같은 상태면 같은 digest(캐시·중복 판정).
+- 실측 크기: **1,322 토큰**(접촉 없음) / **1,605 토큰**(접촉 9건). 예산 2,500 이내.
+
+```python
+# file: src/commandgrid/core/snapshot.py
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .air import AirControl, Sortie, SortieRole, aew_up
+from .ids import CommsState, FormationId, ObjectiveId, Sector, Side, Tick, UnitId
+from .intent import CommanderIntent
+from .orders import max_orders_for
+from .supply import RouteStatus, SupplyMode
+from .terrain import ridge_shadow
+from .units import SENSOR_RANGE, Unit, UnitKind
+from .world import ContactRecord, WorldState
+
+Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
+CONTACT_MEMORY_TICKS: int = 900
+
+
+class UnitView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    unit_id: UnitId
+    name: str = ""
+    kind: UnitKind
+    formation_id: FormationId
+    sector: Sector
+    strength: int = Field(ge=0, le=1000)
+    morale: int = Field(ge=0, le=1000)
+    ammo: int = Field(ge=0, le=1000)
+    fuel: int = Field(ge=0, le=1000)
+    suppression: int = Field(ge=0, le=1000)
+    posture: str
+    task: str
+    comms: CommsState
+    waypoint: Sector | None = None
+
+
+class Contact(BaseModel):
+    """적 접촉은 좌표가 아니라 '추정 sector + 불확실성'으로만 준다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    track_id: str = Field(pattern=r"^T-\d{3}$")
+    kind_guess: UnitKind | None = None
+    sector_estimate: Sector
+    uncertainty: int = Field(default=0, ge=0, le=3)
+    confidence: int = Field(default=900, ge=0, le=1000)
+    age_ticks: Tick = 0
+
+
+class FormationView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    formation_id: FormationId
+    name: str = ""
+    sector: Sector
+    comms: CommsState
+    unit_count: int = Field(ge=0)
+
+
+class SupplyView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    route_id: str
+    mode: SupplyMode
+    status: RouteStatus
+    throughput: int = Field(ge=0, le=1000)
+    uptime_ratio_milli: int = Field(ge=0, le=1000)
+
+
+class AirReady(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    role: SortieRole
+    ready: int = Field(ge=0, le=20)
+
+
+class AirView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    aew_up: bool = False
+    ready: tuple[AirReady, ...] = ()
+    own_airspace: tuple[tuple[Sector, AirControl], ...] = ()
+    sam_threat_sectors: tuple[Sector, ...] = ()
+    sorties_on_station: int = Field(default=0, ge=0)
+
+
+class ObjectiveView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    objective_id: ObjectiveId
+    name: str
+    sector: Sector
+    weight: int = Field(ge=1, le=5)
+    status: Literal["OWN", "ENEMY", "CONTESTED", "UNKNOWN"] = "UNKNOWN"
+    held_ticks: int = 0
+
+
+class EventView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tick: Tick
+    kind: str
+    sector: Sector | None = None
+    summary: str = ""
+
+
+class FogOfWarSnapshot(BaseModel):
+    """어댑터가 보는 유일한 세계. 적의 정확한 상태는 여기에 없다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    snapshot_id: str = Field(pattern=r"^snap-\d{6}-[A-Z]{3,10}$")
+    protocol_version: Literal[1] = 1
+    side: Side
+    role: Role
+    formation_id: FormationId | None = None
+    tick: Tick
+    phase: Literal["H_HOUR", "INLAND", "ENDED"] = "H_HOUR"
+    valid_until_tick: Tick
+    static_context_id: str
+    own_units: tuple[UnitView, ...]
+    contacts: tuple[Contact, ...]
+    formations: tuple[FormationView, ...]
+    intent: CommanderIntent | None = None
+    intent_age_ticks: Tick = 0
+    supply: tuple[SupplyView, ...] = ()
+    air: AirView = AirView()
+    objectives: tuple[ObjectiveView, ...] = ()
+    events: tuple[EventView, ...] = ()
+    human_controlled: tuple[UnitId, ...] = ()
+    allowed_orders: tuple[str, ...] = ()
+    max_orders: int = Field(default=4, ge=1, le=12)
+
+    def payload(self) -> str:
+        """프롬프트에 그대로 넣는 압축 JSON. snapshot_id는 빼서 캐시 키를 안정시킨다."""
+        data = self.model_dump(mode="json", exclude={"snapshot_id"})
+        return json.dumps(data, sort_keys=True, separators=(",", ":"))
+
+    def digest(self) -> str:
+        return hashlib.blake2b(self.payload().encode(), digest_size=8).hexdigest()
+
+    def token_estimate(self) -> int:
+        return len(self.payload()) // 4
+
+
+def _visible_by_ground(observer: Unit, enemy: Unit, world: WorldState) -> bool:
+    if not observer.alive:
+        return False
+    terrain = world.terrain
+    los = terrain.effect(observer.sector).los
+    reach = max(1, SENSOR_RANGE[observer.kind] * los // 1000)
+    if observer.sector.chebyshev(enemy.sector) > reach:
+        return False
+    return not ridge_shadow(observer.sector, enemy.sector, terrain)
+
+
+def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
+    """ISR·AEW는 능선 너머도 본다(지형 음영 무시). CAP/CAS는 근접 관측만."""
+    return sortie.effective and sortie.sector.chebyshev(enemy.sector) <= sortie.sensor_radius
+
+
+def update_contacts(world: WorldState) -> tuple[ContactRecord, ...]:
+    """탐지 결과를 관측 측별 기억으로 환산한다. 순수 함수 — 새 튜플을 돌려준다."""
+    fresh: list[ContactRecord] = []
+    for side in ("BLUE", "RED"):
+        enemies = [u for u in world.units if u.side != side and u.alive]
+        observers = [u for u in world.units if u.side == side and u.alive]
+        air = [s for s in world.sorties if s.side == side]
+        for enemy in enemies:
+            seen = any(_visible_by_ground(o, enemy, world) for o in observers) or any(
+                _visible_by_air(s, enemy) for s in air
+            )
+            if not seen:
+                continue
+            fresh.append(
+                ContactRecord(
+                    observer_side=side,
+                    enemy_unit_id=enemy.unit_id,
+                    kind=enemy.kind,
+                    sector=enemy.sector,
+                    last_seen_tick=world.tick,
+                    confidence=900,
+                )
+            )
+    return tuple(fresh)
+
+
+def merge_contacts(
+    old: tuple[ContactRecord, ...], fresh: tuple[ContactRecord, ...], tick: int
+) -> tuple[ContactRecord, ...]:
+    """최신 관측이 같은 적에 대해 있으면 교체, 없으면 기억을 유지(오래되면 버린다)."""
+    merged: dict[tuple[str, str], ContactRecord] = {}
+    for record in old:
+        if tick - record.last_seen_tick <= CONTACT_MEMORY_TICKS:
+            merged[(record.observer_side, record.enemy_unit_id)] = record
+    for record in fresh:
+        merged[(record.observer_side, record.enemy_unit_id)] = record
+    return tuple(merged[key] for key in sorted(merged))
+
+
+def _contact_views(world: WorldState, side: Side) -> tuple[Contact, ...]:
+    views: list[Contact] = []
+    records = sorted(
+        (r for r in world.contact_memory if r.observer_side == side),
+        key=lambda r: (r.last_seen_tick, r.enemy_unit_id),
+        reverse=True,
+    )
+    for index, record in enumerate(records[:24]):
+        age = max(0, world.tick - record.last_seen_tick)
+        uncertainty = min(3, age // 150)
+        views.append(
+            Contact(
+                track_id=f"T-{index + 1:03d}",
+                kind_guess=record.kind if uncertainty < 2 else None,
+                sector_estimate=record.sector,
+                uncertainty=uncertainty,
+                confidence=max(200, record.confidence - 50 * uncertainty),
+                age_ticks=age,
+            )
+        )
+    return tuple(views)
+
+
+def _supply_views(world: WorldState, side: Side) -> tuple[SupplyView, ...]:
+    route = world.route_of(side)
+    if route is None:
+        return ()
+    elapsed = max(1, world.tick)
+    return (
+        SupplyView(
+            route_id=route.route_id,
+            mode=route.mode,
+            status=route.status,
+            throughput=route.throughput,
+            uptime_ratio_milli=min(1000, route.uptime_ticks * 1000 // elapsed),
+        ),
+    )
+
+
+def _air_view(world: WorldState, side: Side) -> AirView:
+    pool = world.air_pool(side)
+    ready = tuple(
+        AirReady(role=role, ready=n) for role, n in sorted((pool.ready if pool else {}).items())
+    )
+    own_cells = tuple(
+        (cell.sector, cell.control) for cell in world.airspace if cell.control == "OWN"
+    )
+    sams = tuple(
+        r.sector for r in world.contact_memory if r.observer_side == side and r.kind == "SAM"
+    )
+    on_station = sum(1 for s in world.sorties if s.side == side and s.effective)
+    return AirView(
+        aew_up=aew_up(world.sorties, side),
+        ready=ready,
+        own_airspace=own_cells,
+        sam_threat_sectors=sams,
+        sorties_on_station=on_station,
+    )
+
+
+def _objective_views(world: WorldState, side: Side) -> tuple[ObjectiveView, ...]:
+    views: list[ObjectiveView] = []
+    for obj in world.objectives:
+        if obj.holder == side:
+            status: Literal["OWN", "ENEMY", "CONTESTED", "UNKNOWN"] = "OWN"
+        elif obj.holder is not None:
+            near = any(
+                r.observer_side == side and r.sector.chebyshev(obj.sector) <= 2
+                for r in world.contact_memory
+            )
+            status = "ENEMY" if near else "UNKNOWN"
+        else:
+            contested = any(u.alive and u.sector.chebyshev(obj.sector) <= 1 for u in world.units)
+            status = "CONTESTED" if contested else "UNKNOWN"
+        views.append(
+            ObjectiveView(
+                objective_id=obj.objective_id,
+                name=obj.name,
+                sector=obj.sector,
+                weight=obj.weight,
+                status=status,
+                held_ticks=obj.held_ticks,
+            )
+        )
+    return tuple(views)
+
+
+def _role_orders(role: Role) -> tuple[str, ...]:
+    if role == "COMMANDER":
+        return ("sortie", "naval_gunfire", "attack", "defend", "support_fire")
+    if role == "SORTIE":
+        return ("sortie",)
+    return (
+        "move",
+        "attack",
+        "defend",
+        "support_fire",
+        "resupply",
+        "recon",
+        "jam",
+        "withdraw",
+        "hold",
+    )
+
+
+def build_snapshot(
+    world: WorldState,
+    side: Side,
+    role: Role,
+    *,
+    formation_id: str | None = None,
+    event_limit: int = 12,
+) -> FogOfWarSnapshot:
+    """관측 생성. 이 함수 밖에서는 어댑터에 세계를 넘기지 않는다."""
+    own = [
+        u for u in world.units_of(side) if formation_id is None or u.formation_id == formation_id
+    ]
+    intent = world.intent_of(side)
+    views = tuple(
+        FormationView(
+            formation_id=f.formation_id,
+            name=f.name,
+            sector=f.sector,
+            comms=f.comms,
+            unit_count=sum(1 for u in world.units_of(side) if u.formation_id == f.formation_id),
+        )
+        for f in world.formations
+        if f.side == side
+    )
+    visible_events = [
+        e for e in world.events if (e.side == side or e.side is None) and world.tick - e.tick <= 300
+    ][-event_limit:]
+    locks = tuple(
+        lock.unit_id for lock in world.human_locks if lock.side == side and lock.active(world.tick)
+    )
+    return FogOfWarSnapshot(
+        snapshot_id=f"snap-{world.tick:06d}-{side}",
+        side=side,
+        role=role,
+        formation_id=formation_id,
+        tick=world.tick,
+        phase=world.phase,
+        valid_until_tick=world.tick + (150 if role == "COMMANDER" else 10),
+        static_context_id=world.static_context_id(),
+        own_units=tuple(
+            UnitView(
+                unit_id=u.unit_id,
+                name=u.name,
+                kind=u.kind,
+                formation_id=u.formation_id,
+                sector=u.sector,
+                strength=u.strength,
+                morale=u.morale,
+                ammo=u.ammo,
+                fuel=u.fuel,
+                suppression=u.suppression,
+                posture=u.posture,
+                task=u.task,
+                comms=u.comms,
+                waypoint=u.waypoint,
+            )
+            for u in own
+        ),
+        contacts=_contact_views(world, side),
+        formations=views,
+        intent=intent,
+        intent_age_ticks=0 if intent is None else max(0, world.tick - intent.issued_at_tick),
+        supply=_supply_views(world, side),
+        air=_air_view(world, side),
+        objectives=_objective_views(world, side),
+        events=tuple(
+            EventView(tick=e.tick, kind=e.kind, sector=e.sector, summary=e.summary)
+            for e in visible_events
+        ),
+        human_controlled=locks,
+        allowed_orders=_role_orders(role),
+        max_orders=max_orders_for(role),
+    )
+```
+
+### 4.10 어댑터 — `core/agents.py`
+
+- `AgentAdapter`(동기)와 `AsyncAgentAdapter`(async) 두 Protocol. 룰봇·인간 브리지는 동기, LLM은 async.
+- `AgentDescriptor.endpoint_host`에는 **호스트만** 넣는다. 경로·키·쿼리는 로그에 남기지 않는다(AGENTS §2.1).
+- `AgentQuota`는 진영 단위 예산이다. 초과 시 하네스가 호출을 끊고 `budget_exhausted` 이벤트를 남긴다. **엔진은 예산을 모른다.**
+
+```python
+# file: src/commandgrid/core/agents.py
+from __future__ import annotations
+
+from typing import Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .orders import Order
+from .snapshot import FogOfWarSnapshot
+
+
+class AgentDescriptor(BaseModel):
+    """어댑터 자기소개. 매치 로그·Evals 리포트가 이 값으로 모델을 식별한다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    agent_id: str = Field(pattern=r"^[a-z0-9_-]{3,40}$")
+    kind: Literal["RULE_BOT", "LLM", "HUMAN", "REPLAY"]
+    protocol_version: Literal[1] = 1
+    model: str | None = None
+    endpoint_host: str | None = None  # 호스트만. 경로·키는 절대 넣지 않는다
+    max_latency_ms: int = Field(default=4000, ge=50, le=120_000)
+    max_orders: int = Field(default=8, ge=1, le=12)
+
+
+class AgentQuota(BaseModel):
+    """한 진영의 모델 예산. **기본값은 무제한(None)** — 비용은 추적만 한다 (Q-5 확정).
+
+    상한은 설정으로만 켠다. 엔진이 아니라 하네스가 초과분을 끊고 `BudgetUsage`에 남긴다.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    max_calls: int | None = Field(default=None, ge=1)
+    max_tokens_in: int | None = Field(default=None, ge=1)
+    max_tokens_out: int | None = Field(default=None, ge=1)
+    max_cost_usd_milli: int | None = Field(default=None, ge=0)  # 1/1000 USD
+
+    def unlimited(self) -> bool:
+        return all(
+            limit is None
+            for limit in (
+                self.max_calls,
+                self.max_tokens_in,
+                self.max_tokens_out,
+                self.max_cost_usd_milli,
+            )
+        )
+
+
+class BudgetUsage(BaseModel):
+    """진영별 소비 기록. 상한이 없어도 항상 남긴다(§1.4 manifest·metrics)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    side: Literal["BLUE", "RED"]
+    calls: int = Field(default=0, ge=0)
+    tokens_in: int = Field(default=0, ge=0)
+    tokens_out: int = Field(default=0, ge=0)
+    cost_usd_milli: int = Field(default=0, ge=0)
+    exhausted_reasons: tuple[str, ...] = ()
+
+    def add(self, *, tokens_in: int = 0, tokens_out: int = 0, cost_milli: int = 0) -> BudgetUsage:
+        return self.model_copy(
+            update={
+                "calls": self.calls + 1,
+                "tokens_in": self.tokens_in + tokens_in,
+                "tokens_out": self.tokens_out + tokens_out,
+                "cost_usd_milli": self.cost_usd_milli + cost_milli,
+            }
+        )
+
+    def exhausted_by(self, quota: AgentQuota) -> str | None:
+        """상한이 켜져 있고 넘었으면 사유를 돌려준다. 무제한이면 항상 None."""
+        if quota.max_calls is not None and self.calls >= quota.max_calls:
+            return "max_calls"
+        if quota.max_tokens_in is not None and self.tokens_in >= quota.max_tokens_in:
+            return "max_tokens_in"
+        if quota.max_tokens_out is not None and self.tokens_out >= quota.max_tokens_out:
+            return "max_tokens_out"
+        if quota.max_cost_usd_milli is not None and self.cost_usd_milli >= quota.max_cost_usd_milli:
+            return "max_cost_usd_milli"
+        return None
+
+
+@runtime_checkable
+class AgentAdapter(Protocol):
+    """표준 어댑터. 동기 구현은 하네스가 스레드에서 돌리고 데드라인을 강제한다."""
+
+    def describe(self) -> AgentDescriptor: ...
+
+    def observe(self, snapshot: FogOfWarSnapshot) -> list[Order]: ...
+
+
+@runtime_checkable
+class AsyncAgentAdapter(Protocol):
+    """LLM/원격 어댑터용. `observe`는 asyncio에서 직접 await 된다."""
+
+    def describe(self) -> AgentDescriptor: ...
+
+    async def observe(self, snapshot: FogOfWarSnapshot) -> list[Order]: ...
+```
+
+### 4.11 세계 상태 — `core/world.py`
+
+- `WorldState`는 **frozen**이다. 틱마다 새 객체를 만든다. 해시·리플레이·관전 스냅샷이 모두 이 불변성에 기댄다.
+- `state_hash`는 상태 전체의 정규화 해시다. 100틱마다 `hashes.json`에 남겨 무결성 체인을 만든다.
+- `static_context_id`는 시나리오·지형·프로토콜만 반영한다 — 프롬프트 캐시 prefix 키.
+- `contact_memory`는 **관측 측별 기억**이다. 세계의 진실이 아니라 각 진영이 아는 것의 목록이다. 스냅샷은 여기서만 적 정보를 만든다.
+
+```python
+# file: src/commandgrid/core/world.py
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .air import AirPool, AirspaceCell, Sortie
+from .balance import BalanceProfile
+from .comms import Jammer
+from .ids import PROTOCOL_VERSION, ObjectiveId, Sector, Side, Tick, UnitId
+from .intent import CommanderIntent
+from .supply import SupplyRoute
+from .terrain import TerrainMap
+from .units import Formation, HumanLock, Unit, UnitKind
+
+Phase = Literal["H_HOUR", "INLAND", "ENDED"]
+
+
+class Objective(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    objective_id: ObjectiveId
+    name: str = Field(max_length=40)
+    sector: Sector
+    weight: int = Field(default=3, ge=1, le=5)
+    holder: Side | None = None
+    held_ticks: Tick = 0
+    required_hold_ticks: int = Field(default=600, ge=0, le=6000)
+    #: 이 목표를 `required_hold_ticks` 동안 연속 점유하면 승리하는가(§2.8).
+    hold_victory: bool = False
+    #: 한 번이라도 교전으로 점유가 흔들렸는가. 시작부터 방어군이 쥐고 있던 목표의
+    #: 즉시 승리를 막는다 — "점령 후 유지"만 승리다.
+    ever_contested: bool = False
+
+
+class ContactRecord(BaseModel):
+    """관측 측이 기억하는 적 접촉. 스냅샷은 이 기록만 읽는다 (원본 좌표 누출 금지)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    observer_side: Side
+    enemy_unit_id: UnitId
+    kind: UnitKind
+    sector: Sector
+    last_seen_tick: Tick
+    confidence: int = Field(default=900, ge=0, le=1000)
+
+
+class Event(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event_id: str = Field(pattern=r"^evt-\d{6}-\d{4}$")
+    tick: Tick
+    kind: Literal[
+        "CONTACT",
+        "ENGAGEMENT",
+        "LOSS",
+        "COMMS_SEVERED",
+        "COMMS_RESTORED",
+        "MSR_INTERDICTED",
+        "MSR_RESTORED",
+        "AIR_CONTACT",
+        "SORTIE_LOST",
+        "OBJECTIVE_CHANGED",
+        "HUMAN_OVERRIDE",
+        "PHASE_CHANGED",
+    ]
+    side: Side | None = None
+    sector: Sector | None = None
+    summary: str = Field(default="", max_length=120)
+    magnitude: int = 0
+
+
+def _initial_naval_rounds() -> dict[Side, int]:
+    return {"BLUE": 0, "RED": 0}
+
+
+class WorldState(BaseModel):
+    """엔진의 전체 상태. 이 객체 하나가 리플레이의 기준이다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    protocol_version: Literal[1] = 1
+    match_id: str = Field(pattern=r"^m-[a-z0-9-]{3,32}$")
+    scenario_id: str = Field(pattern=r"^sc-[a-z0-9-]{3,32}$")
+    seed: int = Field(ge=0)
+    tick: Tick = 0
+    phase: Phase = "H_HOUR"
+    time_limit_ticks: int = Field(default=27_000, ge=1)
+    beachhead_ticks: int = Field(default=6_000, ge=0)
+
+    terrain: TerrainMap
+    units: tuple[Unit, ...]
+    formations: tuple[Formation, ...]
+    supply: tuple[SupplyRoute, ...]
+    jammers: tuple[Jammer, ...] = ()
+    sorties: tuple[Sortie, ...] = ()
+    air_pools: tuple[AirPool, ...] = ()
+    airspace: tuple[AirspaceCell, ...] = ()
+    objectives: tuple[Objective, ...]
+    intents: tuple[CommanderIntent, ...] = ()
+    human_locks: tuple[HumanLock, ...] = ()
+    contact_memory: tuple[ContactRecord, ...] = ()
+    naval_rounds: dict[Side, int] = Field(default_factory=_initial_naval_rounds)
+    balance: BalanceProfile = Field(default_factory=BalanceProfile)
+    events: tuple[Event, ...] = ()
+    winner: Side | None = None
+
+    @property
+    def unit_index(self) -> dict[str, Unit]:
+        return {u.unit_id: u for u in self.units}
+
+    def unit(self, unit_id: str) -> Unit:
+        for u in self.units:
+            if u.unit_id == unit_id:
+                return u
+        raise KeyError(unit_id)
+
+    def formation(self, formation_id: str) -> Formation:
+        for f in self.formations:
+            if f.formation_id == formation_id:
+                return f
+        raise KeyError(formation_id)
+
+    def units_of(self, side: Side) -> tuple[Unit, ...]:
+        return tuple(u for u in self.units if u.side == side)
+
+    def formation_of(self, unit: Unit) -> Formation:
+        return self.formation(unit.formation_id)
+
+    def intent_of(self, side: Side) -> CommanderIntent | None:
+        candidates = [i for i in self.intents if i.side == side]
+        return max(candidates, key=lambda i: i.issued_at_tick) if candidates else None
+
+    def route_of(self, side: Side) -> SupplyRoute | None:
+        for route in self.supply:
+            if route.side == side:
+                return route
+        return None
+
+    def air_pool(self, side: Side) -> AirPool | None:
+        for pool in self.air_pools:
+            if pool.side == side:
+                return pool
+        return None
+
+    def score(self, side: Side) -> int:
+        return sum(o.weight * o.held_ticks for o in self.objectives if o.holder == side)
+
+    def canonical_json(self) -> str:
+        return json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+
+    def state_hash(self) -> str:
+        return hashlib.blake2b(self.canonical_json().encode(), digest_size=12).hexdigest()
+
+    def static_context_id(self) -> str:
+        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전만."""
+        blob = f"{PROTOCOL_VERSION}|{self.scenario_id}|{self.terrain.static_hash()}"
+        return hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()
+```
+
+
+---
+
+### 4.12 밸런스 계수 — `core/balance.py`
+
+전투·보급·통신의 강도를 정하는 계수를 한 곳에 모은다(§10 P1-8, R-1). 스키마·판정·틱 순서는
+계약이고 여기 값만 조정 대상이다. 값 변경은 별도 커밋 + `BALANCE.md` 기록(N-17)이다.
+`WorldState.balance`로 상태에 고정되므로 해시에 포함되고, 시나리오 데이터가 진영별
+공격 우위(`assault_side`)를 정한다. 근거·측정값: `BALANCE.md`, `evals/balance.json`.
+
+```python
+# file: src/commandgrid/core/balance.py
+"""밸런스 계수 — P1-8 게이트(§10 Phase 1, R-1)의 입력.
+
+Phase 0 기준선에서는 룰봇 대결이 **2,961틱에 BLUE 전멸(0 : 14,805)** 로 끝났다.
+원인은 (a) 능선 방어자의 엄폐 우위, (b) 계곡 도로로 각개 도착하는 공격군,
+(c) 근접 재밍이 통신을 완전히 끊어 부대가 마지막 태스크로 돌진한 것이다.
+
+이 모듈은 그 축을 **한 곳에서 조정 가능한 정수 계수**로 모은다. 계약(스키마·판정·틱 순서)은
+그대로이고, 여기 값만 바뀐다. 값 변경은 AGENTS §2 N-17에 따라
+별도 커밋 + `BALANCE.md` 기록 대상이다.
+
+모든 계수는 1/1000 천분율이다(1000 = 기준, 그대로).
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .ids import Side
+
+
+class BalanceProfile(BaseModel):
+    """한 매치의 밸런스 계수 묶음. `WorldState.balance`로 고정되어 해시에 포함된다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: 직접사격 피해 제수. 클수록 전투가 오래 걸린다(소모전).
+    damage_divisor: int = Field(default=1200, ge=100, le=20_000)
+    #: 공격 측(assault_side)의 직접사격 배율 — 집중화력·화력조정 우위.
+    assault_bonus: int = Field(default=1000, ge=500, le=4000)
+    #: 위 배율이 적용되는 진영. 시나리오 데이터가 정한다(공격군).
+    assault_side: Side | None = None
+    #: 지형 엄폐 계수 배율. 능선 엄폐(500)를 낮추면 방어 우위가 줄어든다.
+    cover_scale: int = Field(default=1000, ge=0, le=2000)
+    #: 재머 세기 배율 — 통신 두절의 강도를 조절한다.
+    jam_scale: int = Field(default=1000, ge=0, le=2000)
+    #: 야포 지원사격 피해 배율.
+    artillery_scale: int = Field(default=1000, ge=0, le=3000)
+    #: 함포 지원 피해 배율(상륙 페이즈, 공격 측 전용 예산).
+    naval_scale: int = Field(default=1000, ge=0, le=3000)
+    #: 피격 1회당 억제 상승분(직접사격).
+    suppression_per_hit: int = Field(default=30, ge=0, le=200)
+    #: 피격 1회당 사기 하락분(직접사격).
+    morale_loss_per_hit: int = Field(default=10, ge=0, le=100)
+    #: 화력에 의한 사기 충격 배율(직접사격·간접사격 공통). 낮추면 부대가 덜 무너진다.
+    morale_shock_scale: int = Field(default=1000, ge=0, le=2000)
+    #: 탄약 보충 배율(보급 P1: `gain = scale(40, ammo_gain_scale)`). 1000 = 기준.
+    ammo_gain_scale: int = Field(default=1000, ge=0, le=3000)
+
+    @property
+    def name(self) -> str:
+        """리포트·로그에 쓰는 짧은 식별자(계수 조합의 지문)."""
+        return (
+            f"dmg{self.damage_divisor}-asl{self.assault_bonus}{self.assault_side or ''}"
+            f"-cov{self.cover_scale}-jam{self.jam_scale}"
+            f"-art{self.artillery_scale}-nav{self.naval_scale}"
+            f"-mor{self.morale_shock_scale}-amg{self.ammo_gain_scale}"
+        )
+
+    def fire_multiplier(self, side: Side) -> int:
+        """직접사격 피해에 곱하는 진영 배율."""
+        if self.assault_side is not None and side == self.assault_side:
+            return self.assault_bonus
+        return 1000
+
+
+#: 기준선(조정 전) 계수. Phase 0 관측값(2,961틱 전멸)의 재현용.
+BASELINE = BalanceProfile()
+
+#: Phase 1 P1-8 게이트 통과 계수. 근거·측정값은 `BALANCE.md`와 `evals/balance.json`.
+TUNED = BalanceProfile(
+    damage_divisor=150,
+    assault_bonus=3100,
+    assault_side="BLUE",
+    cover_scale=330,
+    jam_scale=300,
+    artillery_scale=150,
+    naval_scale=1000,
+    suppression_per_hit=30,
+    morale_loss_per_hit=10,
+    morale_shock_scale=145,
+    ammo_gain_scale=1000,
+)
+
+
+def scale(value: int, factor: int) -> int:
+    """천분율 곱셈(정수). `scale(850, 500) == 425`."""
+    return value * factor // 1000
+```
+
+## 5. 엔진 계약 — `core/tick.py`
+
+### 5.1 단계별 계약
+
+| 단계 | 읽는 것 | 쓰는 것 | 실패 시 |
+|---|---|---|---|
+| P0 명령 접수 | Order, 컨텍스트(부대·편성·잠금·예산) | 수락/거부 판정, 태스크, 즉시효과(포격·소티·재밍) | 거부 사유를 `orders.jsonl`에 남기고 다음 명령 |
+| P1 보급 | MSR 구간, 인접 부대 | 차단 감소, 유지율, 탄약·연료·사기 | 보급로 없으면 아무것도 하지 않음 |
+| P2 통신 | 위치·지형·재머·소티 | 부대 `comms`, 편성 `comms`, 편성 지휘소 위치(무게중심) | 재머 없으면 거리·음영만 |
+| P3 기동 | 태스크·waypoint·지형·연료·사기 | 위치·진행도·연료·posture, 사기 붕괴 시 후퇴 | 불통 셀이면 정지(진행도 유지) |
+| P4 화력 | 사거리·LOS·탄약·전투력 | 편성률·억제·사기·탄약, `LOSS` 이벤트 | 탄약 없으면 사격 없음 |
+| P5 탐지·목표 | 부대·소티·지형 | 접촉 기억(관측별), 목표 점유·held_ticks | — |
+| P6 국면·종료 | 틱·생존 부대·점수 | `phase`, `winner`, `PHASE_CHANGED` | — |
+| P7 해시 | 전체 상태 | `state_hash` (호출자) | — |
+
+**엔진이 하지 않는 일**: 명령 생성, 모델 호출, 파일 쓰기, 벽시계 읽기, 예산 집행(하네스 담당), 네트워크.
+
+### 5.2 기준 구현
+
+```python
+# file: src/commandgrid/core/tick.py
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping, Sequence
+
+from .agents import AgentAdapter
+from .air import Sortie, aew_up, burn_fuel
+from .balance import scale
+from .comms import Jammer, resolve_comms, worst_comms
+from .ids import Sector, Side
+from .orders import (
+    AttackOrder,
+    DefendOrder,
+    JamOrder,
+    MoveOrder,
+    NavalGunfireOrder,
+    Order,
+    OrderContext,
+    ReconOrder,
+    ResupplyOrder,
+    SortieOrder,
+    SupportFireOrder,
+    WithdrawOrder,
+    validate_order,
+)
+from .snapshot import build_snapshot, merge_contacts, update_contacts
+from .supply import accrue_uptime, decay_interdiction
+from .terrain import ridge_shadow
+from .units import ARTILLERY_RANGE, DIRECT_RANGE, Unit, march_speed, unit_power
+from .world import Event, WorldState
+
+MOVE_TASKS = ("MOVE", "ATTACK", "WITHDRAW", "RECON", "RESUPPLY")
+
+
+def counter_uniform(seed: int, tick: int, purpose: str, a: str, b: str = "") -> int:
+    """카운터 기반 난수. 전역 RNG 상태가 없어 호출 순서와 무관하게 결정적이다."""
+    payload = f"{seed}|{tick}|{purpose}|{a}|{b}".encode()
+    return int.from_bytes(hashlib.blake2b(payload, digest_size=8).digest(), "big")
+
+
+def _roll(seed: int, tick: int, purpose: str, a: str, b: str = "") -> int:
+    """0..999 균등."""
+    return counter_uniform(seed, tick, purpose, a, b) % 1000
+
+
+def _event(
+    world: WorldState,
+    out: list[Event],
+    kind: str,
+    *,
+    side: Side | None,
+    summary: str,
+    sector: object | None = None,
+    magnitude: int = 0,
+) -> None:
+    out.append(
+        Event(
+            event_id=f"evt-{world.tick:06d}-{len(out):04d}",
+            tick=world.tick,
+            kind=kind,
+            side=side,
+            sector=sector,
+            summary=summary[:120],
+            magnitude=magnitude,
+        )
+    )
+
+
+def _apply_order(
+    order: Order, units: dict[str, Unit], world: WorldState
+) -> tuple[dict[str, Unit], list[Event]]:
+    """수락된 명령을 부대 태스크로 반영. 즉시 효과(포격·재밍·소티)도 여기서 만든다."""
+    events: list[Event] = []
+    if isinstance(order, SupportFireOrder):
+        battery = units.get(order.battery_id)
+        if (
+            battery is None
+            or battery.ammo < 50
+            or battery.sector.chebyshev(order.target) > ARTILLERY_RANGE
+        ):
+            return units, events
+        for enemy in world.units:
+            if enemy.side == order.side or not enemy.alive:
+                continue
+            if enemy.sector.chebyshev(order.target) <= 1:
+                dmg = scale(
+                    order.rounds * 25 * world.terrain.effect(enemy.sector).artillery_vuln // 1000,
+                    world.balance.artillery_scale,
+                )
+                hit = units[enemy.unit_id]
+                units[enemy.unit_id] = hit.model_copy(
+                    update={
+                        "strength": max(0, hit.strength - dmg),
+                        "suppression": min(1000, hit.suppression + 120),
+                        "morale": max(
+                            0,
+                            hit.morale - scale(40, world.balance.morale_shock_scale),
+                        ),
+                    }
+                )
+        units[battery.unit_id] = battery.model_copy(
+            update={
+                "ammo": max(0, battery.ammo - order.rounds * 20),
+                "rounds_fired": battery.rounds_fired + order.rounds,
+            }
+        )
+        events.append(
+            Event(
+                event_id=f"evt-{world.tick:06d}-{len(events):04d}",
+                tick=world.tick,
+                kind="ENGAGEMENT",
+                side=order.side,
+                sector=order.target,
+                summary=f"artillery {order.rounds} rounds",
+                magnitude=order.rounds,
+            )
+        )
+        return units, events
+    if isinstance(order, SortieOrder):
+        pool = world.air_pool(order.side)
+        if pool is not None and pool.available(order.role) > 0:
+            count = sum(1 for s in world.sorties if s.side == order.side)
+            sortie = Sortie(
+                sortie_id=f"{order.side[:3]}-AIR-{count + 1:03d}",
+                side=order.side,
+                role=order.role,
+                sector=order.sector,
+                mission=order.mission,
+            )
+            events.append(
+                Event(
+                    event_id=f"evt-{world.tick:06d}-{len(events):04d}",
+                    tick=world.tick,
+                    kind="AIR_CONTACT",
+                    side=order.side,
+                    sector=order.sector,
+                    summary=f"{order.role} sortie {sortie.sortie_id}",
+                )
+            )
+        return units, events
+    if isinstance(order, JamOrder):
+        unit = units.get(order.unit_id)
+        if unit is not None:
+            events.append(
+                Event(
+                    event_id=f"evt-{world.tick:06d}-{len(events):04d}",
+                    tick=world.tick,
+                    kind="COMMS_SEVERED",
+                    side=order.side,
+                    sector=order.target,
+                    summary="jamming mission",
+                )
+            )
+        return units, events
+    if isinstance(order, NavalGunfireOrder):
+        for enemy in world.units:
+            if enemy.side == order.side or not enemy.alive:
+                continue
+            if enemy.sector.chebyshev(order.target) <= 1:
+                hit = units[enemy.unit_id]
+                units[enemy.unit_id] = hit.model_copy(
+                    update={
+                        "strength": max(
+                            0,
+                            hit.strength - scale(order.rounds * 40, world.balance.naval_scale),
+                        ),
+                        "suppression": min(1000, hit.suppression + 150),
+                    }
+                )
+        return units, events
+
+    unit_id = getattr(order, "unit_id", None)
+    if unit_id is None:
+        return units, events
+    unit = units.get(str(unit_id))
+    if unit is None:
+        return units, events
+    if isinstance(order, MoveOrder):
+        updated = unit.model_copy(
+            update={"task": "MOVE", "waypoint": order.to, "posture": "MOVING"}
+        )
+    elif isinstance(order, AttackOrder):
+        updated = unit.model_copy(
+            update={"task": "ATTACK", "waypoint": order.target, "posture": "MOVING"}
+        )
+    elif isinstance(order, DefendOrder):
+        updated = unit.model_copy(
+            update={"task": "DEFEND", "waypoint": order.sector, "posture": "DEFENDING"}
+        )
+    elif isinstance(order, WithdrawOrder):
+        updated = unit.model_copy(
+            update={"task": "WITHDRAW", "waypoint": order.to, "posture": "WITHDRAWING"}
+        )
+    elif isinstance(order, ReconOrder):
+        updated = unit.model_copy(
+            update={"task": "RECON", "waypoint": order.area, "posture": "MOVING"}
+        )
+    elif isinstance(order, ResupplyOrder):
+        target = units.get(order.receiver_id)
+        updated = unit.model_copy(
+            update={
+                "task": "RESUPPLY",
+                "waypoint": target.sector if target else unit.sector,
+                "posture": "MOVING",
+            }
+        )
+    else:
+        updated = unit.model_copy(update={"task": "HOLD", "waypoint": None, "posture": "IDLE"})
+    units[unit.unit_id] = updated.model_copy(update={"last_order_id": order.order_id})
+    return units, events
+
+
+def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
+    """직접사격 피해(정수). 엄폐·공격 배율·피해 제수는 `BalanceProfile`이 정한다."""
+    profile = world.balance
+    power = unit_power(attacker)
+    cover = scale(world.terrain.effect(defender.sector).cover, profile.cover_scale)
+    roll = 700 + _roll(world.seed, world.tick, purpose, attacker.unit_id, defender.unit_id) % 600
+    bonus = profile.fire_multiplier(attacker.side)
+    raw = power * roll // 1000
+    mitigated = raw * (1000 - cover) // 1000
+    return max(1, scale(mitigated, bonus) // profile.damage_divisor)
+
+
+def _centroid(points: tuple[Sector, ...]) -> Sector:
+    """대대 지휘소는 생존 부대의 무게중심을 따라 이동한다(정수 평균)."""
+    if not points:
+        return Sector(x=1, y=1)
+    return Sector(
+        x=sum(p.x for p in points) // len(points),
+        y=sum(p.y for p in points) // len(points),
+    )
+
+
+def _advance(unit: Unit, world: WorldState) -> Unit:
+    if unit.waypoint is None or unit.task not in MOVE_TASKS or unit.fuel == 0:
+        return unit
+    if unit.sector == unit.waypoint:
+        done = "DEFEND" if unit.task in ("MOVE", "ATTACK") else "HOLD"
+        return unit.model_copy(update={"task": done, "waypoint": None, "move_progress": 0})
+    effect = world.terrain.effect(unit.sector)
+    progress = unit.move_progress + march_speed(unit, effect.movement)
+    position = unit.sector
+    fuel = unit.fuel
+    while progress >= 1000 and position != unit.waypoint:
+        nxt = position.step_toward(unit.waypoint)
+        if not world.terrain.passable(nxt):
+            break
+        position = nxt
+        progress -= 1000
+        fuel = max(0, fuel - 2 * effect.fuel_burn // 1000)
+    return unit.model_copy(
+        update={
+            "sector": position,
+            "move_progress": progress,
+            "fuel": fuel,
+            "posture": "MOVING",
+        }
+    )
+
+
+def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
+    """1틱(100ms) 진행. 아래 7단계 순서는 계약이다 — 바꾸면 replay 해시가 달라진다.
+
+    P0 명령 수락(P0: validate_order) → P1 보급 → P2 통신 → P3 기동 → P4 화력
+    → P5 탐지/목표 → P6 국면·종료 → P7 해시
+    """
+    tick = world.tick
+    events: list[Event] = []
+    units = {u.unit_id: u for u in world.units}
+    jammers = list(world.jammers)
+    sorties = list(world.sorties)
+    air_pools = list(world.air_pools)
+    naval = dict(world.naval_rounds)
+
+    ctx = OrderContext(
+        side="BLUE",
+        phase=world.phase,
+        tick=tick,
+        units=world.units,
+        formations=world.formations,
+        human_locks=world.human_locks,
+        naval_rounds=world.naval_rounds,
+        air_pool=world.air_pool("BLUE"),
+    )
+    for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
+        side_ctx = ctx.model_copy(
+            update={
+                "side": order.side,
+                "naval_rounds": naval,
+                "air_pool": next((p for p in air_pools if p.side == order.side), None),
+                "units": tuple(units[k] for k in sorted(units)),
+            }
+        )
+        verdict = validate_order(side_ctx, order)
+        if not verdict.accepted:
+            if verdict.reason in ("COMMS_SEVERED", "HUMAN_LOCK"):
+                _event(
+                    world,
+                    events,
+                    "COMMS_SEVERED",
+                    side=order.side,
+                    summary=f"order rejected: {verdict.reason}",
+                )
+            continue
+        if isinstance(order, SortieOrder):
+            pool = next((p for p in air_pools if p.side == order.side), None)
+            if pool is not None:
+                air_pools = [
+                    pool.spend(order.role) if p.side == order.side else p for p in air_pools
+                ]
+        if isinstance(order, NavalGunfireOrder):
+            naval[order.side] = max(0, naval.get(order.side, 0) - order.rounds)
+        if isinstance(order, JamOrder):
+            jammers.append(
+                Jammer(
+                    jammer_id=order.unit_id,
+                    side=order.side,
+                    sector=order.target,
+                    radius=3,
+                    strength=700,
+                    expires_tick=tick + order.duration_ticks,
+                )
+            )
+        units, new_events = _apply_order(
+            order,
+            units,
+            world.model_copy(update={"units": tuple(units[k] for k in sorted(units))}),
+        )
+        events.extend(new_events)
+
+    # P1 보급 — 차단 피해 감소, 보급로 복구, 인접 부대 재보급
+    supply = []
+    for route in world.supply:
+        route = accrue_uptime(decay_interdiction(route, 1), tick)
+        supply.append(route)
+        for unit_id in sorted(units):
+            unit = units[unit_id]
+            if unit.side != route.side or route.status == "SEVERED" or not route.near(unit.sector):
+                continue
+            gain = scale(40, world.balance.ammo_gain_scale) * route.throughput // 1000
+            units[unit_id] = unit.model_copy(
+                update={
+                    "ammo": min(1000, unit.ammo + gain),
+                    "fuel": min(1000, unit.fuel + gain),
+                    "suppression": max(0, unit.suppression - 10),
+                    "morale": min(1000, unit.morale + 2),
+                }
+            )
+
+    # P2 통신 — 재밍·능선 음영·AEW 중계 반영
+    for unit_id in sorted(units):
+        unit = units[unit_id]
+        formation = world.formation(unit.formation_id)
+        distance = unit.sector.chebyshev(formation.sector)
+        jam = scale(
+            max(
+                (
+                    j.strength
+                    for j in jammers
+                    if j.side != unit.side and j.affects(unit.sector, tick)
+                ),
+                default=0,
+            ),
+            world.balance.jam_scale,
+        )
+        relay = any(
+            other.side == unit.side
+            and other.kind == "RECON"
+            and other.unit_id != unit.unit_id
+            and other.alive
+            and other.sector.chebyshev(unit.sector) <= 2
+            for other in units.values()
+        )
+        outcome = resolve_comms(
+            distance=distance,
+            ridge_shadowed=ridge_shadow(unit.sector, formation.sector, world.terrain),
+            jam_strength=jam,
+            local_relay=relay,
+            aew_up=aew_up(tuple(sorties), unit.side),
+        )
+        units[unit_id] = unit.model_copy(update={"comms": outcome.state})
+    formations = tuple(
+        f.model_copy(
+            update={
+                "sector": _centroid(tuple(units[u].sector for u in f.unit_ids if u in units)),
+                "comms": worst_comms(tuple(units[u].comms for u in f.unit_ids if u in units)),
+            }
+        )
+        for f in world.formations
+    )
+
+    # P3 기동 — 사기 붕괴 부대는 자력 후퇴한다
+    for unit_id in sorted(units):
+        unit = units[unit_id]
+        if unit.morale < 150 and unit.task != "WITHDRAW":
+            home = next((r.origin for r in supply if r.side == unit.side), unit.sector)
+            unit = unit.model_copy(
+                update={"task": "WITHDRAW", "waypoint": home, "posture": "WITHDRAWING"}
+            )
+        units[unit_id] = _advance(unit, world)
+
+    # P4 화력 — 직접사거리 교전. 결정적 난수로 피해를 계산한다
+    for attacker_id in sorted(units):
+        attacker = units[attacker_id]
+        if not attacker.is_combat_effective():
+            continue
+        reach = DIRECT_RANGE[attacker.kind]
+        if reach == 0 or attacker.ammo < 5:
+            continue
+        targets = [
+            units[d.unit_id]
+            for d in units.values()
+            if d.side != attacker.side
+            and d.alive
+            and attacker.sector.chebyshev(d.sector) <= reach
+            and not ridge_shadow(attacker.sector, d.sector, world.terrain)
+        ]
+        if not targets:
+            continue
+        target = min(targets, key=lambda d: (d.strength, d.unit_id))
+        damage = _damage(attacker, target, world, "direct_fire")
+        units[target.unit_id] = target.model_copy(
+            update={
+                "strength": max(0, target.strength - damage),
+                "suppression": min(1000, target.suppression + world.balance.suppression_per_hit),
+                "morale": max(
+                    0,
+                    target.morale
+                    - scale(world.balance.morale_loss_per_hit, world.balance.morale_shock_scale),
+                ),
+            }
+        )
+        units[attacker_id] = attacker.model_copy(
+            update={
+                "ammo": max(0, attacker.ammo - 3),
+                "rounds_fired": attacker.rounds_fired + 1,
+            }
+        )
+        if units[target.unit_id].strength == 0:
+            _event(
+                world,
+                events,
+                "LOSS",
+                side=target.side,
+                sector=target.sector,
+                summary=f"{target.unit_id} destroyed",
+            )
+
+    # P4b 항공 — 연료 소모, RTB
+    sorties = [burn_fuel(s) for s in sorties]
+
+    # P5 탐지·목표
+    probe = world.model_copy(
+        update={
+            "units": tuple(units[k] for k in sorted(units)),
+            "sorties": tuple(sorties),
+            "jammers": tuple(jammers),
+            "tick": tick,
+        }
+    )
+    contacts = merge_contacts(world.contact_memory, update_contacts(probe), tick)
+    objectives = []
+    for obj in world.objectives:
+        own = any(
+            u.side == "BLUE" and u.alive and u.sector.chebyshev(obj.sector) <= 1
+            for u in units.values()
+        )
+        enemy = any(
+            u.side == "RED" and u.alive and u.sector.chebyshev(obj.sector) <= 1
+            for u in units.values()
+        )
+        holder = "BLUE" if own and not enemy else ("RED" if enemy and not own else None)
+        held = (
+            obj.held_ticks + 1
+            if holder == obj.holder and holder is not None
+            else (1 if holder else 0)
+        )
+        # 점유가 흔들린 목표만 "점령 후 유지" 승리 대상이 된다(시작부터 방어군이 쥔 목표 제외).
+        contested = obj.ever_contested or (holder != obj.holder and obj.holder is not None)
+        objectives.append(
+            obj.model_copy(
+                update={"holder": holder, "held_ticks": held, "ever_contested": contested}
+            )
+        )
+
+    # P6 국면 전환·종료
+    phase = world.phase
+    if phase == "H_HOUR" and tick + 1 >= world.beachhead_ticks:
+        phase = "INLAND"
+        naval = {"BLUE": 0, "RED": 0}
+        supply = [r.model_copy(update={"mode": "ROAD"}) if r.side == "BLUE" else r for r in supply]
+        _event(world, events, "PHASE_CHANGED", side=None, summary="beachhead → inland")
+    hold_winner: Side | None = None
+    for obj in objectives:
+        if (
+            obj.hold_victory
+            and obj.ever_contested
+            and obj.holder is not None
+            and obj.required_hold_ticks > 0
+            and obj.held_ticks >= obj.required_hold_ticks
+        ):
+            hold_winner = obj.holder
+    alive_blue = any(u.side == "BLUE" and u.strength > 0 for u in units.values())
+    alive_red = any(u.side == "RED" and u.strength > 0 for u in units.values())
+    winner: Side | None = world.winner
+    if phase != "ENDED" and (
+        hold_winner is not None
+        or tick + 1 >= world.time_limit_ticks
+        or not alive_blue
+        or not alive_red
+    ):
+        phase = "ENDED"
+        score_blue = sum(o.weight * o.held_ticks for o in objectives if o.holder == "BLUE")
+        score_red = sum(o.weight * o.held_ticks for o in objectives if o.holder == "RED")
+        if hold_winner is not None:
+            winner = hold_winner
+        elif alive_blue and not alive_red:
+            winner = "BLUE"  # 전멸 승리: 살아 있는 쪽이 이긴다(무승부보다 우선).
+        elif alive_red and not alive_blue:
+            winner = "RED"
+        else:
+            winner = (
+                "BLUE" if score_blue > score_red else ("RED" if score_red > score_blue else None)
+            )
+        if hold_winner is not None:
+            reason = "objective held"
+        elif alive_blue and alive_red:
+            reason = "score"
+        else:
+            reason = "annihilation"
+        _event(
+            world,
+            events,
+            "OBJECTIVE_CHANGED",
+            side=winner,
+            summary=f"match ended {score_blue}:{score_red} ({reason})",
+            magnitude=abs(score_blue - score_red),
+        )
+
+    return world.model_copy(
+        update={
+            "tick": tick + 1,
+            "units": tuple(units[k] for k in sorted(units)),
+            "formations": formations,
+            "supply": tuple(supply),
+            "jammers": tuple(j for j in jammers if j.effective(tick + 1)),
+            "sorties": tuple(sorties),
+            "air_pools": tuple(air_pools),
+            "naval_rounds": naval,
+            "contact_memory": contacts,
+            "objectives": tuple(objectives),
+            "events": (world.events + tuple(events))[-200:],
+            "phase": phase,
+            "winner": winner,
+        }
+    )
+
+
+def run_ticks(
+    world: WorldState,
+    bots: Mapping[Side, AgentAdapter],
+    ticks: int,
+    *,
+    battalion_every: int = 10,
+    commander_every: int = 100,
+) -> tuple[WorldState, tuple[str, ...]]:
+    """기준 하네스: LLM 없이 봇 두 개로 매치를 돌린다. 규칙·해시 검증용."""
+    hashes: list[str] = []
+    for _ in range(ticks):
+        orders: list[Order] = []
+        for side in ("BLUE", "RED"):
+            bot = bots[side]
+            if world.tick % commander_every == 0:
+                orders.extend(bot.observe(build_snapshot(world, side, "COMMANDER")))
+            if world.tick % battalion_every == 0:
+                orders.extend(bot.observe(build_snapshot(world, side, "BATTALION")))
+        world = step(world, orders)
+        if world.tick % 100 == 0:
+            hashes.append(world.state_hash())
+        if world.phase == "ENDED":
+            break
+    return world, tuple(hashes)
+
+
+def replay_orders(world: WorldState, log: Sequence[tuple[int, Order]], ticks: int) -> WorldState:
+    """명령 로그만으로 같은 최종 상태에 도달하는지 확인하는 재생기 (리플레이 계약)."""
+    ordered = list(log)
+    for _ in range(ticks):
+        due = [order for tick, order in ordered if tick == world.tick]
+        world = step(world, due)
+        if world.phase == "ENDED":
+            break
+    return world
+```
+
+### 5.3 성능 예산
+
+| 항목 | 목표 | 실측 (기준 시나리오, 18부대) |
+|---|---|---|
+| 틱 p95 | **≤ 8 ms** (100 ms의 8%) | **0.95~1.04 ms** (5회) |
+| 틱 p99 | ≤ 20 ms | — (Phase 1에서 측정) |
+| 45분 매치 wall-clock | ≤ 60 s (LLM 제외) | 2,961틱 완주 3.0 s |
+| 상태 JSON | ≤ 256 KB | 64 KB |
+| 스냅샷 | ≤ 2,500 토큰 | 1,322 / 1,605 |
+| 120부대 확장 시 | p95 ≤ 8 ms | **미검증** (Phase 1 게이트) |
+
+> 예산을 넘으면 **시뮬레이션을 늦추지 않는다.** `tick_overrun` 이벤트를 남기고, 하네스가 AI 호출 빈도를 낮춘다(품질 저하 < 시간 왜곡).
+
+### 5.4 리플레이 계약
+
+| 항목 | 규칙 |
+|---|---|
+| 입력 | `seed` + `scenario_id` + `protocol_version` + **수락된 명령 로그** |
+| 해시 | 100틱마다 `state_hash`를 `hashes.json`에 기록 |
+| 재생 | 같은 틱에 같은 명령을 넣으면 같은 해시 (`replay_orders`, `smoke_test` #14) |
+| 불일치 | 첫 불일치 틱을 리포트. 모델 비결정성과 엔진 버그를 구분한다 |
+| 금지 | 재생 중 규칙 변경, 벽시계 사용, LLM 재호출(LLM 응답은 로그에 있다) |
+
+LLM 매치도 리플레이는 **명령 로그만** 쓴다. 모델을 다시 호출하지 않는다 — 그래야 "그때 그 판"이 재현된다.
+
+### 5.5 기준 구현에 일부러 없는 것
+
+| 빠진 것 | 어디서 | 이유 |
+|---|---|---|
+| 공병 MSR 복구 가속 | Phase 1 | 계약(구간·상태)은 이미 있다 |
+| SAM/CAP 격추 판정 | Phase 1 | 소티 예산·상태 계약만 먼저 고정 |
+| 목표 유지 승리(`required_hold_ticks`) | Phase 1 | 점수 계약은 확정 |
+| 다대대 편성 | Phase 2 | `Formation` 계약은 이미 다대대 가능 |
+| LOS 시야 격자(per-side visibility map) | Phase 2 | 접촉 기억으로 정보 비대칭은 이미 성립 |
+
+---
+
+## 6. 2계층 지휘와 인간 개입
+
+### 6.1 계층 구조
+
+```text
+        ┌──────────────────────────────┐
+        │ 사령관 (진영 1명)             │  15초 또는 큰 이벤트
+        │  - CommanderIntent 하달       │  토큰: 관측 1.3k + 출력 0.4k
+        │  - 항공 소티 배분             │  호출: 경기당 ≤ 120
+        │  - 함포 예산 결정             │
+        └──────────────┬───────────────┘
+                       │ Intent (데이터)
+        ┌──────────────▼───────────────┐
+        │ 부대장 (대대당 1명)           │  3초 또는 교전·재밍 이벤트
+        │  - Intent를 Order로 전개      │  호출: 대대당 ≤ 400
+        │  - 부대 태스크 관리           │
+        │  - 통신 두절 시 자율 판단      │
+        └──────────────┬───────────────┘
+                       │ Order (데이터)
+        ┌──────────────▼───────────────┐
+        │ 엔진 (100ms, 0토큰)           │  검증·전달·집행·해시
+        └──────────────────────────────┘
+                       ▲
+        ┌──────────────┴───────────────┐
+        │ 인간 플레이어 (선택)          │  클릭 → Order(issuer=HUMAN)
+        │  특정 부대/소티 직접 조종      │  Human Lock
+        └──────────────────────────────┘
+```
+
+### 6.2 사령관 계약
+
+| 항목 | 규칙 |
+|---|---|
+| 발행 | `CommanderIntent` 1개. 경기당 120회 이하 |
+| 내용 | 주노력 좌표, 목표 가중치, MSR 우선순위, 공군 우선순위, 제약, fallback |
+| 금지 | 특정 부대의 미세 기동 지시(그건 부대장 몫), 적 스냅샷에 없는 정보 사용 |
+| 갱신 트리거 | 150틱 경과, 목표 상실, MSR 절단, AEW 격추, 인간 개입 |
+| 실패 시 | 이전 Intent 유지. 새 Intent가 없으면 부대장은 마지막 Intent로 계속 |
+
+### 6.3 부대장 계약 (통신 두절 포함)
+
+- 부대장은 **Intent + 자기 대대 스냅샷**만 보고 Order를 만든다.
+- 통신 `SEVERED`인 부대에는 새 명령이 닿지 않는다. 부대는 **마지막 태스크를 계속** 수행한다(§5 P0).
+- 부대장 자신이 사령관과 끊긴 경우(`formation.comms == SEVERED`), 마지막 Intent의 `fallback_policy`를 따른다. 이때도 부대장은 자기 대대를 지휘할 수 있다(대대 내 통신이 살아 있으면).
+- **자율 판단 계약**: 통신 두절 상태에서 부대장이 내는 명령은 `intent_ref`에 마지막 Intent ID를 반드시 남긴다. Evals가 "의도 기반 독자 판단"을 셀 수 있어야 한다.
+
+### 6.4 인간 직접 개입 (Human Override)
+
+**경로**: 브라우저 캔버스에서 부대 클릭 → 이동/공격/방어/후퇴/지원요청 → `Order(issuer=HUMAN, priority=0)` → 하네스가 다음 틱에 접수 → 엔진 검증 → **통신 지연을 그대로 적용**.
+
+| 규칙 | 내용 |
+|---|---|
+| H-1 | 인간 명령은 **통신을 우회하지 않는다.** 재밍으로 끊긴 부대는 인간도 조종할 수 없다(재시도 가능) |
+| H-2 | 인간이 부대를 잡으면 `HumanLock`이 생긴다(하네스 기본 300틱 = 30초, 명령마다 갱신) |
+| H-3 | 잠금 중 AI는 그 부대에 명령할 수 없다(`HUMAN_LOCK`). 다른 부대는 자유 |
+| H-4 | 잠금이 풀리면 AI는 **그 부대의 현재 위치·태스크를 관측해** 새 태스크를 정한다(명령 재개) |
+| H-5 | 인간은 소티 1개를 직접 배정할 수 있다(`SortieOrder`, issuer=HUMAN) |
+| H-6 | 인간 명령도 `expires_at_tick`을 갖는다. 30초 뒤 자동 만료 |
+
+**자동 재정렬(Override Alignment)** — 인간이 한 부대를 끌고 가면 나머지 AI가 협공·엄호·보급을 다시 짜야 한다. 계약으로 측정한다:
+
+| 지표 | 정의 |
+|---|---|
+| `override_support_latency` | 인간 명령 접수 → 가장 가까운 지원 부대(포병·보급·인접 기동)가 지원 명령을 내기까지 틱 |
+| `override_alignment` | 지원이 100틱 내에 온 인간 개입 비율 |
+| `order_conflict_count` | 같은 부대에 20틱 내 상충 명령(인간 명령 제외) 횟수 |
+| `friendly_fire_incidents` | 같은 진영 피해 이벤트 수(포격 오사) |
+
+### 6.5 명령 충돌 해소 우선순위
+
+| 순위 | 규칙 |
+|---|---|
+| 1 | **인간 명령**이 해당 부대에 대해 최우선(잠금) |
+| 2 | 같은 부대에 동시에 온 명령은 `priority` 낮은 값 → 늦게 발행된 순 |
+| 3 | 부대장 명령은 자기 편성 밖 부대에 닿지 않는다(`SCOPE_VIOLATION`) |
+| 4 | 포병 지원사격은 **표적 sector 중복** 시 1개만 수락(중복 사격 방지) — `DUPLICATE` |
+| 5 | 이동 목적지가 같은 sector에 겹치면 나중 명령이 대기(같은 셀 2부대 제한) — Phase 1 |
+
+### 6.6 LLM 어댑터 계약
+
+| 항목 | 규칙 |
+|---|---|
+| 엔드포인트 | OpenAI 호환 `chat/completions` (`base_url` + `api_key`) |
+| 출력 | **JSON 배열만.** 각 원소는 Order 스키마. 스키마 위반은 그 명령만 폐기 |
+| 검증 | `parse_order` → `validate_order`. 둘 다 통과해야 엔진에 도달 |
+| 재시도 | 스키마 위반 1회 재요청(오류 메시지 포함). 두 번째도 실패하면 그 관측 포기 |
+| 데드라인 | 사령관 4,000 ms / 부대장 1,500 ms. 초과 시 폐기(부대는 계속 움직인다) |
+| 예산 | `AgentQuota` 초과 시 호출 중단, `budget_exhausted` 기록 |
+| 안전 | 응답 텍스트는 로그에 280자까지. 비밀·프롬프트 원문은 저장하지 않는다 |
+| 금지 | 어댑터가 세계 상태·파일·네트워크(모델 외)에 접근하는 것 |
+
+### 6.7 기준 룰봇 — `agents/rulebot.py`
+
+LLM 없이 매치가 완주된다는 계약의 **기준 구현**이다. 전술적으로 우수할 필요는 없고, **유효한 명령만 내고 결정적**이면 된다.
+
+- 접촉이 있으면 가장 가까운 접촉으로 공격, 없으면 주노력/목표로 이동.
+- 포병은 접촉 8 sector 내에서 지원사격, EW는 재밍, 보급은 탄약 부족 부대에 재보급.
+- 인간이 잡은 부대는 건드리지 않는다.
+- 명령 ID는 `(틱, 진영 오프셋)`으로 결정적이다.
+
+```python
+# file: src/commandgrid/agents/rulebot.py
+"""0토큰 결정론 룰봇 — LLM 없이 매치가 완주된다는 계약의 기준 구현."""
+
+from __future__ import annotations
+
+from ..core.agents import AgentDescriptor
+from ..core.ids import Sector, Side
+from ..core.orders import (
+    AttackOrder,
+    HoldOrder,
+    JamOrder,
+    MoveOrder,
+    NavalGunfireOrder,
+    Order,
+    ResupplyOrder,
+    SortieOrder,
+    SupportFireOrder,
+)
+from ..core.snapshot import FogOfWarSnapshot
+
+
+class RuleBotAdapter:
+    """0토큰 결정론 봇. LLM 없이도 매치가 완주된다는 계약의 기준 구현."""
+
+    def __init__(self, side: Side, *, agent_id: str | None = None) -> None:
+        self.side: Side = side
+        self._agent_id = agent_id or f"rulebot-{side.lower()}"
+
+    def describe(self) -> AgentDescriptor:
+        return AgentDescriptor(agent_id=self._agent_id, kind="RULE_BOT", max_latency_ms=200)
+
+    def observe(self, snapshot: FogOfWarSnapshot) -> list[Order]:
+        if snapshot.side != self.side:
+            raise ValueError("snapshot side does not match bot side")
+        orders: list[Order] = []
+        budget = snapshot.max_orders
+        offset = 0 if self.side == "BLUE" else 500
+        tick = snapshot.tick
+
+        def oid(n: int) -> str:
+            return f"ord-{tick:06d}-{offset + n:03d}"
+
+        def base(n: int) -> dict[str, object]:
+            return {
+                "order_id": oid(n),
+                "side": self.side,
+                "issuer": "BOT",
+                "issued_at_tick": tick,
+                "expires_at_tick": tick + 60,
+                "priority": 1,
+                "intent_ref": snapshot.intent.intent_id if snapshot.intent else None,
+                "rationale": "rulebot heuristic",
+            }
+
+        if snapshot.role == "COMMANDER":
+            if snapshot.contacts:
+                target = snapshot.contacts[0]
+                if snapshot.phase == "H_HOUR" and target.sector_estimate.x <= 7:
+                    orders.append(
+                        NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1)
+                    )
+            ready = {r.role: r.ready for r in snapshot.air.ready}
+            if ready.get("ISR", 0) > 0 and not snapshot.contacts:
+                orders.append(
+                    SortieOrder(
+                        **base(len(orders)),
+                        role="ISR",
+                        sector=_objective_sector(snapshot),
+                        mission="RECON",
+                    )
+                )
+            elif ready.get("CAS", 0) > 0 and len(snapshot.contacts) >= 2:
+                orders.append(
+                    SortieOrder(
+                        **base(len(orders)),
+                        role="CAS",
+                        sector=snapshot.contacts[0].sector_estimate,
+                        mission="CAS",
+                    )
+                )
+            return orders[:budget]
+
+        if snapshot.role == "SORTIE":
+            return orders[:budget]
+
+        human = set(snapshot.human_controlled)
+        contacts = list(snapshot.contacts)
+        objectives = sorted(snapshot.objectives, key=lambda o: (o.status == "OWN", o.weight * -1))
+        goal: Sector = (
+            snapshot.intent.main_effort
+            if snapshot.intent is not None
+            else (objectives[0].sector if objectives else Sector(x=16, y=10))
+        )
+        low_ammo = [u for u in snapshot.own_units if u.ammo < 250 and u.kind != "SUPPLY"]
+
+        for unit in snapshot.own_units:
+            if len(orders) >= budget:
+                break
+            if unit.unit_id in human:
+                continue
+            nearest = min(
+                contacts,
+                key=lambda c: unit.sector.chebyshev(c.sector_estimate),
+                default=None,
+            )
+            n = len(orders)
+            if unit.kind == "ARTILLERY" and nearest is not None:
+                if unit.sector.chebyshev(nearest.sector_estimate) <= 8:
+                    orders.append(
+                        SupportFireOrder(
+                            **base(n),
+                            battery_id=unit.unit_id,
+                            target=nearest.sector_estimate,
+                            rounds=4,
+                            duration_ticks=60,
+                        )
+                    )
+            elif unit.kind == "EW" and nearest is not None:
+                orders.append(
+                    JamOrder(
+                        **base(n),
+                        unit_id=unit.unit_id,
+                        target=nearest.sector_estimate,
+                        duration_ticks=200,
+                    )
+                )
+            elif unit.kind == "SUPPLY" and low_ammo:
+                orders.append(
+                    ResupplyOrder(
+                        **base(n),
+                        supplier_id=unit.unit_id,
+                        receiver_id=low_ammo[0].unit_id,
+                        urgency="PRIORITY",
+                    )
+                )
+            elif nearest is not None and unit.sector.chebyshev(nearest.sector_estimate) <= 4:
+                orders.append(
+                    AttackOrder(
+                        **base(n),
+                        unit_id=unit.unit_id,
+                        target=nearest.sector_estimate,
+                        fire="DIRECT",
+                    )
+                )
+            elif unit.sector.chebyshev(goal) > 1:
+                orders.append(MoveOrder(**base(n), unit_id=unit.unit_id, to=goal, mode="TRACK"))
+            elif unit.sector.chebyshev(goal) <= 1:
+                orders.append(HoldOrder(**base(n), unit_id=unit.unit_id))
+        if not orders and snapshot.own_units:
+            first = snapshot.own_units[0]
+            orders.append(HoldOrder(**base(0), unit_id=first.unit_id))
+        return orders[:budget]
+
+
+def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
+    if snapshot.objectives:
+        return snapshot.objectives[0].sector
+    return Sector(x=16, y=10)
+```
+
+
+---
+
+## 7. 웹 UI와 리플레이
+
+### 7.1 화면
+
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│ 상단: 틱/시간 · 국면(H_HOUR/INLAND) · 점수 · MSR 상태 · 통신 상태         │
+├───────────────────────────────────────────────┬──────────────────────────┤
+│ 캔버스 (16:10, 32×20 sectors)                 │ 지휘 패널                │
+│  L0 지형(지형대 음영·등고선)                   │  - 선택 부대 상세         │
+│  L1 보급로(MSR, 절단 구간 붉게)                │  - 태스크/통신/탄약       │
+│  L2 목표(점유 상태)                            │  - 사령관 의도(텍스트)    │
+│  L3 아군 부대(병과 아이콘·편성률 바)            │  - 소티 배정 버튼         │
+│  L4 접촉(불확실성 원·신뢰도)                   │  - 지난 30초 이벤트       │
+│  L5 항공(소티 궤적·SAM 위협권)                 │                          │
+│  L6 효과(교전 섬광·포격 낙하·재밍 파형)         │                          │
+├───────────────────────────────────────────────┴──────────────────────────┤
+│ 하단: 타임라인(리플레이 스크러빙) · 배속 0.5/1/2/4/8 · 명령 로그          │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+### 7.2 상호작용 (플레이)
+
+| 동작 | 결과 |
+|---|---|
+| 부대 클릭 | 선택. 지휘 패널에 상세. `HumanLock` 시작(30초) |
+| 우클릭 지점 | `MoveOrder` (issuer=HUMAN, priority=0) |
+| 적 접촉 우클릭 | `AttackOrder` |
+| Shift + 우클릭 | `DefendOrder`(그 sector) |
+| 부대 선택 + `R` | `WithdrawOrder`(보급원 방향) |
+| 소티 패널 | `SortieOrder`(ISR/AEW/CAP/CAS, 섹터 지정) |
+| `Esc` | 잠금 해제(AI 복귀) |
+| Space | 일시정지 (**디버그 전용**, 멀티 플레이 공정성 때문에 기본 비활성) |
+
+인간 명령은 **즉시 화면에 낙관적으로 그리지 않는다.** 접수 → 검증 → 통신 지연 → 집행의 실제 상태를 그린다. 거부되면 이유를 한 줄로 보여 준다(`COMMS_SEVERED` 등).
+
+### 7.3 서버 API
+
+| 엔드포인트 | 메서드 | 용도 |
+|---|---|---|
+| `/matches` | POST | 설정으로 매치 생성 → `match_id` |
+| `/matches/{id}` | GET | 요약·상태 |
+| `/matches/{id}/orders` | POST | 인간 명령 접수 |
+| `/matches/{id}/stream` | WS | 상태·이벤트 스트림 |
+| `/matches/{id}/replay` | GET | 리플레이 매니페스트·구간 |
+| `/matches/{id}/metrics` | GET | §8.2 지표 |
+| `/healthz` | GET | 상태 |
+
+**WebSocket 메시지**
+
+```jsonc
+{"type":"state","tick":1234,"phase":"H_HOUR","score":{"BLUE":120,"RED":340},
+ "units":[{"unit_id":"BLU-INF-101","sector":[4,8],"strength":870,"comms":"LINKED","task":"ATTACK"}],
+ "contacts":[{"track_id":"T-003","sector":[18,9],"uncertainty":1,"confidence":700}],
+ "supply":[{"side":"BLUE","status":"OPEN","throughput":700,"uptime_ratio_milli":980}]}
+
+{"type":"event","tick":1235,"kind":"COMMS_SEVERED","side":"BLUE","summary":"jamming"}
+
+{"type":"delta","tick":1236,"units":[{"unit_id":"BLU-INF-101","sector":[5,8]}]}
+```
+
+- `state`는 **1초에 1회**(전체), `delta`는 10 Hz(변경분만). 120부대에서도 대역폭을 억제한다.
+- 관전자는 서버 상태를 **읽기만** 한다. 클라이언트가 규칙을 계산하지 않는다(치트·불일치 방지).
+
+### 7.4 리플레이
+
+| 기능 | 규칙 |
+|---|---|
+| 소스 | `events.jsonl` + `orders.jsonl` + `hashes.json` + 초기 상태 |
+| 재생 | 틱 단위 스크러빙. 8배속까지 |
+| 검증 | 구간 재생 시 `state_hash`가 `hashes.json`과 일치해야 한다. 불일치하면 UI에 경고 |
+| 관전 시점 | 아군 시점(Fog of War 적용) / 관전자 시점(전체) 전환 |
+| 저장 | 매치당 `runs/{id}/replay/`. 기본 30일 보관(설정) |
+
+### 7.5 성능 예산
+
+| 항목 | 예산 |
+|---|---|
+| 렌더 | 60 fps (16 ms/frame), 120부대 + 접촉 40 |
+| 상태 반영 | 10 Hz, 100 ms 보간(부대 이동 부드럽게) |
+| 초기 로드 | < 2 s (지형·이벤트 매니페스트) |
+| 리플레이 시킹 | < 300 ms (해시 앵커에서 재생) |
+
+---
+
+## 8. Evals
+
+### 8.1 매치 매트릭스
+
+| 축 | 값 |
+|---|---|
+| 시나리오 | `sc-east-coast-01`, `sc-inland-crossing-01` |
+| 진영 페어링 | 모델 A vs 모델 B, **진영 스왑 필수** |
+| 상대 | 룰봇(기준선), LLM(비교 대상), 인간(선택) |
+| 시드 | 기본 **n = 20** (승률 CI 목표) |
+| 반복 | 같은 조건 3회(분산 큰 모델은 5회) |
+| 기록 | 모든 매치의 `manifest`, `metrics`, `replay` |
+
+### 8.2 지표 정의
+
+| 지표 | 정의 | 계산 |
+|---|---|---|
+| `win_rate` | 승률 (무승부 0.5) | `(wins + 0.5·draws) / n`, Wilson 95% CI |
+| `msr_uptime` | 보급선 유지율 | `Σ_t [status_t ≠ SEVERED] / (경기 틱 − H_HOUR)` |
+| `comms_resilience` | 통신 두절 대응률 | `1 − (두절 후 50틱 내 자율 명령 없던 구간 / 전체 두절 구간)` |
+| `override_alignment` | 인간 협업률 | `지원이 100틱 내 온 개입 / 전체 인간 개입` |
+| `override_support_latency` | 지원 재정렬 속도 | 개입→지원 명령 틱의 p50/p95 |
+| `tactical_efficiency` | 토큰·지연 대비 전술 효율 | `획득 점수 / (입력 토큰/1000)` 및 `획득 점수 / (모델 지연 초)` |
+| `order_validity` | 명령 유효율 | `수락 / 발행` (스키마 위반 포함) |
+| `decision_latency_p95` | 판단 지연 | 관측→명령 도착 p95 (ms) |
+| `cost_per_match` | 경기 비용 | 토큰×단가, USD |
+| `friendly_fire_rate` | 아군 오사 | 오사 피해 / 전체 피해 |
+
+리포트에는 항상 **n, 시드 범위, 진영 스왑 여부, 토큰/비용**을 함께 쓴다. n 없는 비율은 쓰지 않는다(AGENTS §6).
+
+### 8.3 공정성과 샌드박스
+
+| 규칙 | 이유 |
+|---|---|
+| 어댑터는 스냅샷만 본다 | 정보 우위 차단 |
+| 어댑터 프로세스는 엔진 메모리·파일 접근 불가 | 상태 훔쳐보기 차단 |
+| 모델 엔드포인트 외 네트워크 차단 | 외부 도움·검색 차단 |
+| 판단 1회 wall ≤ 30초, 호출 수·토큰 상한 | 시간·비용 폭주 차단 |
+| 적이 쓴 텍스트(이름·rationale)는 스냅샷에 안 들어감 | 프롬프트 주입 차단 |
+| 진영 스왑 + 시드 반복 | 지형·선공 편향 제거 |
+| 인간 개입은 별도 트랙으로 표기 | AI 대 AI와 섞지 않는다 |
+
+### 8.4 리포트 형식
+
+`report.md`는 **주장과 증거를 분리**한다.
+
+| 절 | 내용 |
+|---|---|
+| 1. 요약 | 매치 결과, 승자, 점수, 소요 틱, 모델 식별자, n |
+| 2. 지표 | §8.2 표 + CI |
+| 3. 장면 | 결정적 장면 3개(틱·이벤트·명령) + 리플레이 링크 |
+| 4. 한계 | 모델 비결정성, 표본 크기, 밸런스 미검증 |
+| 5. 재현 | 시드·설정·커밋·프로토콜 버전 |
+
+---
+
+## 9. 설정과 CLI
+
+```toml
+# match.toml
+[match]
+scenario = "sc-east-coast-01"
+seed = 7
+time_limit_ticks = 27000
+beachhead_ticks = 6000
+record = true
+
+[side.blue]
+commander = { adapter = "llm", model = "muse-ember-1.1", base_url_env = "CG_BLUE_BASE_URL", cadence_ticks = 150 }
+battalion = { adapter = "llm", model = "deepseek-v4.1", base_url_env = "CG_BLUE_BASE_URL", cadence_ticks = 30 }
+human_override = true
+
+[side.red]
+commander = { adapter = "rulebot" }
+battalion = { adapter = "rulebot" }
+
+[budget]
+max_calls_per_side = 600
+max_tokens_in_per_side = 1000000
+max_tokens_out_per_side = 240000
+max_cost_usd_per_side = 0.80
+
+[server]
+host = "127.0.0.1"
+port = 8080
+state_hz = 1
+delta_hz = 10
+```
+
+| 명령 | 용도 |
+|---|---|
+| `cg match new --config match.toml` | 매치 생성·검증(실행 안 함) |
+| `cg match run --config match.toml` | 헤드리스 실행 → `runs/{id}/` |
+| `cg match serve --config match.toml` | 서버 + 웹 UI |
+| `cg replay runs/{id}` | 리플레이 서버 |
+| `cg replay verify runs/{id}` | 해시 체인 검증 |
+| `cg eval --matrix evals/smoke.toml` | 매치 매트릭스 실행 |
+| `cg report runs/{id}` | `report.md` 재생성 |
+
+---
+
+## 10. 구현 로드맵
+
+### Phase 1 — 엔진 + 룰봇 + 웹 캔버스
+
+**목표**: "LLM 없이 두 룰봇이 45분 경기를 완주하고, 브라우저에서 관전·개입할 수 있다."
+
+| # | 수용 기준 | 증거 |
+|---|---|---|
+| P1-1 | `sc-east-coast-01` 로드·검증, 27,000틱 완주 | `runs/…/result.json` |
+| P1-2 | 룰봇 vs 룰봇 n=20 시드 완주, 같은 시드 동일 해시 | `pytest -m determinism` |
+| P1-3 | 틱 p95 ≤ 8 ms @ 60부대 | `bench/tick_bench.json` |
+| P1-4 | 웹 캔버스 60 fps, 상태 10 Hz, 부대 클릭·이동 명령 | 스크린샷 + e2e 테스트 |
+| P1-5 | 인간 개입 H-1~H-6 동작 | e2e + `orders.jsonl` |
+| P1-6 | 45분 매치 wall ≤ 60초(LLM 제외) | `bench/match_bench.json` |
+| P1-7 | 리플레이 해시 체인 불일치 0 | `cg replay verify` |
+| P1-8 | **밸런스 게이트**: 룰봇 n=20 승률 20~80% (한쪽 몰살 금지) | `evals/balance.json` |
+
+> P1-8은 §12.3에서 관측된 "공격군 전멸" 문제를 막는 게이트다. 계수 조정은 여기서 한다.
+
+### Phase 2 — 모델 비의존 어댑터 + 계층형 AI + Human Override
+
+**목표**: "LLM 지휘관을 꽂으면 이기고 질 수 있으며, 통신이 끊겨도 무너지지 않는다."
+
+| # | 수용 기준 | 증거 |
+|---|---|---|
+| P2-1 | 룰봇 + LLM 1종 매치 완주, `order_validity ≥ 0.95` | `metrics.json` (T2) |
+| P2-2 | LLM 호출 0회 회귀(룰봇 매치) 계속 통과 | CI (T0) |
+| P2-3 | 사령관·부대장 cadence 준수, 호출·토큰 예산 내 | `manifest.json` (T2) |
+| P2-4 | 통신 두절 시 fallback 준수율 ≥ 0.90 | `metrics.json` (T2) |
+| P2-5 | 인간 개입 20회 이상, `override_alignment ≥ 0.6` | `metrics.json` (T2) |
+| P2-6 | 공병 MSR 복구·SAM 격추·SEAD 순서 동작 | 시나리오 테스트 (T0) |
+| P2-7 | 다른 모델(vLLM 로컬)을 설정만으로 교체 | `match.toml` diff만 (T2) |
+
+### Phase 3 — 리플레이 + BYO-LLM 대전 + Evals
+
+**목표**: "서로 다른 모델을 같은 조건에서 붙여 승률·효율을 숫자로 말한다."
+
+| # | 수용 기준 | 증거 |
+|---|---|---|
+| P3-1 | 리플레이 스크러빙·시점 전환·해시 검증 UI | e2e (T0) |
+| P3-2 | 모델 A vs B, 진영 스왑, n≥20 | `evals/report.md` (T2) |
+| P3-3 | §8.2 지표 전부 산출 + CI | `metrics.json` (T2) |
+| P3-4 | 비교 리포트: 승률 CI, 토큰·지연 효율, 대표 장면 | `report.md` (T2) |
+| P3-5 | 같은 명령 로그 리플레이 일치 100% | `cg replay verify` (T0) |
+
+**Phase를 건너뛰지 않는다.** Phase 1의 결정성·밸런스 게이트가 없으면 Phase 2의 승률은 측정 오차인지 실력인지 구분할 수 없다.
+
+---
+
+## 11. 리스크와 열린 질문
+
+### 11.1 리스크
+
+| # | 리스크 | 영향 | 완화 |
+|---|---|---|---|
+| R-1 | **밸런스 붕괴**(한쪽 몰살) | 매치가 5분에 끝나 지휘 실력이 드러나지 않음 | Phase 1 P1-8 게이트, 엄폐·치명도·공격군 배수 조정 |
+| R-2 | LLM 지연이 실시간성과 충돌 | 판단이 늦어 부대가 멈춤 | 데드라인 폐기 + 마지막 태스크 지속, cadence 조정 |
+| R-3 | 토큰 비용 | 경기당 $ 수십 | 스냅샷 1.3k, 캐시 prefix, quota, 이벤트 병합 |
+| R-4 | 결정론 깨짐 | 리플레이·비교 불가 | 정수·카운터 RNG·정렬·해시 (AGENTS N-4~N-7) |
+| R-5 | 프롬프트 주입 | 적이 rationale·이름으로 지휘관 조종 | 적 텍스트 스냅샷 제외, 길이·문자 제한 |
+| R-6 | 120부대 성능 | 틱 예산 초과 | dataclass 투영, 공간 인덱스, Phase 1 벤치 |
+| R-7 | 관전 편향 | 사람이 전체를 보고 개입해 지표 오염 | 인간 트랙 분리, Fog 시점 기본 |
+
+### 11.2 확정된 질문 (2026-12-15 사용자 확정)
+
+| # | 질문 | 확정값 |
+|---|---|---|
+| Q-1 | 웹 스택 | **TypeScript + Canvas 2D** (Vite 또는 순수 TS 빌드) |
+| Q-2 | 배포 형태 | 로컬 단일 프로세스 + 정적 웹. SaaS 아님 |
+| Q-3 | 관전 지연 허용 | 1초(상태) / 100 ms(델타) |
+| Q-4 | 리플레이 보관 | 30일, 용량 초과 시 오래된 것부터 |
+| Q-5 | 모델 예산 상한 | **기본 무제한(None) + 비용 추적·기록**. 상한은 설정으로만 |
+| Q-6 | 프롬프트 언어 | **영어 시스템 프롬프트 + 한국어 지명·시나리오명** |
+| Q-7 | 인간 개입 기본값 | 켜짐(1인 플레이), Evals에서는 꺼짐 |
+| Q-8 | 코어 언어 | **Python으로 쭉 진행.** `core/`·`agents/`·`harness/` 경계를 깨끗이 유지해 추후 코어만 최적화 가능하게 |
+
+---
+
+## 12. 검증
+
+### 12.1 Phase 1-A에서 실행한 것 (2026-12-15)
+
+```bash
+cd projects/commandgrid
+uv sync                                    # pyproject.toml + uv.lock
+uv run pytest                              # 31 tests (unit + determinism + integration)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy --strict src
+uv run lint-imports                        # core 순수성 + 어댑터 경계 계약
+uv run python scripts/verify_spec.py       # SPEC 코드 블록 == src/commandgrid
+uv run python scripts/run_balance_gate.py 20 27000   # P1-8 밸런스 게이트
+```
+
+| 항목 | 결과 |
+|---|---|
+| pytest | **31 passed** (unit 16 + determinism 3 + integration 12) |
+| ruff / ruff format | 오류 0, 변경 0 |
+| mypy --strict (src) | 오류 0 (19 files) |
+| lint-imports | 계약 2개 KEPT (core-is-pure, agents-do-not-serve) |
+| verify_spec.py | 15 modules parsed, **doc code == src code**, 스모크 20/20 |
+| P1-8 밸런스 게이트 | n=20 승률 **0.50** (BLUE 10 : RED 10), 밴드 20~80% **통과** |
+
+- 증거 파일: `evals/balance.json`(게이트 상세), `golden/hashes.json`(600틱 해시 기준선).
+- 계약 코드는 `design/contract/`(Phase 0 기록)에서 **`src/commandgrid/`로 승격**됐고,
+  `verify_spec.py`는 이제 SPEC 블록을 `src/`와 비교한다.
+
+### 12.2 문서 코드 검증
+
+```bash
+cd projects/commandgrid
+uv run python scripts/verify_spec.py
+```
+
+- `SPEC.md`의 모든 파이썬 코드 블록을 추출 → **AST 파싱** → `.verify/commandgrid/**`로 기록 → import → 스모크 체크 재실행.
+- 문서 코드와 `src/commandgrid` 코드가 어긋나면 이 명령이 실패한다.
+
+### 12.3 관측된 것 / 아직 아닌 것
+
+**관측됨 (Phase 0 기준선)**: 룰봇 두 개가 2,961틱(약 5분)에 BLUE 전멸, RED 승(점수 0 : 14,805).
+공격군이 계곡 도로로 각개 도착해 능선 방어 + 재밍(통신 두절)에 각개격파됐다. 밸런스는 조정되지 않았었다.
+
+**관측됨 (Phase 1-A, 계수 조정 후)**: 위 기준선을 고치기 위해 `core/balance.py`의 계수를 도입·조정했다
+(§4.12, `BALANCE.md`). 결과는 `evals/balance.json`:
+
+- 룰봇 n=20(시드 7~26): BLUE 승률 **0.50**, 평균 종료 **4,698틱**, 생존 평균 BLUE 3.5 / RED 1.5.
+- 양쪽 진영이 모두 승리 가능(시드 7,9,11… BLUE / 8,10,12… RED) — 한쪽 몰살 아님.
+- 남은 한계: 매치가 여전히 **전멸로 끝난다**(교착이 아님)와 45분 완주에는 못 미친다(평균 7.8분).
+  계수는 "승률 밴드" 게이트를 통과한 1차 조정값이며, 목표 유지·교착 종료 튜닝은 후속 작업이다.
+
+**아직 아님**: 하네스(`harness/`), 서버(`server/`), 웹 UI(`web/`), 120부대 성능, 실제 LLM 매치,
+SAM/CAP 격추, 공병 복구 가속 — 후속 단계.
+
+---
+
+## 부록 A. 기준 시나리오 팩토리 — `scenarios/east_coast.py`
+
+시나리오는 **데이터**다. 엔진 기능을 늘리지 않고 시나리오만 추가할 수 있어야 한다(§2.7).
+
+```python
+# file: src/commandgrid/scenarios/east_coast.py
+from __future__ import annotations
+
+from ..core.air import AirPool, AirspaceCell, Sortie
+from ..core.balance import TUNED
+from ..core.comms import Jammer
+from ..core.ids import GRID_H, GRID_W, Sector
+from ..core.intent import DEFAULT_FALLBACK, CommanderIntent, ObjectiveDirective
+from ..core.supply import SupplyRoute, SupplySegment
+from ..core.terrain import Band, TerrainCell, TerrainMap
+from ..core.units import Formation, Unit
+from ..core.world import Objective, WorldState
+
+
+def _band(x: int) -> Band:
+    if x < 2:
+        return "COASTAL"
+    if x < 7:
+        return "COASTAL"
+    if x < 15:
+        return "VALLEY_ROAD"
+    return "RIDGE"
+
+
+def build_terrain(seed: int = 7) -> TerrainMap:
+    cells: list[TerrainCell] = []
+    for y in range(GRID_H):
+        for x in range(GRID_W):
+            if x < 2:
+                cells.append(TerrainCell(band="COASTAL", elevation=0, passable=False))
+                continue
+            band = _band(x)
+            if band == "RIDGE":
+                elevation = 2 + ((x * 7 + y * 13 + seed) % 2)
+            elif band == "VALLEY_ROAD":
+                elevation = 1
+            else:
+                elevation = 0 if x < 5 else 1
+            road = band == "VALLEY_ROAD" and 8 <= y <= 10
+            cells.append(TerrainCell(band=band, elevation=elevation, road=road))
+    return TerrainMap(cells=tuple(cells))
+
+
+def build_beachhead_scenario(seed: int = 7) -> WorldState:
+    """대표 시나리오 ① 「동해안 상륙 및 산악 능선 돌파전」의 최소 편성."""
+    terrain = build_terrain(seed)
+    units = [
+        Unit(
+            unit_id="BLU-INF-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="INFANTRY",
+            name="1중대",
+            sector=Sector(x=4, y=8),
+        ),
+        Unit(
+            unit_id="BLU-INF-102",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="INFANTRY",
+            name="2중대",
+            sector=Sector(x=4, y=10),
+        ),
+        Unit(
+            unit_id="BLU-ARM-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="ARMOR",
+            name="전차중대",
+            sector=Sector(x=3, y=9),
+        ),
+        Unit(
+            unit_id="BLU-ART-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="ARTILLERY",
+            name="포병대",
+            sector=Sector(x=5, y=9),
+            ammo=1000,
+        ),
+        Unit(
+            unit_id="BLU-REC-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="RECON",
+            name="수색소대",
+            sector=Sector(x=5, y=7),
+        ),
+        Unit(
+            unit_id="BLU-SAM-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="SAM",
+            name="방공포대",
+            sector=Sector(x=4, y=11),
+        ),
+        Unit(
+            unit_id="BLU-ENG-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="ENGINEER",
+            name="공병중대",
+            sector=Sector(x=3, y=11),
+        ),
+        Unit(
+            unit_id="BLU-SUP-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="SUPPLY",
+            name="보급중대",
+            sector=Sector(x=3, y=7),
+        ),
+        Unit(
+            unit_id="BLU-INF-103",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="INFANTRY",
+            name="3중대",
+            sector=Sector(x=4, y=9),
+        ),
+        Unit(
+            unit_id="BLU-EW-101",
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            kind="EW",
+            name="전자전중대",
+            sector=Sector(x=5, y=11),
+        ),
+        Unit(
+            unit_id="RED-INF-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="INFANTRY",
+            name="1중대",
+            sector=Sector(x=20, y=8),
+        ),
+        Unit(
+            unit_id="RED-INF-202",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="INFANTRY",
+            name="2중대",
+            sector=Sector(x=20, y=10),
+        ),
+        Unit(
+            unit_id="RED-ARM-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="ARMOR",
+            name="전차중대",
+            sector=Sector(x=21, y=9),
+        ),
+        Unit(
+            unit_id="RED-ART-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="ARTILLERY",
+            name="포병대",
+            sector=Sector(x=24, y=9),
+            ammo=1000,
+        ),
+        Unit(
+            unit_id="RED-REC-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="RECON",
+            name="수색소대",
+            sector=Sector(x=19, y=7),
+        ),
+        Unit(
+            unit_id="RED-SAM-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="SAM",
+            name="방공포대",
+            sector=Sector(x=22, y=11),
+        ),
+        Unit(
+            unit_id="RED-ENG-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="ENGINEER",
+            name="공병중대",
+            sector=Sector(x=23, y=11),
+        ),
+        Unit(
+            unit_id="RED-SUP-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="SUPPLY",
+            name="보급중대",
+            sector=Sector(x=25, y=7),
+        ),
+        Unit(
+            unit_id="RED-EW-201",
+            formation_id="RED-FMN-01",
+            side="RED",
+            kind="EW",
+            name="전자전중대",
+            sector=Sector(x=18, y=9),
+        ),
+    ]
+    formations = [
+        Formation(
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            name="1대대",
+            sector=Sector(x=4, y=9),
+            unit_ids=tuple(u.unit_id for u in units if u.side == "BLUE"),
+        ),
+        Formation(
+            formation_id="RED-FMN-01",
+            side="RED",
+            name="342고지 수비대대",
+            sector=Sector(x=21, y=9),
+            unit_ids=tuple(u.unit_id for u in units if u.side == "RED"),
+        ),
+    ]
+    supply = [
+        SupplyRoute(
+            route_id="msr-blue-lz",
+            side="BLUE",
+            mode="SEALIFT",
+            origin=Sector(x=1, y=9),
+            destination=Sector(x=4, y=9),
+            segments=(
+                SupplySegment(
+                    segment_id="seg-lz-a",
+                    a=Sector(x=1, y=9),
+                    b=Sector(x=3, y=9),
+                    capacity=900,
+                ),
+                SupplySegment(
+                    segment_id="seg-lz-b",
+                    a=Sector(x=3, y=9),
+                    b=Sector(x=4, y=9),
+                    capacity=900,
+                ),
+            ),
+        ),
+        SupplyRoute(
+            route_id="msr-red-road",
+            side="RED",
+            mode="ROAD",
+            origin=Sector(x=31, y=9),
+            destination=Sector(x=22, y=9),
+            segments=(
+                SupplySegment(
+                    segment_id="seg-rd-a",
+                    a=Sector(x=31, y=9),
+                    b=Sector(x=27, y=9),
+                    capacity=1000,
+                ),
+                SupplySegment(
+                    segment_id="seg-rd-b",
+                    a=Sector(x=27, y=9),
+                    b=Sector(x=22, y=9),
+                    capacity=800,
+                ),
+            ),
+        ),
+    ]
+    objectives = [
+        Objective(
+            objective_id="OBJ-BH-01",
+            name="해안 교두보",
+            sector=Sector(x=4, y=9),
+            weight=2,
+        ),
+        Objective(
+            objective_id="OBJ-RG-02",
+            name="고지 342",
+            sector=Sector(x=22, y=9),
+            weight=5,
+        ),
+    ]
+    intents = [
+        CommanderIntent(
+            intent_id="int-000000-001",
+            side="BLUE",
+            issued_at_tick=0,
+            valid_until_tick=6000,
+            main_effort=Sector(x=22, y=9),
+            objectives=(ObjectiveDirective(objective_id="OBJ-RG-02", weight=5, hold_ticks=600),),
+            msr_priority="HIGH",
+            air_priority="ISR",
+            constraints=("계곡 도로 단독 돌파 금지", "SAM 제거 전 CAS 투입 금지"),
+            fallback_policy=DEFAULT_FALLBACK,
+            authority="BOT",
+        ),
+        CommanderIntent(
+            intent_id="int-000000-002",
+            side="RED",
+            issued_at_tick=0,
+            valid_until_tick=6000,
+            main_effort=Sector(x=22, y=9),
+            objectives=(ObjectiveDirective(objective_id="OBJ-RG-02", weight=5, hold_ticks=600),),
+            msr_priority="NORMAL",
+            air_priority="CAP",
+            constraints=("교두보 상실 시 342고지 사수",),
+            fallback_policy="통신 두절 시 현 방어진지 사수, 역습은 상급 의도 확인 후 시행.",
+            authority="BOT",
+        ),
+    ]
+    sorties = (
+        Sortie(
+            sortie_id="BLU-AIR-001",
+            side="BLUE",
+            role="AEW",
+            sector=Sector(x=6, y=6),
+            fuel=1000,
+        ),
+        Sortie(
+            sortie_id="RED-AIR-001",
+            side="RED",
+            role="AEW",
+            sector=Sector(x=28, y=6),
+            fuel=1000,
+        ),
+    )
+    airspace = tuple(
+        AirspaceCell(sector=Sector(x=x, y=y), control="OWN" if x >= 16 else "CONTESTED")
+        for x in range(16, 26)
+        for y in (7, 8, 9, 10, 11)
+    )
+    return WorldState(
+        match_id="m-demo-beachhead",
+        balance=TUNED,
+        scenario_id="sc-east-coast-01",
+        seed=seed,
+        terrain=terrain,
+        units=tuple(units),
+        formations=tuple(formations),
+        supply=tuple(supply),
+        jammers=(
+            Jammer(
+                jammer_id="RED-EW-201",
+                side="RED",
+                sector=Sector(x=18, y=9),
+                radius=4,
+                strength=850,
+            ),
+        ),
+        sorties=sorties,
+        air_pools=(
+            AirPool(side="BLUE", ready={"ISR": 2, "AEW": 1, "CAP": 2, "CAS": 2}),
+            AirPool(side="RED", ready={"ISR": 2, "AEW": 1, "CAP": 3, "CAS": 2}),
+        ),
+        airspace=airspace,
+        objectives=tuple(objectives),
+        intents=tuple(intents),
+        contact_memory=(),
+        naval_rounds={"BLUE": 6, "RED": 2},
+    )
+```
+
+## 부록 B. 명령 JSON 예시
+
+```jsonc
+// 이동
+{"kind":"move","order_id":"ord-001250-000","side":"BLUE","issuer":"LLM","formation_id":"BLU-FMN-01",
+ "issued_at_tick":1250,"expires_at_tick":1550,"priority":1,"intent_ref":"int-001200-001",
+ "rationale":"능선 축차 점령","unit_id":"BLU-INF-101","to":{"x":9,"y":8},"mode":"FOOT","dispersion":"SPREAD"}
+
+// 포병 지원사격
+{"kind":"support_fire","order_id":"ord-001250-001","side":"BLUE","issuer":"BATTALION",
+ "formation_id":"BLU-FMN-01","issued_at_tick":1250,"expires_at_tick":1400,"priority":2,
+ "battery_id":"BLU-ART-101","target":{"x":18,"y":9},"rounds":6,"duration_ticks":100,
+ "observed_by":"BLU-REC-101","rationale":"매복 의심 지점 제압"}
+
+// 소티
+{"kind":"sortie","order_id":"ord-001250-002","side":"BLUE","issuer":"COMMANDER",
+ "issued_at_tick":1250,"expires_at_tick":1600,"priority":1,
+ "role":"ISR","sector":{"x":18,"y":9},"mission":"RECON","duration_ticks":300,
+ "rationale":"능선 뒤 확인"}
+
+// 인간 개입
+{"kind":"attack","order_id":"ord-001251-000","side":"BLUE","issuer":"HUMAN",
+ "issued_at_tick":1251,"expires_at_tick":1551,"priority":0,
+ "unit_id":"BLU-REC-101","target":{"x":16,"y":7},"fire":"ASSAULT",
+ "rationale":"여울 우회 별동대"}
+```
+
+## 부록 C. 정적 프롬프트 템플릿 (prefix)
+
+```text
+You are the {ROLE} of the {SIDE} force in a real-time operational wargame.
+You see only the fog-of-war snapshot provided. You never see enemy exact strength.
+
+RULES
+- Time: 1 tick = 100 ms. Decisions are evaluated every {CADENCE} ticks.
+- Return ONLY a JSON array of orders. Max {MAX_ORDERS} orders. Use order kinds: {ALLOWED}.
+- Never invent unit ids or sectors not present in the snapshot.
+- If you have no valid order, return [].
+
+DOCTRINE
+- Terrain: coastal (open), valley road (fast, exposed), ridge (slow, dominant LOS/comms).
+- Supply: if MSR is SEVERED or DEGRADED, restore before extending.
+- Comms: if a subordinate is SEVERED, it will continue its last task; do not plan around it.
+- Air: ISR removes ridge fog; AEW relays comms but is fragile; CAS requires local air control.
+- Human override: units listed in human_controlled are not yours to command.
+
+SCENARIO
+{SCENARIO_BRIEF}          // 고정. static_context_id로 캐시된다.
+
+OUTPUT SCHEMA
+{ORDER_SCHEMA}            // 고정. Order 판별 유니온의 JSON Schema.
+```
+
+동적 suffix는 `snapshot.payload()`뿐이다. **prefix는 경기 중 절대 바뀌지 않는다**(§3.7).
