@@ -16,6 +16,7 @@
 | `/matches/{id}/override` | POST | 부대 잡기/놓기 |
 | `/matches/{id}/snapshot` | GET | 지휘관 관측(Fog of War) |
 | `/matches/{id}/state` | GET | 관전자 상태(최신 틱) |
+| `/matches/{id}/map` | GET | 정적 지도(지형·목표·보급로·공역) |
 | `/matches/{id}/metrics` | GET | 지표 |
 | `/matches/{id}/replay` | GET | 리플레이 매니페스트(검증 옵션) |
 | `/matches/{id}/artifacts[/{name}]` | GET | 아티팩트 목록·파일 |
@@ -41,8 +42,8 @@ from ..core.ids import PROTOCOL_VERSION, Side
 from ..core.snapshot import Role
 from ..core.world import WorldState
 from ..harness.clock import MAX_SPEED
-from ..harness.runner import MatchConfig, MatchRunner, MatchStateError
-from . import human_api, replay_api, ws
+from ..harness.runner import SCENARIOS, MatchConfig, MatchRunner, MatchStateError
+from . import human_api, map_api, replay_api, static, ws
 
 MatchStatus = Literal["created", "running", "paused", "finished", "stopped"]
 POLL_SECONDS: float = 0.02
@@ -210,9 +211,14 @@ def _runtime(registry: MatchRegistry, match_id: str) -> MatchRuntime:
         raise HTTPException(status_code=404, detail=f"unknown match: {match_id}") from exc
 
 
-def create_app(*, runs_root: Path | str | None = None) -> FastAPI:
-    """앱 팩토리. `runs_root`는 매치 아티팩트 루트(기본 `runs/`)."""
+def create_app(
+    *,
+    runs_root: Path | str | None = None,
+    web_dist: Path | str | None = None,
+) -> FastAPI:
+    """앱 팩토리. `runs_root`는 매치 아티팩트 루트(기본 `runs/`), `web_dist`는 빌드된 웹 UI."""
     registry = MatchRegistry(runs_root=Path(runs_root) if runs_root is not None else Path("runs"))
+    served_web = static.web_dist_path(web_dist) is not None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -234,6 +240,28 @@ def create_app(*, runs_root: Path | str | None = None) -> FastAPI:
             "status": "ok",
             "protocol_version": PROTOCOL_VERSION,
             "matches": len(registry.all()),
+            "web_ui": served_web,
+            "mode": "live",
+        }
+
+    @app.get("/config")
+    def get_config() -> dict[str, Any]:
+        """웹 UI가 `POST /matches` 본문을 만들 때 쓰는 기본값(시나리오·시드·길이)."""
+        defaults = MatchConfig()
+        return {
+            "scenarios": sorted(SCENARIOS),
+            "defaults": {
+                "scenario": defaults.scenario,
+                "seed": defaults.seed,
+                "time_limit_ticks": defaults.time_limit_ticks,
+                "beachhead_ticks": defaults.beachhead_ticks,
+                "speed": defaults.speed,
+                "pacing_ms": defaults.pacing_ms,
+                "record": defaults.record,
+                "auto_start": True,
+            },
+            "speed_range": {"min": 0.0, "max": MAX_SPEED, "accelerated": 0.0},
+            "web_ui": served_web,
         }
 
     @app.post("/matches", status_code=201)
@@ -307,9 +335,19 @@ def create_app(*, runs_root: Path | str | None = None) -> FastAPI:
         return snapshot.model_dump(mode="json")
 
     @app.get("/matches/{match_id}/state")
-    def get_state(match_id: str, side: Side = "BLUE") -> dict[str, Any]:
+    def get_state(
+        match_id: str,
+        side: Side = "BLUE",
+        view: ws.View = "spectator",
+    ) -> dict[str, Any]:
         runtime = _runtime(registry, match_id)
-        return ws.state_message(runtime.world, side=side)
+        return ws.state_message(runtime.world, side=side, view=view)
+
+    @app.get("/matches/{match_id}/map")
+    def get_map(match_id: str) -> dict[str, Any]:
+        """정적 지도 — 지형·목표·보급로 형상·공역(틱이 바뀌어도 같다)."""
+        runtime = _runtime(registry, match_id)
+        return map_api.map_payload(runtime.world)
 
     @app.get("/matches/{match_id}/metrics")
     def get_metrics(match_id: str) -> dict[str, Any]:
@@ -344,14 +382,19 @@ def create_app(*, runs_root: Path | str | None = None) -> FastAPI:
 
     @app.websocket("/matches/{match_id}/stream")
     @app.websocket("/matches/{match_id}/ws")
-    async def stream(websocket: WebSocket, match_id: str, side: Side = "BLUE") -> None:
+    async def stream(
+        websocket: WebSocket,
+        match_id: str,
+        side: Side = "BLUE",
+        view: ws.View = "spectator",
+    ) -> None:
         try:
             runtime = registry.get(match_id)
         except KeyError:
             await websocket.close(code=WS_NOT_FOUND)
             return
         await websocket.accept()
-        session = ws.StreamSession(side=side)
+        session = ws.StreamSession(side=side, view=view)
         try:
             while True:
                 messages = session.pull(runtime.world)
@@ -365,6 +408,7 @@ def create_app(*, runs_root: Path | str | None = None) -> FastAPI:
             return
         await websocket.close()
 
+    static.mount_web(app, dist=web_dist)
     return app
 
 

@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-15 (Phase 1-B-1) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → **Phase 1-B-1 완료**(`harness/`·`server/`·`cli.py`) → Phase 1-B-2(웹 UI) 착수 전 |
+| 최종 갱신 | 2026-12-15 (Phase 1-B-2) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → **Phase 1-B-2 완료**(`web/` TS+Canvas 2D·`cg replay serve`) |
 
 ---
 
@@ -90,9 +90,13 @@ projects/commandgrid/
 │   ├── agents/             ← rulebot.py, llm.py, human.py, replay.py, registry.py
 │   ├── harness/            ← clock.py scheduler.py router.py budget.py artifacts.py
 │   │                         runner.py replay.py
-│   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py
+│   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py,
+│   │                         map_api.py, static.py, replay_app.py
 │   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay verify, report)
-├── web/                    ← index.html, canvas.ts, hud.ts, replay.ts (빌드 없는 정적)
+├── web/                    ← TypeScript + Canvas 2D (Vite 빌드 → web/dist)
+│   ├── index.html · package.json · tsconfig.json · vite.config.ts
+│   ├── src/                ← main protocol store render hud commands api geometry style
+│   └── tests/              ← vitest (store·commands·geometry·render 스모크)
 ├── tests/
 │   ├── unit/               ← core 규칙·검증
 │   ├── determinism/        ← 해시 회귀
@@ -108,7 +112,8 @@ projects/commandgrid/
 
 - `src/` 레이아웃 고정. `uv run`으로 실행.
 - `runs/`, `bench/` 결과물, `.verify/`는 커밋하지 않는다(기준선 JSON만 예외).
-- `web/`은 빌드 도구 없이 정적 파일로 서빙한다(의존성 최소화).
+- `web/`은 TypeScript + Canvas 2D이고 Vite로 `web/dist`를 만든다. 서버는 그 산출물만 서빙하며,
+  `node_modules/`·`dist/`는 커밋하지 않는다. 프레임워크는 쓰지 않는다(D-6).
 
 ---
 
@@ -166,6 +171,8 @@ uv run pre-commit install
 | `make serve` | 웹 UI |
 | `make replay` | 리플레이 검증 |
 | `make spec-check` | SPEC 코드 블록 검증 (`scripts/verify_spec.py`) |
+| `make web` | 웹 UI 타입체크·단위 테스트·빌드 (`cd web && npm ci && npm run typecheck && npm run test && npm run build`) |
+| `make serve` / `make replay` | 웹 UI 포함 서버·리플레이 서버 |
 | `make test-real` | LLM 실측 (비용 발생, `CG_ALLOW_REAL=1` + 예산 상한 필수) |
 
 ```toml
@@ -267,7 +274,7 @@ forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.s
 | `agents/` | 룰봇·LLM·인간 브리지 | 세계 직접 수정, 명령 집행 |
 | `harness/` | 틱 클록, 스케줄, 전달, 예산, 아티팩트 | 규칙 재구현 |
 | `server/` | HTTP/WS, 수명주기, 관전 팬아웃 | 시뮬레이션 계산 |
-| `web/` | 렌더·입력 | 규칙·판정 |
+| `web/` | 렌더·입력·상태 보관(보간) | 규칙·판정·사거리 계산 |
 
 ---
 

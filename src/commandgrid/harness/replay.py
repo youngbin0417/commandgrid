@@ -1,4 +1,4 @@
-"""리플레이 검증 — 명령·잠금 로그로 같은 해시 체인에 도달하는지 확인한다 (SPEC §5.4, P1-7).
+"""리플레이 — 명령·잠금 로그로 상태를 재현하고 해시 체인과 대조한다 (SPEC §5.4, §7.4, P1-7).
 
 리플레이의 소스는 `runs/{id}/`의 아티팩트다:
 
@@ -7,19 +7,142 @@
 - `replay/locks.jsonl` — 인간 개입 잠금 전이. 잠금은 세계 상태에 들어가므로 해시에 영향을 준다.
 - `replay/hashes.json` — 100틱마다의 기준 해시.
 
-첫 불일치 틱·해시를 그대로 돌려준다. 기준을 낮추지 않는다(AGENTS §10.3).
+`load_timeline`이 아티팩트를 한 번 읽어 틱별 입력으로 만들고, `ReplayPlayer`가 그 위에서
+임의 틱의 상태를 만든다(웹 리플레이 뷰어의 스크러빙). `verify_replay`는 같은 타임라인을
+처음부터 끝까지 돌려 해시가 맞는지 본다. 첫 불일치 틱·해시를 그대로 돌려준다 —
+기준을 낮추지 않는다(AGENTS §10.3).
 """
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import Any
 
 from ..core.orders import Order, parse_order
 from ..core.tick import step
 from ..core.units import HumanLock
+from ..core.world import WorldState
 from .artifacts import ArtifactStore
 from .runner import MatchConfig
+
+#: 리플레이 스크러빙용 상태 앵커 간격(틱). 600틱 = 1분 시뮬레이션.
+ANCHOR_EVERY_TICKS: int = 600
+
+
+@dataclass(frozen=True)
+class ReplayTimeline:
+    """아티팩트에서 복원한 리플레이 입력. `world`는 틱 0의 초기 상태다."""
+
+    config: MatchConfig
+    world: WorldState
+    orders_by_tick: dict[int, tuple[Order, ...]]
+    locks_by_tick: dict[int, tuple[HumanLock, ...]]
+    hash_entries: dict[int, str]
+    final_tick: int
+    final_hash: str | None
+
+    @property
+    def match_id(self) -> str:
+        return self.world.match_id
+
+
+def load_timeline(store: ArtifactStore) -> ReplayTimeline:
+    manifest = store.read_json("manifest.json")
+    hashes = store.read_hashes() if store.exists("replay/hashes.json") else {}
+    config = MatchConfig(
+        match_id=str(manifest["match_id"]),
+        scenario=str(manifest["scenario_id"]),
+        seed=int(manifest["seed"]),
+        time_limit_ticks=int(manifest.get("time_limit_ticks", 27_000)),
+        beachhead_ticks=int(manifest.get("beachhead_ticks", 6_000)),
+        record=False,
+    )
+    world = config.to_world()
+
+    hash_entries: dict[int, str] = {
+        int(entry["tick"]): str(entry["hash"]) for entry in hashes.get("entries", [])
+    }
+    final: dict[str, Any] = hashes.get("final", {})
+    final_tick = int(final.get("tick", world.tick)) if final else world.tick
+    final_hash = None if not final else str(final.get("hash"))
+
+    orders_by_tick: dict[int, list[Order]] = {}
+    for row in store.read_orders():
+        if row.get("status") != "ACCEPT":
+            continue
+        orders_by_tick.setdefault(int(row["tick"]), []).append(parse_order(row["order"]))
+    locks_by_tick: dict[int, tuple[HumanLock, ...]] = {}
+    for row in store.read_locks():
+        locks_by_tick[int(row["tick"])] = tuple(
+            HumanLock.model_validate(lock) for lock in row.get("locks", [])
+        )
+
+    return ReplayTimeline(
+        config=config,
+        world=world,
+        orders_by_tick={tick: tuple(orders) for tick, orders in orders_by_tick.items()},
+        locks_by_tick=locks_by_tick,
+        hash_entries=hash_entries,
+        final_tick=final_tick,
+        final_hash=final_hash,
+    )
+
+
+class ReplayPlayer:
+    """저장된 매치의 임의 틱 상태를 만든다. 스크러빙이 잦으므로 앵커 상태를 캐시한다.
+
+    순서는 러너와 같아야 한다: `locks[tick]`을 적용한 뒤 `step(world, orders[tick])`.
+    이 순서가 틀어지면 `hashes.json`과 맞지 않는다(테스트가 고정한다).
+    """
+
+    def __init__(self, store: ArtifactStore, *, anchor_every: int = ANCHOR_EVERY_TICKS) -> None:
+        if anchor_every < 1:
+            raise ValueError("anchor_every must be >= 1")
+        self._store = store
+        self._timeline = load_timeline(store)
+        self._anchor_every = anchor_every
+        self._anchors: dict[int, WorldState] = {self._timeline.world.tick: self._timeline.world}
+        self._cursor = self._timeline.world
+        self._lock = threading.Lock()
+
+    @property
+    def store(self) -> ArtifactStore:
+        return self._store
+
+    @property
+    def timeline(self) -> ReplayTimeline:
+        return self._timeline
+
+    @property
+    def final_tick(self) -> int:
+        return self._timeline.final_tick
+
+    def world_at(self, tick: int) -> WorldState:
+        """`tick`의 상태. 범위를 벗어나면 0 또는 마지막 틱으로 잘라 낸다."""
+        target = max(0, min(int(tick), self._timeline.final_tick))
+        with self._lock:
+            if target == self._cursor.tick:
+                return self._cursor
+            # 앞으로 짧게 가는 경우(재생)는 커서에서 이어 간다.
+            if 0 <= target - self._cursor.tick <= self._anchor_every:
+                self._cursor = self._advance(self._cursor, target)
+                return self._cursor
+            anchor_tick = max((stored for stored in self._anchors if stored <= target), default=0)
+            world = self._advance(self._anchors[anchor_tick], target)
+            self._cursor = world
+            return world
+
+    def _advance(self, world: WorldState, target: int) -> WorldState:
+        while world.tick < target:
+            tick = world.tick
+            locks = self._timeline.locks_by_tick.get(tick)
+            if locks is not None:
+                world = world.model_copy(update={"human_locks": locks})
+            world = step(world, self._timeline.orders_by_tick.get(tick, ()))
+            if world.tick % self._anchor_every == 0:
+                self._anchors.setdefault(world.tick, world)
+        return world
 
 
 @dataclass(frozen=True)
@@ -45,42 +168,18 @@ class ReplayVerification:
 
 
 def verify_replay(store: ArtifactStore) -> ReplayVerification:
-    manifest = store.read_json("manifest.json")
-    hashes = store.read_hashes()
-    config = MatchConfig(
-        match_id=str(manifest["match_id"]),
-        scenario=str(manifest["scenario_id"]),
-        seed=int(manifest["seed"]),
-        time_limit_ticks=int(manifest.get("time_limit_ticks", 27_000)),
-        beachhead_ticks=int(manifest.get("beachhead_ticks", 6_000)),
-        record=False,
-    )
-    world = config.to_world()
-
-    entries: dict[int, str] = {
-        int(entry["tick"]): str(entry["hash"]) for entry in hashes.get("entries", [])
-    }
-    final: dict[str, Any] = hashes.get("final", {})
-    final_tick = int(final.get("tick", 0))
-    final_hash = None if not final else str(final.get("hash"))
-
-    orders_by_tick: dict[int, list[Order]] = {}
-    for row in store.read_orders():
-        if row.get("status") != "ACCEPT":
-            continue
-        orders_by_tick.setdefault(int(row["tick"]), []).append(parse_order(row["order"]))
-    locks_by_tick: dict[int, tuple[HumanLock, ...]] = {}
-    for row in store.read_locks():
-        locks_by_tick[int(row["tick"])] = tuple(
-            HumanLock.model_validate(lock) for lock in row.get("locks", [])
-        )
+    timeline = load_timeline(store)
+    world = timeline.world
+    entries = timeline.hash_entries
+    final_tick = timeline.final_tick
+    final_hash = timeline.final_hash
 
     checked = 0
     for tick in range(final_tick):
-        locks = locks_by_tick.get(tick)
+        locks = timeline.locks_by_tick.get(tick)
         if locks is not None:
             world = world.model_copy(update={"human_locks": locks})
-        world = step(world, orders_by_tick.get(tick, []))
+        world = step(world, timeline.orders_by_tick.get(tick, ()))
         expected = entries.get(world.tick)
         if expected is None:
             continue

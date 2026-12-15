@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>CommandGrid — 실시간 C2 관전</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar">
+        <div class="brand">
+          <span class="logo">▣</span>
+          <span class="name">CommandGrid</span>
+          <span id="mode-badge" class="badge">LIVE</span>
+        </div>
+        <div class="cluster mono">
+          <span id="tick-value">tick 0</span>
+          <span id="time-value">00:00</span>
+          <span id="phase-badge" class="badge">H_HOUR</span>
+        </div>
+        <div class="cluster mono">
+          <span class="score blue" id="score-blue">BLUE 0</span>
+          <span class="score red" id="score-red">RED 0</span>
+        </div>
+        <div class="cluster">
+          <span class="chip" id="msr-blue">MSR BLUE —</span>
+          <span class="chip" id="msr-red">MSR RED —</span>
+          <span class="chip" id="comms-chip">통신 —</span>
+        </div>
+        <div class="cluster" id="controls"></div>
+        <div class="cluster"><span id="conn" class="conn">연결 중…</span></div>
+      </header>
+
+      <main>
+        <section id="stage">
+          <canvas id="map" aria-label="전술 지도"></canvas>
+          <div id="stage-hint" class="hint">
+            부대 클릭 = 선택·잠금 · 우클릭 = 선택한 명령 실행 · Shift+우클릭 = 방어 · R = 철수 ·
+            Esc = 잠금 해제
+          </div>
+          <div id="notice" class="notice" hidden></div>
+        </section>
+
+        <aside id="panel">
+          <section class="card">
+            <h2>선택 부대</h2>
+            <div id="selection" class="muted">부대를 클릭하세요</div>
+          </section>
+          <section class="card">
+            <h2>명령</h2>
+            <div id="order-bar" class="order-bar"></div>
+            <div id="order-hint" class="muted small">
+              명령을 고른 뒤 지도를 우클릭하면 전송합니다.
+            </div>
+          </section>
+          <section class="card">
+            <h2>사령관 의도</h2>
+            <div id="intent" class="muted small">—</div>
+          </section>
+          <section class="card">
+            <h2>항공 소티</h2>
+            <div id="air" class="small"></div>
+          </section>
+          <section class="card grow">
+            <h2>이벤트 <span class="muted small">(최근 30초)</span></h2>
+            <div id="events" class="scroll"></div>
+          </section>
+          <section class="card grow" id="decisions-card" hidden>
+            <h2>AI 의사결정</h2>
+            <div id="decisions" class="scroll"></div>
+          </section>
+          <section class="card" id="cost-card" hidden>
+            <h2>비용·지표</h2>
+            <div id="cost" class="small"></div>
+          </section>
+        </aside>
+      </main>
+
+      <footer id="bottom">
+        <div id="timeline-wrap">
+          <button id="play-toggle" class="btn" title="재생/일시정지">▶</button>
+          <input id="timeline" type="range" min="0" max="0" value="0" step="1" />
+          <span id="timeline-label" class="mono small">0 / 0</span>
+          <span id="speed-group" class="cluster"></span>
+        </div>
+        <div id="order-log-wrap">
+          <h2>명령 로그</h2>
+          <div id="order-log" class="scroll"></div>
+        </div>
+      </footer>
+    </div>
+
+    <dialog id="new-match">
+      <form method="dialog" id="new-match-form">
+        <h2>새 매치</h2>
+        <label>시나리오 <select id="new-scenario"></select></label>
+        <label>시드 <input id="new-seed" type="number" min="0" step="1" value="7" /></label>
+        <label>제한 틱 <input id="new-ticks" type="number" min="1" step="100" value="27000" /></label>
+        <label>교두보 틱 <input id="new-beachhead" type="number" min="0" step="100" value="6000" /></label>
+        <label>기록 <input id="new-record" type="checkbox" checked /></label>
+        <div class="dialog-actions">
+          <button value="cancel" class="btn">취소</button>
+          <button value="ok" class="btn primary">시작</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

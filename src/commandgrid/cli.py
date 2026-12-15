@@ -17,6 +17,8 @@ from .harness.artifacts import ArtifactStore, render_report
 from .harness.replay import verify_replay
 from .harness.runner import SCENE_KINDS, MatchConfig, MatchRunner
 from .server.app import create_app
+from .server.replay_app import create_replay_app
+from .server.static import web_dist_path
 
 PACKAGE = "commandgrid"
 
@@ -112,15 +114,23 @@ def match_serve(
     host: Annotated[str | None, typer.Option(help="바인드 호스트")] = None,
     port: Annotated[int | None, typer.Option(help="바인드 포트")] = None,
     runs_dir: Annotated[Path, typer.Option("--runs-dir", help="아티팩트 루트")] = Path("runs"),
+    web_dist: Annotated[
+        Path | None, typer.Option("--web-dist", help="빌드된 웹 UI(기본 web/dist)")
+    ] = None,
 ) -> None:
-    """서버를 띄운다. 매치는 `POST /matches`로 만든다(웹 UI는 Phase 1-B-2)."""
+    """서버와 웹 UI를 띄운다. 매치는 화면에서(또는 `POST /matches`로) 만든다."""
     cfg = _load_config(config)
     bind_host = host or cfg.server.host
     bind_port = port or cfg.server.port
+    served = web_dist_path(web_dist) is not None
     typer.echo(f"CommandGrid serving on http://{bind_host}:{bind_port}")
+    typer.echo(
+        f"  web      GET  /            "
+        f"({'web/dist' if served else '빌드 없음 — cd web && npm run build'})"
+    )
     typer.echo("  health   GET  /healthz")
     typer.echo(f"  matches  POST /matches  (scenario {cfg.scenario}, seed {cfg.seed})")
-    uvicorn.run(create_app(runs_root=runs_dir), host=bind_host, port=bind_port)
+    uvicorn.run(create_app(runs_root=runs_dir, web_dist=web_dist), host=bind_host, port=bind_port)
 
 
 @replay_app.command("verify")
@@ -142,6 +152,30 @@ def replay_verify(
             typer.echo(f"  actual   {verification.actual}")
     if not verification.ok:
         raise typer.Exit(code=1)
+
+
+@replay_app.command("serve")
+def replay_serve(
+    run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")],
+    host: Annotated[str, typer.Option(help="바인드 호스트")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="바인드 포트")] = 8081,
+    web_dist: Annotated[
+        Path | None, typer.Option("--web-dist", help="빌드된 웹 UI(기본 web/dist)")
+    ] = None,
+) -> None:
+    """저장된 매치를 리플레이 웹 UI로 서빙한다(스크러빙·이벤트·명령 로그)."""
+    store = _open_run(run)
+    summary = create_replay_app(store, dist=web_dist)
+    served = web_dist_path(web_dist) is not None
+    typer.echo(f"CommandGrid replay {store.match_id} on http://{host}:{port}")
+    typer.echo(
+        f"  web      GET  /            "
+        f"({'web/dist' if served else '빌드 없음 — cd web && npm run build'})"
+    )
+    typer.echo("  meta     GET  /replay")
+    typer.echo("  state    GET  /replay/state?tick=<tick>")
+    typer.echo("  stream   WS   /replay/stream?from_tick=<tick>&speed=1")
+    uvicorn.run(summary, host=host, port=port)
 
 
 @app.command("report")
