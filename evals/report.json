@@ -38,13 +38,13 @@
       "cached_tokens_in": 0,
       "calls": 0,
       "comms_severing_events": {
-        "max": 251.0,
-        "mean": 217.6,
-        "min": 167.0,
+        "max": 236.0,
+        "mean": 204.6,
+        "min": 158.0,
         "n": 10,
-        "p50": 251.0,
-        "p95": 251.0,
-        "total": 2176.0
+        "p50": 235.0,
+        "p95": 236.0,
+        "total": 2046.0
       },
       "cost_usd_milli": 0,
       "decision_latency_ms_p95": 0.0,
@@ -59,13 +59,14 @@
           "artifacts": "runs/evals/t0/m-07-rb-vs-rb-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 744
+            "NOT_COMBAT_EFFECTIVE": 754,
+            "NO_NAVAL_ROUNDS": 1
           },
           "comms_resilience": null,
-          "comms_severing_events": 251,
+          "comms_severing_events": 236,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.455,
+          "duration_wall_seconds": 4.488,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -87,15 +88,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.676,
-          "orders_accepted": 1552,
+          "order_validity": 0.6737,
+          "orders_accepted": 1559,
           "orders_dropped": 0,
-          "orders_rejected": 744,
+          "orders_rejected": 755,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4283
+              "tick": 4291
             },
             {
               "kind": "LOSS",
@@ -124,7 +125,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4284,
+          "ticks": 4292,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -134,13 +135,14 @@
           "artifacts": "runs/evals/t0/m-07-rb-vs-rb-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 744
+            "NOT_COMBAT_EFFECTIVE": 754,
+            "NO_NAVAL_ROUNDS": 1
           },
           "comms_resilience": null,
-          "comms_severing_events": 251,
+          "comms_severing_events": 236,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.456,
+          "duration_wall_seconds": 4.342,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -162,15 +164,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.676,
-          "orders_accepted": 1552,
+          "order_validity": 0.6737,
+          "orders_accepted": 1559,
           "orders_dropped": 0,
-          "orders_rejected": 744,
+          "orders_rejected": 755,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4283
+              "tick": 4291
             },
             {
               "kind": "LOSS",
@@ -199,7 +201,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4284,
+          "ticks": 4292,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -209,13 +211,14 @@
           "artifacts": "runs/evals/t0/m-08-rb-vs-rb-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 1788
+            "NOT_COMBAT_EFFECTIVE": 1016,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 168,
+          "comms_severing_events": 158,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 6.078,
+          "duration_wall_seconds": 4.629,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -237,25 +240,25 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.5173,
-          "orders_accepted": 1916,
+          "order_validity": 0.6113,
+          "orders_accepted": 1601,
           "orders_dropped": 0,
-          "orders_rejected": 1788,
+          "orders_rejected": 1018,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 6907
-            },
-            {
-              "kind": "PHASE_CHANGED",
-              "summary": "beachhead → inland",
-              "tick": 5999
+              "tick": 4867
             },
             {
               "kind": "LOSS",
               "summary": "BLU-REC-101 destroyed",
               "tick": 1052
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-ARM-101 destroyed",
+              "tick": 1358
             }
           ],
           "score": {
@@ -274,7 +277,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 6908,
+          "ticks": 4868,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -284,13 +287,14 @@
           "artifacts": "runs/evals/t0/m-08-rb-vs-rb-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 1788
+            "NOT_COMBAT_EFFECTIVE": 1016,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 168,
+          "comms_severing_events": 158,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 5.865,
+          "duration_wall_seconds": 4.742,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -312,25 +316,25 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.5173,
-          "orders_accepted": 1916,
+          "order_validity": 0.6113,
+          "orders_accepted": 1601,
           "orders_dropped": 0,
-          "orders_rejected": 1788,
+          "orders_rejected": 1018,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 6907
-            },
-            {
-              "kind": "PHASE_CHANGED",
-              "summary": "beachhead → inland",
-              "tick": 5999
+              "tick": 4867
             },
             {
               "kind": "LOSS",
               "summary": "BLU-REC-101 destroyed",
               "tick": 1052
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-ARM-101 destroyed",
+              "tick": 1358
             }
           ],
           "score": {
@@ -349,7 +353,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 6908,
+          "ticks": 4868,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -359,13 +363,14 @@
           "artifacts": "runs/evals/t0/m-09-rb-vs-rb-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 743
+            "NOT_COMBAT_EFFECTIVE": 753,
+            "NO_NAVAL_ROUNDS": 1
           },
           "comms_resilience": null,
-          "comms_severing_events": 251,
+          "comms_severing_events": 236,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.397,
+          "duration_wall_seconds": 4.445,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -387,15 +392,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6764,
-          "orders_accepted": 1553,
+          "order_validity": 0.6742,
+          "orders_accepted": 1560,
           "orders_dropped": 0,
-          "orders_rejected": 743,
+          "orders_rejected": 754,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4286
+              "tick": 4293
             },
             {
               "kind": "LOSS",
@@ -424,7 +429,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4287,
+          "ticks": 4294,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -434,13 +439,14 @@
           "artifacts": "runs/evals/t0/m-09-rb-vs-rb-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 743
+            "NOT_COMBAT_EFFECTIVE": 753,
+            "NO_NAVAL_ROUNDS": 1
           },
           "comms_resilience": null,
-          "comms_severing_events": 251,
+          "comms_severing_events": 236,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.396,
+          "duration_wall_seconds": 4.412,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -462,15 +468,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6764,
-          "orders_accepted": 1553,
+          "order_validity": 0.6742,
+          "orders_accepted": 1560,
           "orders_dropped": 0,
-          "orders_rejected": 743,
+          "orders_rejected": 754,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4286
+              "tick": 4293
             },
             {
               "kind": "LOSS",
@@ -499,7 +505,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4287,
+          "ticks": 4294,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -509,13 +515,14 @@
           "artifacts": "runs/evals/t0/m-10-rb-vs-rb-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 1786
+            "NOT_COMBAT_EFFECTIVE": 1015,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 167,
+          "comms_severing_events": 158,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 6.079,
+          "duration_wall_seconds": 4.579,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -537,25 +544,25 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.5178,
-          "orders_accepted": 1918,
+          "order_validity": 0.6117,
+          "orders_accepted": 1602,
           "orders_dropped": 0,
-          "orders_rejected": 1786,
+          "orders_rejected": 1017,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 6900
-            },
-            {
-              "kind": "PHASE_CHANGED",
-              "summary": "beachhead → inland",
-              "tick": 5999
+              "tick": 4864
             },
             {
               "kind": "LOSS",
               "summary": "BLU-REC-101 destroyed",
               "tick": 1054
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-ARM-101 destroyed",
+              "tick": 1356
             }
           ],
           "score": {
@@ -574,7 +581,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 6901,
+          "ticks": 4865,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -584,13 +591,14 @@
           "artifacts": "runs/evals/t0/m-10-rb-vs-rb-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 1786
+            "NOT_COMBAT_EFFECTIVE": 1015,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 167,
+          "comms_severing_events": 158,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 5.979,
+          "duration_wall_seconds": 4.477,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -612,25 +620,25 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.5178,
-          "orders_accepted": 1918,
+          "order_validity": 0.6117,
+          "orders_accepted": 1602,
           "orders_dropped": 0,
-          "orders_rejected": 1786,
+          "orders_rejected": 1017,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 6900
-            },
-            {
-              "kind": "PHASE_CHANGED",
-              "summary": "beachhead → inland",
-              "tick": 5999
+              "tick": 4864
             },
             {
               "kind": "LOSS",
               "summary": "BLU-REC-101 destroyed",
               "tick": 1054
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-ARM-101 destroyed",
+              "tick": 1356
             }
           ],
           "score": {
@@ -649,7 +657,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 6901,
+          "ticks": 4865,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -659,13 +667,14 @@
           "artifacts": "runs/evals/t0/m-11-rb-vs-rb-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 743
+            "NOT_COMBAT_EFFECTIVE": 742,
+            "NO_NAVAL_ROUNDS": 1
           },
           "comms_resilience": null,
-          "comms_severing_events": 251,
+          "comms_severing_events": 235,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.323,
+          "duration_wall_seconds": 4.111,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -687,15 +696,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6764,
-          "orders_accepted": 1553,
+          "order_validity": 0.6767,
+          "orders_accepted": 1555,
           "orders_dropped": 0,
           "orders_rejected": 743,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4280
+              "tick": 4288
             },
             {
               "kind": "LOSS",
@@ -724,7 +733,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4281,
+          "ticks": 4289,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -734,13 +743,14 @@
           "artifacts": "runs/evals/t0/m-11-rb-vs-rb-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 743
+            "NOT_COMBAT_EFFECTIVE": 742,
+            "NO_NAVAL_ROUNDS": 1
           },
           "comms_resilience": null,
-          "comms_severing_events": 251,
+          "comms_severing_events": 235,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.25,
+          "duration_wall_seconds": 4.176,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -762,15 +772,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6764,
-          "orders_accepted": 1553,
+          "order_validity": 0.6767,
+          "orders_accepted": 1555,
           "orders_dropped": 0,
           "orders_rejected": 743,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4280
+              "tick": 4288
             },
             {
               "kind": "LOSS",
@@ -799,7 +809,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4281,
+          "ticks": 4289,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         }
@@ -828,13 +838,13 @@
       "n": 10,
       "name": "rb-vs-rb",
       "order_validity": {
-        "max": 0.6764,
-        "mean": 0.6128,
-        "min": 0.5173,
+        "max": 0.6767,
+        "mean": 0.6495,
+        "min": 0.6113,
         "n": 10,
-        "p50": 0.676,
-        "p95": 0.6764,
-        "total": 6.1278
+        "p50": 0.6737,
+        "p95": 0.6767,
+        "total": 6.4952
       },
       "orders_dropped": 0,
       "override_alignment": {
@@ -871,13 +881,13 @@
       "stopped_by_budget": false,
       "swap": true,
       "ticks": {
-        "max": 6908.0,
-        "mean": 5332.2,
-        "min": 4281.0,
+        "max": 4868.0,
+        "mean": 4521.6,
+        "min": 4289.0,
         "n": 10,
-        "p50": 4287.0,
-        "p95": 6908.0,
-        "total": 53322.0
+        "p50": 4294.0,
+        "p95": 4868.0,
+        "total": 45216.0
       },
       "tokens_in": 0,
       "tokens_out": 0,
@@ -895,26 +905,26 @@
         "n": 10,
         "z": 1.96
       },
-      "a_wins": 5,
+      "a_wins": 3,
       "b_agent": "rulebot",
-      "b_wins": 5,
-      "blue_seat_win_rate": 0.6,
+      "b_wins": 3,
+      "blue_seat_win_rate": 0.8,
       "cache_hit_ratio": 0.0,
       "cached_tokens_in": 0,
       "calls": 0,
       "comms_severing_events": {
-        "max": 249.0,
-        "mean": 225.8,
-        "min": 175.0,
+        "max": 193.0,
+        "mean": 181.8,
+        "min": 165.0,
         "n": 10,
-        "p50": 249.0,
-        "p95": 249.0,
-        "total": 2258.0
+        "p50": 192.0,
+        "p95": 193.0,
+        "total": 1818.0
       },
       "cost_usd_milli": 0,
       "decision_latency_ms_p95": 0.0,
       "decision_timeouts": 0,
-      "draws": 0,
+      "draws": 4,
       "human": "scripted",
       "human_orders": 20,
       "matches": [
@@ -924,13 +934,14 @@
           "artifacts": "runs/evals/t0/m-07-rb-vs-rb-human-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 895
+            "NOT_COMBAT_EFFECTIVE": 906,
+            "NO_NAVAL_ROUNDS": 6
           },
           "comms_resilience": null,
-          "comms_severing_events": 249,
+          "comms_severing_events": 192,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.761,
+          "duration_wall_seconds": 4.484,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -965,15 +976,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6518,
-          "orders_accepted": 1675,
+          "order_validity": 0.6447,
+          "orders_accepted": 1655,
           "orders_dropped": 0,
-          "orders_rejected": 895,
+          "orders_rejected": 912,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4798
+              "tick": 4800
             },
             {
               "kind": "LOSS",
@@ -1002,7 +1013,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4799,
+          "ticks": 4801,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -1012,13 +1023,14 @@
           "artifacts": "runs/evals/t0/m-07-rb-vs-rb-human-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 895
+            "NOT_COMBAT_EFFECTIVE": 906,
+            "NO_NAVAL_ROUNDS": 6
           },
           "comms_resilience": null,
-          "comms_severing_events": 249,
+          "comms_severing_events": 192,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.799,
+          "duration_wall_seconds": 4.571,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1053,15 +1065,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6518,
-          "orders_accepted": 1675,
+          "order_validity": 0.6447,
+          "orders_accepted": 1655,
           "orders_dropped": 0,
-          "orders_rejected": 895,
+          "orders_rejected": 912,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4798
+              "tick": 4800
             },
             {
               "kind": "LOSS",
@@ -1090,7 +1102,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4799,
+          "ticks": 4801,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -1100,13 +1112,14 @@
           "artifacts": "runs/evals/t0/m-08-rb-vs-rb-human-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 11759
+            "NOT_COMBAT_EFFECTIVE": 9779,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 207,
+          "comms_severing_events": 165,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 20.822,
+          "duration_wall_seconds": 20.087,
           "end_reason": "score",
           "friendly_fire_rate": null,
           "human": {
@@ -1141,14 +1154,14 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.184,
-          "orders_accepted": 2651,
+          "order_validity": 0.3214,
+          "orders_accepted": 4632,
           "orders_dropped": 0,
-          "orders_rejected": 11759,
+          "orders_rejected": 9781,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
-              "summary": "match ended 0:91350 (score)",
+              "summary": "match ended 0:0 (score)",
               "tick": 26999
             },
             {
@@ -1164,7 +1177,7 @@
           ],
           "score": {
             "BLUE": 0,
-            "RED": 91350
+            "RED": 0
           },
           "seed": 8,
           "stopped": false,
@@ -1179,8 +1192,8 @@
             }
           },
           "ticks": 27000,
-          "winner_agent": "rulebot",
-          "winner_side": "RED"
+          "winner_agent": null,
+          "winner_side": null
         },
         {
           "a_agent": "rulebot",
@@ -1188,13 +1201,14 @@
           "artifacts": "runs/evals/t0/m-08-rb-vs-rb-human-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 11759
+            "NOT_COMBAT_EFFECTIVE": 9779,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 207,
+          "comms_severing_events": 165,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 20.931,
+          "duration_wall_seconds": 20.355,
           "end_reason": "score",
           "friendly_fire_rate": null,
           "human": {
@@ -1229,14 +1243,14 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.184,
-          "orders_accepted": 2651,
+          "order_validity": 0.3214,
+          "orders_accepted": 4632,
           "orders_dropped": 0,
-          "orders_rejected": 11759,
+          "orders_rejected": 9781,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
-              "summary": "match ended 0:91350 (score)",
+              "summary": "match ended 0:0 (score)",
               "tick": 26999
             },
             {
@@ -1252,7 +1266,7 @@
           ],
           "score": {
             "BLUE": 0,
-            "RED": 91350
+            "RED": 0
           },
           "seed": 8,
           "stopped": false,
@@ -1267,8 +1281,8 @@
             }
           },
           "ticks": 27000,
-          "winner_agent": "rulebot",
-          "winner_side": "RED"
+          "winner_agent": null,
+          "winner_side": null
         },
         {
           "a_agent": "rulebot",
@@ -1276,13 +1290,14 @@
           "artifacts": "runs/evals/t0/m-09-rb-vs-rb-human-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 894
+            "NOT_COMBAT_EFFECTIVE": 904,
+            "NO_NAVAL_ROUNDS": 6
           },
           "comms_resilience": null,
-          "comms_severing_events": 249,
+          "comms_severing_events": 193,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.881,
+          "duration_wall_seconds": 4.769,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1317,15 +1332,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6521,
-          "orders_accepted": 1676,
+          "order_validity": 0.6455,
+          "orders_accepted": 1657,
           "orders_dropped": 0,
-          "orders_rejected": 894,
+          "orders_rejected": 910,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4798
+              "tick": 4802
             },
             {
               "kind": "LOSS",
@@ -1354,7 +1369,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4799,
+          "ticks": 4803,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -1364,13 +1379,14 @@
           "artifacts": "runs/evals/t0/m-09-rb-vs-rb-human-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 894
+            "NOT_COMBAT_EFFECTIVE": 904,
+            "NO_NAVAL_ROUNDS": 6
           },
           "comms_resilience": null,
-          "comms_severing_events": 249,
+          "comms_severing_events": 193,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.613,
+          "duration_wall_seconds": 4.739,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1405,15 +1421,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6521,
-          "orders_accepted": 1676,
+          "order_validity": 0.6455,
+          "orders_accepted": 1657,
           "orders_dropped": 0,
-          "orders_rejected": 894,
+          "orders_rejected": 910,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4798
+              "tick": 4802
             },
             {
               "kind": "LOSS",
@@ -1442,7 +1458,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4799,
+          "ticks": 4803,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -1452,14 +1468,15 @@
           "artifacts": "runs/evals/t0/m-10-rb-vs-rb-human-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 2676
+            "NOT_COMBAT_EFFECTIVE": 10464,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 175,
+          "comms_severing_events": 166,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 7.55,
-          "end_reason": "annihilation",
+          "duration_wall_seconds": 21.325,
+          "end_reason": "score",
           "friendly_fire_rate": null,
           "human": {
             "accepted": 2,
@@ -1493,15 +1510,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.4362,
-          "orders_accepted": 2070,
+          "order_validity": 0.2738,
+          "orders_accepted": 3947,
           "orders_dropped": 0,
-          "orders_rejected": 2676,
+          "orders_rejected": 10466,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
-              "summary": "match ended 0:5 (annihilation)",
-              "tick": 8850
+              "summary": "match ended 0:0 (score)",
+              "tick": 26999
             },
             {
               "kind": "PHASE_CHANGED",
@@ -1516,7 +1533,7 @@
           ],
           "score": {
             "BLUE": 0,
-            "RED": 5
+            "RED": 0
           },
           "seed": 10,
           "stopped": false,
@@ -1530,9 +1547,9 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 8851,
-          "winner_agent": "rulebot",
-          "winner_side": "RED"
+          "ticks": 27000,
+          "winner_agent": null,
+          "winner_side": null
         },
         {
           "a_agent": "rulebot",
@@ -1540,14 +1557,15 @@
           "artifacts": "runs/evals/t0/m-10-rb-vs-rb-human-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 2676
+            "NOT_COMBAT_EFFECTIVE": 10464,
+            "NO_NAVAL_ROUNDS": 2
           },
           "comms_resilience": null,
-          "comms_severing_events": 175,
+          "comms_severing_events": 166,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 7.167,
-          "end_reason": "annihilation",
+          "duration_wall_seconds": 21.107,
+          "end_reason": "score",
           "friendly_fire_rate": null,
           "human": {
             "accepted": 2,
@@ -1581,15 +1599,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.4362,
-          "orders_accepted": 2070,
+          "order_validity": 0.2738,
+          "orders_accepted": 3947,
           "orders_dropped": 0,
-          "orders_rejected": 2676,
+          "orders_rejected": 10466,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
-              "summary": "match ended 0:5 (annihilation)",
-              "tick": 8850
+              "summary": "match ended 0:0 (score)",
+              "tick": 26999
             },
             {
               "kind": "PHASE_CHANGED",
@@ -1604,7 +1622,7 @@
           ],
           "score": {
             "BLUE": 0,
-            "RED": 5
+            "RED": 0
           },
           "seed": 10,
           "stopped": false,
@@ -1618,9 +1636,9 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 8851,
-          "winner_agent": "rulebot",
-          "winner_side": "RED"
+          "ticks": 27000,
+          "winner_agent": null,
+          "winner_side": null
         },
         {
           "a_agent": "rulebot",
@@ -1628,13 +1646,14 @@
           "artifacts": "runs/evals/t0/m-11-rb-vs-rb-human-b",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 895
+            "NOT_COMBAT_EFFECTIVE": 904,
+            "NO_NAVAL_ROUNDS": 6
           },
           "comms_resilience": null,
-          "comms_severing_events": 249,
+          "comms_severing_events": 193,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.603,
+          "duration_wall_seconds": 4.543,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1669,15 +1688,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6518,
-          "orders_accepted": 1675,
+          "order_validity": 0.6455,
+          "orders_accepted": 1657,
           "orders_dropped": 0,
-          "orders_rejected": 895,
+          "orders_rejected": 910,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4798
+              "tick": 4806
             },
             {
               "kind": "LOSS",
@@ -1706,7 +1725,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4799,
+          "ticks": 4807,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         },
@@ -1716,13 +1735,14 @@
           "artifacts": "runs/evals/t0/m-11-rb-vs-rb-human-r",
           "b_agent": "rulebot",
           "by_reason": {
-            "NOT_COMBAT_EFFECTIVE": 895
+            "NOT_COMBAT_EFFECTIVE": 904,
+            "NO_NAVAL_ROUNDS": 6
           },
           "comms_resilience": null,
-          "comms_severing_events": 249,
+          "comms_severing_events": 193,
           "cost_usd_milli": 0,
           "decision_timeouts": 0,
-          "duration_wall_seconds": 4.617,
+          "duration_wall_seconds": 4.65,
           "end_reason": "annihilation",
           "friendly_fire_rate": null,
           "human": {
@@ -1757,15 +1777,15 @@
             "BLUE": 1.0,
             "RED": 1.0
           },
-          "order_validity": 0.6518,
-          "orders_accepted": 1675,
+          "order_validity": 0.6455,
+          "orders_accepted": 1657,
           "orders_dropped": 0,
-          "orders_rejected": 895,
+          "orders_rejected": 910,
           "scenes": [
             {
               "kind": "OBJECTIVE_CHANGED",
               "summary": "match ended 5:0 (annihilation)",
-              "tick": 4798
+              "tick": 4806
             },
             {
               "kind": "LOSS",
@@ -1794,7 +1814,7 @@
               "score_per_model_second": null
             }
           },
-          "ticks": 4799,
+          "ticks": 4807,
           "winner_agent": "rulebot",
           "winner_side": "BLUE"
         }
@@ -1823,13 +1843,13 @@
       "n": 10,
       "name": "rb-vs-rb-human",
       "order_validity": {
-        "max": 0.6521,
-        "mean": 0.5152,
-        "min": 0.184,
+        "max": 0.6455,
+        "mean": 0.5062,
+        "min": 0.2738,
         "n": 10,
-        "p50": 0.6518,
-        "p95": 0.6521,
-        "total": 5.1518
+        "p50": 0.6447,
+        "p95": 0.6455,
+        "total": 5.0618
       },
       "orders_dropped": 0,
       "override_alignment": {
@@ -1853,7 +1873,7 @@
       "retries": 0,
       "seat_wins": {
         "BLUE": 6,
-        "RED": 4
+        "RED": 0
       },
       "seeds": [
         7,
@@ -1867,25 +1887,25 @@
       "swap": true,
       "ticks": {
         "max": 27000.0,
-        "mean": 10049.6,
-        "min": 4799.0,
+        "mean": 13682.2,
+        "min": 4801.0,
         "n": 10,
-        "p50": 4799.0,
+        "p50": 4807.0,
         "p95": 27000.0,
-        "total": 100496.0
+        "total": 136822.0
       },
       "tokens_in": 0,
       "tokens_out": 0,
       "wins": {
-        "rulebot": 10
+        "rulebot": 6
       }
     }
   ],
   "meta": {
     "beachhead_ticks": null,
-    "commit": "f14811279e780c7ef7753a6aa16dece09dca1c9d",
-    "created_at": "2026-12-15T06:44:27+00:00",
-    "duration_wall_seconds": 135.48,
+    "commit": "ccfce148cdf79bdc1e5fd774200c3bdc5675371f",
+    "created_at": "2026-12-15T07:12:54+00:00",
+    "duration_wall_seconds": 155.52,
     "evidence": "T0",
     "human_track": "none+scripted",
     "pacing_ms": 100,
