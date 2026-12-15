@@ -58,7 +58,10 @@ RUNTIME_MODULES = frozenset(
         "commandgrid/harness/scheduler.py",
         "commandgrid/server/app.py",
         "commandgrid/server/human_api.py",
+        "commandgrid/server/map_api.py",
         "commandgrid/server/replay_api.py",
+        "commandgrid/server/replay_app.py",
+        "commandgrid/server/static.py",
         "commandgrid/server/ws.py",
     }
 )
