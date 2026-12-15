@@ -29,7 +29,7 @@ from ..core.orders import Order, parse_order, target_unit_id
 from ..core.snapshot import FogOfWarSnapshot, Role, build_snapshot
 from ..core.tick import step
 from ..core.units import HumanLock
-from ..core.world import WorldState
+from ..core.world import HASH_CONTRACT_VERSION, WorldState
 from ..scenarios import build_beachhead_scenario, build_ridge_defense_scenario
 from .artifacts import HASH_INTERVAL_TICKS, ArtifactStore, render_report
 from .budget import SIDES, BudgetTracker, PriceCard
@@ -109,6 +109,11 @@ class AgentSpec(BaseModel):
     scenario_brief: str | None = Field(default=None, max_length=2000)
     seed: int | None = None
     cadence_ticks: int | None = Field(default=None, ge=1)
+    #: 좌석 스펙 오버라이드(K-4). None이면 역할 기본값(`_role_orders`·`max_orders_for`·150/10)을
+    #: 그대로 쓴다 — P4-0에서는 기본 동작 변경 0. 단일 C2 좌석은 P4-2에서 이 경로를 쓴다.
+    allowed_orders: tuple[str, ...] | None = Field(default=None, max_length=11)
+    max_orders: int | None = Field(default=None, ge=1, le=12)
+    valid_ticks: int | None = Field(default=None, ge=1, le=600)
 
 
 DEFAULT_COMMANDER = AgentSpec(cadence_ticks=DEFAULT_CADENCES["COMMANDER"])
@@ -131,27 +136,37 @@ class BudgetSpec(BaseModel):
     max_calls_per_side: int | None = Field(default=None, ge=1)
     max_tokens_in_per_side: int | None = Field(default=None, ge=1)
     max_tokens_out_per_side: int | None = Field(default=None, ge=1)
-    #: SPEC §9 표기(USD). 내부는 1/1000 USD 정수로 다룬다.
+    #: SPEC §9 표기(USD). 내부는 **마이크로 USD 정수**(1e-6)로 다룬다(SD-7).
     max_cost_usd_per_side: float | None = Field(default=None, ge=0)
+    #: 단가의 권위 단위는 마이크로(1e-6 USD / 1k 토큰)다. $0.14/M = 140 µUSD/1k.
+    price_usd_micro_per_1k_in: int | None = Field(default=None, ge=0)
+    price_usd_micro_per_1k_out: int | None = Field(default=None, ge=0)
+    #: prompt caching으로 맞힌 입력 토큰의 단가. 비우면 일반 입력 단가를 쓴다.
+    price_usd_micro_per_1k_in_cached: int | None = Field(default=None, ge=0)
+    #: deprecated — 마이크로 단가가 없을 때만 쓰는 밀리 단가(1/1000 USD / 1k).
     price_usd_milli_per_1k_in: int = Field(default=0, ge=0)
     price_usd_milli_per_1k_out: int = Field(default=0, ge=0)
-    #: prompt caching으로 맞힌 입력 토큰의 단가. 비우면 일반 입력 단가를 쓴다.
     price_usd_milli_per_1k_in_cached: int | None = Field(default=None, ge=0)
 
     def quotas(self) -> dict[Side, AgentQuota]:
-        cost_milli = (
-            None if self.max_cost_usd_per_side is None else round(self.max_cost_usd_per_side * 1000)
+        cost_micro = (
+            None
+            if self.max_cost_usd_per_side is None
+            else round(self.max_cost_usd_per_side * 1_000_000)
         )
         quota = AgentQuota(
             max_calls=self.max_calls_per_side,
             max_tokens_in=self.max_tokens_in_per_side,
             max_tokens_out=self.max_tokens_out_per_side,
-            max_cost_usd_milli=cost_milli,
+            max_cost_usd_micro=cost_micro,
         )
         return {side: quota for side in SIDES}
 
     def price(self) -> PriceCard:
         return PriceCard(
+            usd_micro_per_1k_in=self.price_usd_micro_per_1k_in,
+            usd_micro_per_1k_out=self.price_usd_micro_per_1k_out,
+            usd_micro_per_1k_in_cached=self.price_usd_micro_per_1k_in_cached,
             usd_milli_per_1k_in=self.price_usd_milli_per_1k_in,
             usd_milli_per_1k_out=self.price_usd_milli_per_1k_out,
             usd_milli_per_1k_in_cached=self.price_usd_milli_per_1k_in_cached,
@@ -262,7 +277,7 @@ def _uses_llm(config: MatchConfig) -> bool:
 
 
 def _usage_summary(usage: BudgetUsage) -> dict[str, Any]:
-    """진영별 모델 소비 요약 (`metrics.json`의 `llm`). 비용은 1/1000 USD다."""
+    """진영별 모델 소비 요약 (`metrics.json`의 `llm`). 비용은 마이크로 USD가 권위 값이다."""
     return {
         "calls": usage.calls,
         "tokens_in": usage.tokens_in,
@@ -272,6 +287,7 @@ def _usage_summary(usage: BudgetUsage) -> dict[str, Any]:
             round(usage.cached_tokens_in / usage.tokens_in, 4) if usage.tokens_in else 0.0
         ),
         "latency_ms_avg": (round(usage.latency_ms_total / usage.calls, 1) if usage.calls else 0.0),
+        "cost_usd_micro": usage.cost_usd_micro,
         "cost_usd_milli": usage.cost_usd_milli,
         "orders_dropped": usage.orders_dropped,
         "retries": usage.retries,
@@ -530,6 +546,8 @@ class MatchRunner:
             )
             self._artifacts.create()
             self._artifacts.write_manifest(self._manifest())
+            # 리플레이 자기완결(H-5): 그 교전이 쓴 카탈로그 **원문**을 함께 남긴다.
+            self._artifacts.write_ontology(self.world.ontology.canonical_json())
 
         self._human = DeliveryQueue()
         self._lock = threading.RLock()
@@ -675,6 +693,10 @@ class MatchRunner:
                     self._hash_entries,
                     final_tick=world.tick,
                     final_hash=result.state_hash,
+                    hash_contract_version=HASH_CONTRACT_VERSION,
+                    ontology_hash=world.ontology_hash,
+                    bake_hash=world.bake_hash,
+                    bake_version=world.ontology_bake_version,
                 )
                 self._artifacts.write_result(result.as_dict())
                 self._artifacts.write_metrics(metrics)
@@ -811,7 +833,11 @@ class MatchRunner:
                     for side in SIDES
                 },
                 "llm": {side: _usage_summary(self.tracker.usage(side)) for side in SIDES},
-                "budget": [usage.model_dump(mode="json") for usage in self.tracker.snapshot()],
+                #: 예산 스냅샷 + 표시용 USD(`cost_usd`). 웹 HUD가 이 값을 그대로 쓴다.
+                "budget": [
+                    {**usage.model_dump(mode="json"), "cost_usd": usage.cost_usd}
+                    for usage in self.tracker.snapshot()
+                ],
                 "duration_wall_seconds": round(time.monotonic() - self._started_wall, 3),
             }
 
@@ -829,6 +855,9 @@ class MatchRunner:
                     side,
                     "COMMANDER",
                     cadence_ticks=spec.commander.cadence_ticks or DEFAULT_CADENCES["COMMANDER"],
+                    allowed_orders=spec.commander.allowed_orders,
+                    max_orders=spec.commander.max_orders,
+                    valid_ticks=spec.commander.valid_ticks,
                 )
             )
             slots.append(
@@ -838,11 +867,20 @@ class MatchRunner:
                     "BATTALION",
                     cadence_ticks=spec.battalion.cadence_ticks or DEFAULT_CADENCES["BATTALION"],
                     formation_id=self._formation_of(side),
+                    allowed_orders=spec.battalion.allowed_orders,
+                    max_orders=spec.battalion.max_orders,
+                    valid_ticks=spec.battalion.valid_ticks,
                 )
             )
             slots.append(
                 AgentSlot.for_agent(
-                    commander, side, "SORTIE", cadence_ticks=DEFAULT_CADENCES["SORTIE"]
+                    commander,
+                    side,
+                    "SORTIE",
+                    cadence_ticks=DEFAULT_CADENCES["SORTIE"],
+                    allowed_orders=spec.commander.allowed_orders,
+                    max_orders=spec.commander.max_orders,
+                    valid_ticks=spec.commander.valid_ticks,
                 )
             )
         return tuple(slots)
@@ -869,6 +907,11 @@ class MatchRunner:
             "scheduler_mode_requested": self.config.scheduler_mode,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "static_context_id": world.static_context_id(),
+            "hash_contract_version": HASH_CONTRACT_VERSION,
+            "ontology_hash": world.ontology_hash,
+            "ontology_bake_hash": world.bake_hash,
+            "ontology_bake_version": world.ontology_bake_version,
+            #: deprecated 별칭 — `ontology_hash`와 같은 값(기존 도구 호환, H-2).
             "catalog_hash": world.catalog_hash,
             "initial_state_hash": world.state_hash(),
             "agents": [
@@ -881,6 +924,13 @@ class MatchRunner:
                     "endpoint_host": slot.agent.describe().endpoint_host,
                     "cadence_ticks": slot.cadence_ticks,
                     "deadline_ticks": slot.deadline_ticks,
+                    "seat_spec": {
+                        "allowed_orders": None
+                        if slot.allowed_orders is None
+                        else list(slot.allowed_orders),
+                        "max_orders": slot.max_orders,
+                        "valid_ticks": slot.valid_ticks,
+                    },
                 }
                 for slot in self._scheduler.slots
             ],

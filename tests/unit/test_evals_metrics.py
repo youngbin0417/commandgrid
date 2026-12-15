@@ -138,6 +138,9 @@ def test_match_row_extracts_section_8_2_metrics() -> None:
     assert set(row.llm) == {"BLUE"}
     assert row.llm["BLUE"].cache_hit_ratio == 0.75
     assert row.llm["BLUE"].decision_latency_ms_p95 == 900.0
+    # 비용은 마이크로가 권위 값이고 milli는 표시용 파생이다(SD-7). 구 아티팩트(milli만 있는
+    # payload)는 micro로 환산해 읽는다 — 0으로 접히지 않는다.
+    assert row.cost_usd_micro == 12_000
     assert row.cost_usd_milli == 12
     # 인간 개입: 2건 접수, 1건 수락, 100틱 안에 같은 제대 지원 1건 → alignment 1.0
     assert row.human.orders == 2

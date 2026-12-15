@@ -70,6 +70,7 @@ class SideUsage(BaseModel):
     cached_tokens_in: int = 0
     cache_hit_ratio: float = 0.0
     model_latency_ms_avg: float = 0.0
+    cost_usd_micro: int = 0
     cost_usd_milli: int = 0
     orders_dropped: int = 0
     retries: int = 0
@@ -79,7 +80,7 @@ class SideUsage(BaseModel):
 
     @property
     def cost_usd(self) -> float:
-        return round(self.cost_usd_milli / 1000, 6)
+        return round(self.cost_usd_micro / 1_000_000, 6)
 
 
 class OverrideMetrics(BaseModel):
@@ -134,6 +135,7 @@ class MatchRow(BaseModel):
     human: OverrideMetrics = Field(default_factory=OverrideMetrics)
     llm: dict[str, SideUsage] = Field(default_factory=dict)
     tactical_efficiency: dict[str, dict[str, float | None]] = Field(default_factory=dict)
+    cost_usd_micro: int = 0
     cost_usd_milli: int = 0
     duration_wall_seconds: float = 0.0
     artifacts: str | None = None
@@ -144,7 +146,7 @@ class MatchRow(BaseModel):
 
     @property
     def cost_usd(self) -> float:
-        return round(self.cost_usd_milli / 1000, 6)
+        return round(self.cost_usd_micro / 1_000_000, 6)
 
     def agent_on(self, side: Side) -> str:
         return self.a_agent if side == self.a_side else self.b_agent
@@ -207,6 +209,14 @@ def _optional_float(value: Any) -> float | None:
     return float(value) if isinstance(value, int | float) else None
 
 
+def _micro(payload: Mapping[str, Any]) -> int:
+    """비용(µUSD). `cost_usd_micro`가 없으면 밀리 값을 환산한다(구 아티팩트 호환)."""
+    micro = payload.get("cost_usd_micro")
+    if isinstance(micro, int | float):
+        return int(micro)
+    return _int(payload.get("cost_usd_milli")) * 1000
+
+
 def _side_usage(payload: Mapping[str, Any]) -> SideUsage:
     return SideUsage(
         calls=_int(payload.get("calls")),
@@ -215,6 +225,7 @@ def _side_usage(payload: Mapping[str, Any]) -> SideUsage:
         cached_tokens_in=_int(payload.get("cached_tokens_in")),
         cache_hit_ratio=_float(payload.get("cache_hit_ratio")),
         model_latency_ms_avg=_float(payload.get("latency_ms_avg")),
+        cost_usd_micro=_micro(payload),
         cost_usd_milli=_int(payload.get("cost_usd_milli")),
         orders_dropped=_int(payload.get("orders_dropped")),
         retries=_int(payload.get("retries")),
@@ -413,6 +424,7 @@ def match_row(
         human=_override_metrics(orders, formations or {}),
         llm=llm,
         tactical_efficiency=efficiency,
+        cost_usd_micro=sum(usage.cost_usd_micro for usage in llm.values()),
         cost_usd_milli=sum(usage.cost_usd_milli for usage in llm.values()),
         duration_wall_seconds=_float(_get(metrics, "duration_wall_seconds")),
         artifacts=artifacts,
@@ -458,6 +470,7 @@ class MatchupSummary(BaseModel):
     calls: int = 0
     model_latency_ms_avg: float = 0.0
     decision_latency_ms_p95: float = 0.0
+    cost_usd_micro: int = 0
     cost_usd_milli: int = 0
     orders_dropped: int = 0
     retries: int = 0
@@ -466,7 +479,7 @@ class MatchupSummary(BaseModel):
 
     @property
     def cost_usd(self) -> float:
-        return round(self.cost_usd_milli / 1000, 6)
+        return round(self.cost_usd_micro / 1_000_000, 6)
 
 
 def summarize_matchup(
@@ -563,6 +576,7 @@ def summarize_matchup(
         calls=calls,
         model_latency_ms_avg=round(latency_weighted / calls, 1) if calls else 0.0,
         decision_latency_ms_p95=round(max(decision_p95), 1) if decision_p95 else 0.0,
+        cost_usd_micro=sum(row.cost_usd_micro for row in rows),
         cost_usd_milli=sum(row.cost_usd_milli for row in rows),
         orders_dropped=sum(row.orders_dropped for row in rows),
         retries=sum(usage.retries for row in rows for usage in row.llm.values()),

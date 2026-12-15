@@ -77,25 +77,105 @@ def test_verify_replay_still_matches_after_timeline_refactor(store: ArtifactStor
     assert verification.checked_hashes > 0
 
 
-def test_manifest_records_the_ontology_catalog_hash(store: ArtifactStore) -> None:
-    """리플레이는 같은 카탈로그에서만 성립한다 — 매니페스트가 지문을 남긴다(PR #6)."""
+def test_manifest_records_the_ontology_hash_and_bake(store: ArtifactStore) -> None:
+    """리플레이는 같은 카탈로그·같은 bake에서만 성립한다 — 매니페스트가 둘 다 남긴다(H-2)."""
     manifest = store.read_json("manifest.json")
     timeline = load_timeline(store)
-    assert manifest["catalog_hash"] == timeline.world.catalog_hash
-    assert len(str(manifest["catalog_hash"])) == 32
+    assert manifest["hash_contract_version"] == 2
+    assert manifest["ontology_hash"] == timeline.world.ontology_hash
+    assert manifest["ontology_bake_hash"] == timeline.world.bake_hash
+    assert manifest["ontology_bake_version"] == 1
+    assert len(str(manifest["ontology_hash"])) == 32
+    assert len(str(manifest["ontology_bake_hash"])) == 16
+    # deprecated 별칭은 같은 값이다(기존 도구 호환).
+    assert manifest["catalog_hash"] == manifest["ontology_hash"]
 
 
-def test_verify_replay_reports_a_catalog_mismatch(store: ArtifactStore, tmp_path: Path) -> None:
-    """카탈로그가 다른 리플레이는 '해시 불일치'가 아니라 '카탈로그 불일치'로 알려 준다."""
+def test_verify_replay_reports_an_ontology_hash_mismatch(
+    store: ArtifactStore, tmp_path: Path
+) -> None:
+    """카탈로그가 다른 리플레이는 '해시 불일치'가 아니라 2순위 사유로 알려 준다(H-4)."""
     source = store.root
     run_copy = tmp_path / "runs" / source.name
     shutil.copytree(source, run_copy)
     manifest = json.loads((run_copy / "manifest.json").read_text())
-    manifest["catalog_hash"] = "0" * 32
+    manifest["ontology_hash"] = "0" * 32
     (run_copy / "manifest.json").write_text(json.dumps(manifest))
 
     verification = verify_replay(ArtifactStore.from_run_path(run_copy))
 
     assert verification.ok is False
-    assert verification.reason == "ontology catalog mismatch"
+    assert verification.reason == "ontology_hash mismatch"
     assert verification.expected == "0" * 32
+
+
+def test_verify_replay_reports_a_bake_mismatch(store: ArtifactStore, tmp_path: Path) -> None:
+    """카탈로그가 같아도 bake 코드가 다르면 3순위 사유로 갈린다 — 엔진 수치 해석의 회귀(R-17)."""
+    source = store.root
+    run_copy = tmp_path / "runs" / source.name
+    shutil.copytree(source, run_copy)
+    manifest = json.loads((run_copy / "manifest.json").read_text())
+    manifest["ontology_bake_hash"] = "f" * 16
+    (run_copy / "manifest.json").write_text(json.dumps(manifest))
+
+    verification = verify_replay(ArtifactStore.from_run_path(run_copy))
+
+    assert verification.ok is False
+    assert verification.reason == "bake mismatch"
+
+
+def test_verify_replay_reports_a_contract_version_mismatch(
+    store: ArtifactStore, tmp_path: Path
+) -> None:
+    """구 아티팩트(계약 v1)는 1순위에서 멈춘다 — 해시 체인까지 가지 않는다."""
+    source = store.root
+    run_copy = tmp_path / "runs" / source.name
+    shutil.copytree(source, run_copy)
+    manifest = json.loads((run_copy / "manifest.json").read_text())
+    manifest.pop("hash_contract_version", None)
+    (run_copy / "manifest.json").write_text(json.dumps(manifest))
+
+    verification = verify_replay(ArtifactStore.from_run_path(run_copy))
+
+    assert verification.ok is False
+    assert verification.reason == "hash contract version mismatch"
+    assert verification.checked_hashes == 0
+
+
+def test_artifact_ontology_snapshot_is_the_catalog_source(
+    store: ArtifactStore, tmp_path: Path
+) -> None:
+    """리플레이는 **아티팩트의 카탈로그 원문**으로 세계를 만든다(H-5).
+
+    코드의 현재 카탈로그가 아니라 기록된 원문이 쓰이는지 확인한다 — 그래야 데이터가 바뀐 뒤에도
+    과거 교전이 자기 카탈로그로 재생된다.
+    """
+    source = store.root
+    run_copy = tmp_path / "runs" / source.name
+    shutil.copytree(source, run_copy)
+    recorded = json.loads((run_copy / "ontology.json").read_text())
+
+    original = load_timeline(ArtifactStore.from_run_path(run_copy)).world
+    powered = int(original.baked.power_of("ARMOR"))
+
+    # 카탈로그 한 값을 바꿔 아티팩트에 다시 쓴다.
+    for unit in recorded["unit_types"]:
+        if unit["unit_type"] == "ARMOR":
+            unit["base_power"] += 1
+    (run_copy / "ontology.json").write_text(json.dumps(recorded))
+
+    changed = load_timeline(ArtifactStore.from_run_path(run_copy)).world
+    assert changed.baked.power_of("ARMOR") == powered + 1
+    assert changed.ontology_hash != original.ontology_hash
+    # 매니페스트는 원래 지문을 들고 있으므로 검증은 2순위에서 멈춘다(해시 체인보다 앞).
+    verification = verify_replay(ArtifactStore.from_run_path(run_copy))
+    assert verification.ok is False
+    assert verification.reason == "ontology_hash mismatch"
+
+
+def test_ontology_snapshot_is_listed_in_the_artifacts(store: ArtifactStore) -> None:
+    names = {row["name"] for row in store.listing()}
+    assert "ontology.json" in names
+    text = store.read_ontology_text()
+    assert text is not None
+    assert json.loads(text)["catalog_id"].startswith("cg-ontology-")

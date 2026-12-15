@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-15 (PR #6 온톨로지 카탈로그) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) |
+| 최종 갱신 | 2026-12-15 (PR #8 P4-0 코어 계약 — bake·해시 v2·micro-USD) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) |
 
 ---
 
@@ -23,7 +23,7 @@ CommandGrid는 **"모델이 없어도 돌아간다"** 는 주장 위에 서 있�
 너가 만드는 것은 6개 계층이다:
 
 ```text
-core/      순수 엔진 (ids terrain units comms supply air orders intent snapshot world tick ontology)
+core/      순수 엔진 (ids terrain units comms supply air orders intent snapshot world tick ontology bake)
 scenarios/ 시나리오 데이터 (엔진 기능 추가 없이 새 전장) + data/ontology.json 로더
 agents/    어댑터 (rulebot, llm, human bridge, replay)
 harness/   실시간 루프·스케줄·예산·아티팩트
@@ -89,7 +89,7 @@ projects/commandgrid/
 ├── src/commandgrid/
 │   ├── data/                ← ontology.json (병종·무기·능력·상성 카탈로그, 패키지 포함 데이터)
 │   ├── core/               ← ids terrain units comms supply air orders intent
-│   │                         snapshot agents world tick ontology
+│   │                         snapshot agents world tick ontology bake
 │   ├── scenarios/          ← ontology.py(카탈로그 로더) east_coast.py ridge_defense.py (데이터)
 │   ├── agents/             ← rulebot.py, llm.py, human.py, replay.py, registry.py
 │   ├── harness/            ← clock.py scheduler.py router.py budget.py artifacts.py
@@ -148,6 +148,18 @@ projects/commandgrid/
 | N-18 | 웹은 상태를 **그리기만** 한다. 규칙·보간 외 계산 금지 | 리뷰 |
 | N-19 | 엔진은 LLM 응답을 기다리며 **블로킹하지 않는다** | `ASYNC` 린트 + 타임아웃 테스트 |
 | N-20 | PR 하나 = 관심사 하나. 변경 ≤ 400줄(테스트·데이터 제외) | PR 템플릿 |
+| N-21 | **번들은 데이터다.** 지휘 에이전트 세대는 코드 생성이 아니라 데이터(플레이북·기억·티어 모델 ID)다 | `bundle.toml` 스키마 검증 (P4-6) |
+| N-22 | **라우터는 순수 함수다.** `RouterContext` → `TierPlan`, 클록·난수·네트워크·환경변수 없음 | 단위 테스트 + import 계약 (P4-4) |
+| N-23 | **학습은 계약을 건드리지 않는다.** 코어·시나리오·카탈로그·밸런스·평가 시드·단가·신용·MOE 가중치·프롬프트 상한은 학습 대상이 아니다 | 제안 스키마 검증 (P4-7) |
+| N-24 | **세대 채택에는 게이트 증거가 필요하다.** 고정 앵커 + paired 비교 + held-out 시드 + 사람 승인 | `gate.json` (P4-8) |
+| **N-25** | **핫패스는 카탈로그를 조회하지 않는다.** `step()`·`validate_order()`·관측 판정은 `BakedOntology`만 읽는다 | **bake 가드 테스트** — `OntologyCatalog` 조회 메서드를 전부 예외로 만든 채 1,000틱 완주 (`tests/determinism/test_bake_guard.py`) |
+| N-26 | **프롬프트는 상한을 넘겨 나가지 않는다.** 넘으면 자르고, 못 자르면 호출하지 않는다(`SKIPPED`) | 조립 하드 검사 + `prompt_budget.over_cap` (P4-3) |
+| N-27 | **좌석은 진영당 1개다**(단일 C2). 레거시 `BATTALION`·`SORTIE`는 옵트인 대조군 | `harness/seat.py` + `manifest.agents[].seat_id` (P4-2) |
+| N-28 | **COA의 근거는 참조다.** COP·온톨로지에 실재하는 ID만 쓰고, 없는 참조는 버리고 센다 | `coa.validate(cop, baked)` (P4-6) |
+| N-29 | **고영향 작전은 승인 없이 실행하지 않는다.** ROE가 사전 승인으로 정한 항은 승인 전까지 엔진에 닿지 않는다 | `approval` 게이트 + 감사 로그 (P4-6) |
+
+> N-21~N-24·N-26~N-29는 Phase 4 계약으로 **지금 문서에 못박았고**, 기계적 강제는 표기한 단계에서 켠다.
+> P4-0이 이미 강제하는 것은 **N-25**(bake 가드)와 N-20의 변경 크기 규율이다.
 
 ### 2.1 비밀·로그 가드레일
 
@@ -273,6 +285,12 @@ source_modules = ["commandgrid.scenarios"]
 forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server"]
 ```
 
+> **N-25의 강제 수단은 import-linter가 아니라 bake 가드 테스트다.** 함수 호출 단위("카탈로그 조회
+> 함수 금지")는 import 계약으로 표현할 수 없다. 그래서 `core/tick`·`core/units`·`core/orders`·
+> `core/snapshot`이 `core/ontology`의 **타입**(`Capability`·`UnitKind`)을 import하는 것은 허용하고,
+> 조회 메서드 호출은 `tests/determinism/test_bake_guard.py`가 카탈로그를 봉인한 채 1,000틱·판정
+> 200건을 돌려 막는다. 새 조회 경로를 만들면 그 테스트가 먼저 깨진다.
+>
 > 계약 코드는 Phase 1-A에서 `design/contract/` → `src/commandgrid/`로 승격됐다.
 > `design/contract/`는 Phase 0 기록으로 남기고, `scripts/verify_spec.py`는 이제 SPEC 블록을
 > `src/commandgrid`와 비교한다.
@@ -283,7 +301,7 @@ forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.s
 
 | 모듈 | 하는 일 | **하지 않는 일** |
 |---|---|---|
-| `core/` | 상태·규칙·틱·검증·해시 | 모델 호출, 파일 쓰기, 클록, 설정 로딩 |
+| `core/` | 상태·규칙·틱·검증·해시 · **카탈로그 → bake 테이블 컴파일** | 모델 호출, 파일 쓰기, 클록, 설정 로딩 |
 | `scenarios/` | 전장 데이터·편성·목표 | 규칙 구현, 엔진 상태 변경 |
 | `agents/` | 룰봇·LLM·인간 브리지 | 세계 직접 수정, 명령 집행 |
 | `harness/` | 틱 클록, 스케줄, 전달, 예산, 아티팩트 | 규칙 재구현 |
@@ -411,6 +429,12 @@ def test_different_seed_differs() -> None:
 - 온톨로지 카탈로그가 상태에 들어가므로 **데이터 한 줄만 바꿔도 해시가 바뀐다**. 그래서 사거리·전투력을
   옮기는 리팩터는 `test_catalog_migration_preserved_behaviour`(카탈로그를 뺀 해시 == 이전 기준선)로
   동작 불변을 증명한다.
+- **해시 계약 v2(P4-0)**: `state_hash` 입력 = 상태 본문 + `ontology_hash` + `bake_hash` +
+  `hash_contract_version=2`. 카탈로그 본문은 넣지 않는다. 구조·순서·계수를 바꾸지 않는 리팩터는
+  `tests/determinism/test_hash_contract_v2.py`와 bake 지문 테스트로 확인하고, 기준선 파일은
+  **한 번만** 갱신한다(갱신 전후 해시를 PR 본문에 적는다 — AGENTS §6.4, H-1~H-4).
+- `bake_hash`가 바뀌면 "카탈로그는 같은데 엔진 수치 해석이 달라졌다"는 뜻이다. 리플레이 검증이 그
+  사유로 멈추므로, 의도된 변경이면 `bake_version`을 올리고 PR 본문에 적는다.
 
 ### 6.5 LLM 실측 규약
 
@@ -670,6 +694,9 @@ SPEC 절: §X.Y / AC: P?-?
 10. **밸런스는 아직 검증되지 않았다.** 기준 시나리오는 룰봇끼리 5분에 공격군이 전멸한다. P1-8 게이트 전까지 승률을 인용하지 않는다.
 11. **수치는 카탈로그에 있다.** `core/`에 사거리·전투력·기동 상수를 새로 만들지 않는다 — 병종 이름으로
     분기하려는 순간이 카탈로그에 능력을 더해야 하는 순간이다(`range_for(kind, capability)`).
-12. **`data/ontology.json`은 패키지 데이터다.** `core/`가 이 파일을 읽으면 N-5 위반이다. 읽는 곳은
+12. **bake 테이블은 상태가 아니다.** `WorldState.baked`는 직렬화·해시에 들어가지 않고, 해시에는 지문
+    (`ontology_hash`·`bake_hash`)만 들어간다. 새 수치가 필요하면 카탈로그에 더하고 `bake()`가 그
+    테이블을 만들게 한다 — `step()`에서 `world.ontology`를 다시 읽지 않는다(N-25).
+13. **`data/ontology.json`은 패키지 데이터다.** `core/`가 이 파일을 읽으면 N-5 위반이다. 읽는 곳은
     `scenarios/ontology.py` 하나이고 `importlib.resources`로 정적 1회 로드한다. `verify_spec.py`가
     추출 패키지에 이 파일을 복사하므로 스모크 테스트도 같은 데이터를 본다.

@@ -58,6 +58,7 @@ def order_context(world: WorldState, side: Side) -> OrderContext:
         air_pool=world.air_pool(side),
         terrain=world.terrain,
         ontology=world.ontology,
+        baked=world.baked,
     )
 
 

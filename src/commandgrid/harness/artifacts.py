@@ -4,12 +4,13 @@
 
 ```text
 runs/{match_id}/
-├── manifest.json          설정·시드·프로토콜·에이전트 식별자·초기 해시
+├── manifest.json          설정·시드·프로토콜·에이전트 식별자·초기 해시·온톨로지 지문
+├── ontology.json          그 교전이 쓴 온톨로지 카탈로그 원문(리플레이 자기완결, H-5)
 ├── replay/
 │   ├── events.jsonl       틱별 이벤트
 │   ├── orders.jsonl       수락/거부 판정이 붙은 모든 명령
 │   ├── locks.jsonl        인간 개입 잠금 전이(리플레이에 필요)
-│   └── hashes.json        100틱마다 상태 해시(무결성 체인)
+│   └── hashes.json        해시 계약 v2 헤더 + 100틱마다 상태 해시(무결성 체인)
 ├── result.json            승자·점수·소요 틱
 ├── metrics.json           지표 + 표본 수
 └── report.md              사람이 읽는 결과
@@ -32,6 +33,7 @@ HASH_INTERVAL_TICKS: int = 100
 
 ARTIFACT_NAMES: tuple[str, ...] = (
     "manifest.json",
+    "ontology.json",
     "result.json",
     "metrics.json",
     "report.md",
@@ -113,6 +115,21 @@ class ArtifactStore:
         target.write_text(text, encoding="utf-8")
         return target
 
+    def write_ontology(self, canonical_text: str) -> Path:
+        """그 교전이 쓴 온톨로지 카탈로그 **원문**을 남긴다(H-5).
+
+        리플레이는 이 파일로 세계를 재구성하고 `ontology_hash`로 대조한다. 그래서 데이터가
+        나중에 바뀌어도 과거 교전이 자기 카탈로그로 재생된다 — 리플레이 계약이 자기완결이 된다.
+        """
+        target = self.path("ontology.json")
+        target.write_text(canonical_text.rstrip("\n") + "\n", encoding="utf-8")
+        return target
+
+    def read_ontology_text(self) -> str | None:
+        """기록된 카탈로그 원문. 구 아티팩트에는 없다(그때는 `None`)."""
+        target = self.path("ontology.json")
+        return target.read_text(encoding="utf-8") if target.is_file() else None
+
     def append_event(self, payload: Mapping[str, Any]) -> None:
         self._append_jsonl("replay/events.jsonl", payload)
 
@@ -128,10 +145,19 @@ class ArtifactStore:
         *,
         final_tick: int,
         final_hash: str,
+        hash_contract_version: int,
+        ontology_hash: str,
+        bake_hash: str,
+        bake_version: int,
     ) -> Path:
+        """해시 체인 + 계약 메타(H-3). 헤더만 읽어도 어느 온톨로지·어느 bake로 돈 판인지 안다."""
         return self._write_json(
             "replay/hashes.json",
             {
+                "hash_contract_version": hash_contract_version,
+                "ontology_hash": ontology_hash,
+                "bake_hash": bake_hash,
+                "bake_version": bake_version,
                 "interval_ticks": HASH_INTERVAL_TICKS,
                 "entries": [{"tick": tick, "hash": value} for tick, value in entries],
                 "final": {"tick": final_tick, "hash": final_hash},

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, TypeAdapter, model_validator
 
 from .air import AirPool, SortieRole
+from .bake import BakedOntology, BakeViolation, bake
 from .ids import FormationId, IntentId, OrderId, Sector, Side, Tick, UnitId
 from .ontology import Capability, OntologyCatalog
 from .terrain import TerrainMap
@@ -188,7 +189,11 @@ class OrderVerdict(BaseModel):
 
 
 class OrderContext(BaseModel):
-    """검증에 필요한 세계의 최소 투영. 엔진은 이 컨텍스트만 넘긴다."""
+    """검증에 필요한 세계의 최소 투영. 엔진은 이 컨텍스트만 넘긴다.
+
+    판정은 **bake 테이블만** 읽는다(I-11). `ontology`는 경계(테스트·스크립트)가 카탈로그만
+    넘겼을 때의 호환용이고, 한 번 bake해서 `baked`로 바꿔 둔다.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -202,8 +207,19 @@ class OrderContext(BaseModel):
     air_pool: AirPool | None = None
     #: 관측 판정(능선 음영)에 쓰는 지형. 없으면 거리만 본다(최소 컨텍스트).
     terrain: TerrainMap | None = None
-    #: 사거리·능력 판정의 출처. 병종 이름 대신 카탈로그의 능력을 본다(§4.4 온톨로지).
-    ontology: OntologyCatalog
+    #: 카탈로그 원문. 핫패스는 읽지 않는다 — `baked`가 없을 때 한 번 컴파일하는 용도다.
+    ontology: SkipValidation[OntologyCatalog | None] = Field(default=None, exclude=True, repr=False)
+    #: 컴파일된 정수 테이블. 엔진은 이것만 본다(직렬화·해시 대상 아님, I-11).
+    baked: SkipValidation[BakedOntology | None] = Field(default=None, exclude=True, repr=False)
+
+    @model_validator(mode="after")
+    def _bind_baked(self) -> OrderContext:
+        """카탈로그만 넘어왔으면 여기서 한 번 컴파일한다(엔진은 `baked=`로 바로 넘긴다)."""
+        if self.baked is None:
+            if self.ontology is None:
+                raise ValueError("OrderContext needs baked tables or an ontology catalog")
+            object.__setattr__(self, "baked", bake(self.ontology))
+        return self
 
     def unit(self, unit_id: str) -> Unit | None:
         for unit in self.units:
@@ -236,17 +252,27 @@ def target_unit_id(order: Order) -> UnitId | None:
     return None
 
 
-def capability_range(ctx: OrderContext, unit: Unit, capability: Capability) -> int:
-    """그 부대가 그 능력으로 닿는 거리(sector). 카탈로그 + 지형 보정(§4.4).
+def capability_range(
+    baked: BakedOntology, unit: Unit, capability: Capability, band: str | None
+) -> int:
+    """그 부대가 그 능력으로 닿는 거리(sector). bake 테이블 + 지형 보정(§4.4).
 
-    판정(여기)과 집행(`tick.py`)이 같은 함수를 쓰도록 한 곳에 둔다. 능력이 없으면 0이다.
+    판정(`validate_order`)과 집행(`tick.py`)이 같은 테이블을 쓰도록 한 곳에 둔다. 능력이 없으면 0.
     """
-    band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
-    return ctx.ontology.range_for(unit.kind, capability, band)
+    return baked.reach(unit.kind, capability, band)
+
+
+def baked_of(ctx: OrderContext) -> BakedOntology:
+    """컨텍스트의 bake 테이블(비-옵셔널 접근). 계약 위반은 조용히 넘기지 않는다."""
+    baked = ctx.baked
+    if baked is None:  # 검증기가 채우므로 도달하지 않는다
+        raise BakeViolation("order context has no baked ontology")
+    return baked
 
 
 def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
-    """명령 수락 판정. 부작용 없음 — 세계를 바꾸지 않는다."""
+    """명령 수락 판정. 부작용 없음 — 세계를 바꾸지 않고, 카탈로그도 조회하지 않는다."""
+    baked = baked_of(ctx)
     if order.side != ctx.side:
         return OrderVerdict(status="REJECT", reason="WRONG_SIDE", detail=f"order side {order.side}")
     if order.expires_at_tick <= ctx.tick:
@@ -268,7 +294,7 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                 reason="NO_NAVAL_ROUNDS",
                 detail=f"left={ctx.naval_rounds.get(ctx.side, 0)}",
             )
-        if not naval_in_range(order.target, ctx.ontology):
+        if not naval_in_range(order.target, baked):
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
@@ -291,14 +317,14 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     detail="spotter link down",
                     retryable=True,
                 )
-            if not ctx.ontology.has_capability(spotter.kind, "SPOTTER"):
+            if not baked.has(spotter.kind, "SPOTTER"):
                 return OrderVerdict(
                     status="REJECT",
                     reason="NO_OBSERVER",
                     detail=f"spotter kind {spotter.kind} has no SPOTTER capability",
                     retryable=True,
                 )
-            if not sector_visible(spotter, order.target, ctx.ontology, ctx.terrain):
+            if not sector_visible(spotter, order.target, baked, ctx.terrain):
                 return OrderVerdict(
                     status="REJECT",
                     reason="NO_OBSERVER",
@@ -339,7 +365,8 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     retryable=True,
                 )
     if isinstance(order, SupportFireOrder):
-        reach = capability_range(ctx, unit, "INDIRECT_FIRE")
+        band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
+        reach = capability_range(baked, unit, "INDIRECT_FIRE", band)
         if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
         if unit.sector.chebyshev(order.target) > reach:
@@ -351,7 +378,8 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
         if unit.ammo < 50:
             return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="ammo")
     if isinstance(order, JamOrder):
-        reach = capability_range(ctx, unit, "JAMMING")
+        band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
+        reach = capability_range(baked, unit, "JAMMING", band)
         if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
         jam_distance = unit.sector.chebyshev(order.target)

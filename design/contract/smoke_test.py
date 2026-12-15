@@ -40,6 +40,31 @@ ENGINE_IS_LLM_FREE = "openai" not in sys.modules
 # `commandgrid.agents`는 LLM 어댑터를 함께 재수출하므로 모델 SDK를 끌어온다 — 그 뒤에 import한다.
 from commandgrid.agents import RuleBotAdapter  # noqa: E402
 
+#: I-11 가드가 봉인하는 카탈로그 조회 경로(§4.14).
+_QUERY_METHODS = (
+    "unit_type",
+    "weapon",
+    "capability",
+    "has_capability",
+    "weapon_for",
+    "terrain_modifier",
+    "range_for",
+    "ammo_cost_for",
+    "damage_for",
+    "effectiveness_for",
+    "base_power",
+    "speed",
+    "sensor_range",
+    "naval_weapon",
+    "naval_range",
+    "naval_damage",
+    "order_kinds_for",
+    "relations",
+    "canonical_json",
+    "catalog_hash",
+    "brief",
+)
+
 PASSED: list[str] = []
 
 
@@ -64,10 +89,10 @@ def main() -> int:
     from commandgrid.core.terrain import ridge_shadow
 
     road = march_speed(
-        world.unit("BLU-ARM-101"), world.terrain.effect(sector(10, 9)).movement, world.ontology
+        world.unit("BLU-ARM-101"), world.terrain.effect(sector(10, 9)).movement, world.baked
     )
     ridge = march_speed(
-        world.unit("BLU-ARM-101"), world.terrain.effect(sector(20, 9)).movement, world.ontology
+        world.unit("BLU-ARM-101"), world.terrain.effect(sector(20, 9)).movement, world.baked
     )
     assert road > ridge, (road, ridge)
     assert ridge_shadow(sector(5, 5), sector(25, 5), world.terrain)
@@ -117,7 +142,7 @@ def main() -> int:
         naval_rounds={"BLUE": 1, "RED": 2},
         air_pool=world.air_pool("BLUE"),
         terrain=world.terrain,
-        ontology=world.ontology,
+        baked=world.baked,
     )
     assert validate_order(ctx, move).accepted
 
@@ -480,6 +505,37 @@ def main() -> int:
     assert all(u.strength >= 0 for u in final_world.units)
     assert all(0 <= o.held_ticks <= final_world.tick for o in final_world.objectives)
     ok("state_invariants")
+
+    # 20. bake 계약 — 카탈로그는 교전 시작에 한 번 컴파일되고, 핫패스는 카탈로그를 조회하지 않는다
+    from commandgrid.core.bake import bake
+    from commandgrid.core.ontology import OntologyCatalog
+    from commandgrid.core.tick import step as _step
+
+    baked = bake(world.ontology)
+    assert baked.ontology_hash == world.ontology.catalog_hash()
+    assert baked.bake_hash and len(baked.bake_hash) == 16
+    assert baked.reach("ARTILLERY", "INDIRECT_FIRE") == world.ontology.range_for(
+        "ARTILLERY", "INDIRECT_FIRE"
+    )
+    assert world.ontology_hash == baked.ontology_hash
+    assert world.hash_payload()["hash_contract_version"] == 2
+
+    sealed = build_beachhead_scenario(seed=7)
+    originals = {name: getattr(OntologyCatalog, name) for name in _QUERY_METHODS}
+    try:
+        for name in _QUERY_METHODS:
+
+            def _deny(*args: object, _name: str = name, **kwargs: object) -> object:
+                raise AssertionError(f"hot path queried OntologyCatalog.{_name} (I-11)")
+
+            setattr(OntologyCatalog, name, _deny)
+        for _ in range(200):
+            sealed = _step(sealed, [])
+    finally:
+        for name, original in originals.items():
+            setattr(OntologyCatalog, name, original)
+    assert sealed.tick == 200
+    ok("bake_contract_and_hot_path_guard")
 
     print(f"\n{len(PASSED)} checks passed")
     print("checks:", ", ".join(PASSED))

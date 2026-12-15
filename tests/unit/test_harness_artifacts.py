@@ -17,7 +17,16 @@ def test_store_creates_standard_layout(tmp_path: Path) -> None:
     store.append_event({"tick": 10, "kind": "CONTACT"})
     store.append_order({"tick": 10, "status": "ACCEPT"})
     store.append_lock({"tick": 10, "locks": []})
-    store.write_hashes([(100, "abc")], final_tick=100, final_hash="abc")
+    store.write_hashes(
+        [(100, "abc")],
+        final_tick=100,
+        final_hash="abc",
+        hash_contract_version=2,
+        ontology_hash="o" * 32,
+        bake_hash="b" * 16,
+        bake_version=1,
+    )
+    store.write_ontology('{"catalog_id": "cg-ontology-test-1"}')
     store.write_result({"winner": "BLUE"})
     store.write_metrics({"order_validity": 1.0})
     store.write_report("# report\n")
@@ -29,6 +38,12 @@ def test_store_creates_standard_layout(tmp_path: Path) -> None:
     assert hashes["interval_ticks"] == 100
     assert hashes["entries"] == [{"tick": 100, "hash": "abc"}]
     assert hashes["final"] == {"tick": 100, "hash": "abc"}
+    # 해시 계약 v2 — 헤더만 읽어도 어느 온톨로지·어느 bake로 돈 판인지 안다(H-3).
+    assert hashes["hash_contract_version"] == 2
+    assert hashes["ontology_hash"] == "o" * 32
+    assert hashes["bake_hash"] == "b" * 16
+    # 카탈로그 원문 스냅샷 — 리플레이 자기완결의 근거(H-5).
+    assert store.read_ontology_text() is not None
     listed = {row["name"] for row in store.listing()}
     assert listed == set(ARTIFACT_NAMES)
 

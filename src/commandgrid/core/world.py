@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal
+from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from .air import AirPool, AirspaceCell, Sortie
+from .bake import BakedOntology, bake
 from .balance import BalanceProfile
 from .comms import Jammer
 from .ids import PROTOCOL_VERSION, ObjectiveId, Sector, Side, Tick, UnitId
@@ -17,6 +18,9 @@ from .terrain import TerrainMap
 from .units import Formation, HumanLock, Unit
 
 Phase = Literal["H_HOUR", "INLAND", "ENDED"]
+
+#: 해시 계약 버전 — 2는 "상태 해시가 온톨로지 지문을 포함한다"는 선언이다(H-1, I-12).
+HASH_CONTRACT_VERSION: Final[int] = 2
 
 
 class Objective(BaseModel):
@@ -106,11 +110,53 @@ class WorldState(BaseModel):
     contact_memory: tuple[ContactRecord, ...] = ()
     naval_rounds: dict[Side, int] = Field(default_factory=_initial_naval_rounds)
     balance: BalanceProfile = Field(default_factory=BalanceProfile)
-    #: 병종·무기·능력·상성·제약 카탈로그. 시나리오가 주입하고, 엔진은 여기서만 수치를 읽는다.
-    #: 상태에 들어가므로 카탈로그가 바뀌면 `state_hash()`가 바뀐다(의도된 변경은 기준선 갱신).
+    #: 병종·무기·능력·상성·제약 카탈로그. 시나리오가 주입한다. 상태에 들어가지만 **해시에는
+    #: 본문이 아니라 지문(`ontology_hash`)만** 들어간다 — 매 해시마다 8 KB를 다시 직렬화하지
+    #: 않기 위해서다(계약 v2, §6.1). 경계(프롬프트·웹·시나리오)만 이 원문을 읽는다.
     ontology: OntologyCatalog
     events: tuple[Event, ...] = ()
     winner: Side | None = None
+
+    #: 카탈로그를 컴파일한 정수 테이블. **상태가 아니라 캐시**이므로 직렬화·해시 대상이 아니다.
+    #: `baked` 프로퍼티로 읽고, 핫패스(`step`·판정·관측)는 오직 이것만 본다(I-11).
+    _baked: BakedOntology | None = PrivateAttr(default=None)
+    #: 어느 카탈로그 객체로 컴파일했는지(동일성). `model_copy`로 카탈로그를 갈아끼우면
+    #: 지문을 다시 계산하지 않고도 다른 객체임을 알 수 있다 — 갱신된 카탈로그는 새로 컴파일한다.
+    _baked_key: int | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _bind_ontology(self) -> WorldState:
+        """카탈로그에 bake 테이블을 한 번 묶는다. 팩토리·테스트를 고치지 않아도 되게 여기서 한다.
+
+        `model_copy`(틱 진행)는 검증을 다시 돌지 않으므로 테이블이 매 틱 재사용된다.
+        """
+        self._baked = bake(self.ontology)
+        self._baked_key = id(self.ontology)
+        return self
+
+    @property
+    def baked(self) -> BakedOntology:
+        """컴파일된 정수 테이블. 조회는 O(1) — 동일성 한 번 비교 뒤에는 필드 읽기뿐이다."""
+        baked = self._baked
+        if baked is None or self._baked_key != id(self.ontology):
+            baked = bake(self.ontology)
+            self._baked = baked
+            self._baked_key = id(self.ontology)
+        return baked
+
+    @property
+    def ontology_hash(self) -> str:
+        """카탈로그 지문(32자). 해시·매니페스트·리플레이 검증의 1순위 입력(H-1)."""
+        return self.baked.ontology_hash
+
+    @property
+    def bake_hash(self) -> str:
+        """bake 테이블 지문(16자). bake 코드가 바뀌면 카탈로그가 같아도 달라진다(H-2)."""
+        return self.baked.bake_hash
+
+    @property
+    def ontology_bake_version(self) -> int:
+        return self.baked.bake_version
 
     @property
     def unit_index(self) -> dict[str, Unit]:
@@ -118,8 +164,8 @@ class WorldState(BaseModel):
 
     @property
     def catalog_hash(self) -> str:
-        """온톨로지 지문. 리플레이·아티팩트가 이 값을 함께 남긴다."""
-        return self.ontology.catalog_hash()
+        """`ontology_hash`의 deprecated 별칭 — 같은 값이다(기존 도구 호환, H-2)."""
+        return self.ontology_hash
 
     def unit(self, unit_id: str) -> Unit:
         for u in self.units:
@@ -158,20 +204,29 @@ class WorldState(BaseModel):
     def score(self, side: Side) -> int:
         return sum(o.weight * o.held_ticks for o in self.objectives if o.holder == side)
 
+    def hash_payload(self) -> dict[str, Any]:
+        """해시 입력(계약 v2) — 상태 본문 + 온톨로지 지문 + 계약 버전."""
+        payload = self.model_dump(mode="json", exclude={"ontology"})
+        payload["ontology_hash"] = self.ontology_hash
+        payload["bake_hash"] = self.bake_hash
+        payload["hash_contract_version"] = HASH_CONTRACT_VERSION
+        return payload
+
     def canonical_json(self) -> str:
-        return json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        """해시 입력의 정규 직렬화. 같은 상태·같은 카탈로그면 같은 바이트다."""
+        return json.dumps(self.hash_payload(), sort_keys=True, separators=(",", ":"))
 
     def state_hash(self) -> str:
         return hashlib.blake2b(self.canonical_json().encode(), digest_size=12).hexdigest()
 
     def static_context_id(self) -> str:
-        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전·온톨로지 카탈로그.
+        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전·온톨로지 지문.
 
         카탈로그가 바뀌면 정적 prefix(온톨로지 요약 포함)도 바뀌므로 키에 넣는다 — 카탈로그가
         달라진 두 매치가 같은 캐시 항목을 공유하면 안 된다.
         """
         blob = (
             f"{PROTOCOL_VERSION}|{self.scenario_id}|{self.terrain.static_hash()}"
-            f"|{self.catalog_hash}"
+            f"|{self.ontology_hash}"
         )
         return hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()

@@ -35,6 +35,9 @@ class GateDecision(BaseModel):
     real: bool = False
     allow_real: bool = False
     max_usd: float | None = None
+    #: 상한의 권위 단위는 마이크로 USD(1e-6). 예산 판정은 이 값을 쓴다(SD-7).
+    max_usd_micro: int | None = None
+    #: deprecated 표시용 파생값(`max_usd_micro // 1000`).
     max_usd_milli: int | None = None
     allow_source: str = "default"
     max_usd_source: str = "default"
@@ -97,11 +100,13 @@ class RealGate:
     def evaluate(self, *, needs_real: bool) -> GateDecision:
         """실측이 필요한 스위트인가. 필요하면 통과시키고, 아니면 `RealGateError`."""
         if not needs_real:
+            micro = None if self.max_usd is None else round(self.max_usd * 1_000_000)
             return GateDecision(
                 real=False,
                 allow_real=self.allow_real,
                 max_usd=self.max_usd,
-                max_usd_milli=None if self.max_usd is None else round(self.max_usd * 1000),
+                max_usd_micro=micro,
+                max_usd_milli=None if micro is None else micro // 1000,
                 allow_source=self.allow_source,
                 max_usd_source=self.max_usd_source,
             )
@@ -122,11 +127,13 @@ class RealGate:
                 f"{ENV_MAX_USD} must be greater than 0 (got {self.max_usd}); "
                 "a zero cap would block every match after the first call."
             )
+        micro = round(self.max_usd * 1_000_000)
         return GateDecision(
             real=True,
             allow_real=True,
             max_usd=self.max_usd,
-            max_usd_milli=round(self.max_usd * 1000),
+            max_usd_micro=micro,
+            max_usd_milli=micro // 1000,
             allow_source=self.allow_source,
             max_usd_source=self.max_usd_source,
         )
@@ -135,15 +142,15 @@ class RealGate:
 class BudgetExhausted(RuntimeError):
     """스위트 예산이 다음 매치를 시작할 수 없다. `n`은 실제로 돈 매치 수로 남는다."""
 
-    def __init__(self, *, spent_milli: int, limit_milli: int, projected_milli: int) -> None:
+    def __init__(self, *, spent_micro: int, limit_micro: int, projected_micro: int) -> None:
         super().__init__(
-            f"suite budget exhausted: spent {spent_milli / 1000:.4f} USD of "
-            f"{limit_milli / 1000:.4f} USD; next match was projected at "
-            f"{projected_milli / 1000:.4f} USD"
+            f"suite budget exhausted: spent {spent_micro / 1_000_000:.6f} USD of "
+            f"{limit_micro / 1_000_000:.6f} USD; next match was projected at "
+            f"{projected_micro / 1_000_000:.6f} USD"
         )
-        self.spent_milli = spent_milli
-        self.limit_milli = limit_milli
-        self.projected_milli = projected_milli
+        self.spent_micro = spent_micro
+        self.limit_micro = limit_micro
+        self.projected_micro = projected_micro
 
 
 class BudgetSummary(BaseModel):
@@ -160,19 +167,19 @@ class BudgetSummary(BaseModel):
 
 
 class SuiteBudget:
-    """스위트 전체 지출을 1/1000 USD 정수로 센다. 상한이 없으면 세기만 한다."""
+    """스위트 전체 지출을 **마이크로 USD 정수**로 센다. 상한이 없으면 세기만 한다(SD-7)."""
 
-    def __init__(self, limit_milli: int | None) -> None:
-        self._limit = limit_milli
+    def __init__(self, limit_micro: int | None) -> None:
+        self._limit = limit_micro
         self._spent = 0
         self._stopped_early = False
 
     @property
-    def limit_milli(self) -> int | None:
+    def limit_micro(self) -> int | None:
         return self._limit
 
     @property
-    def spent_milli(self) -> int:
+    def spent_micro(self) -> int:
         return self._spent
 
     @property
@@ -180,7 +187,7 @@ class SuiteBudget:
         return self._limit is not None and self._spent > self._limit
 
     @property
-    def remaining_milli(self) -> int | None:
+    def remaining_micro(self) -> int | None:
         if self._limit is None:
             return None
         return max(0, self._limit - self._spent)
@@ -192,24 +199,24 @@ class SuiteBudget:
     def mark_stopped(self) -> None:
         self._stopped_early = True
 
-    def assert_can_start(self, *, projected_milli: int = 0) -> None:
+    def assert_can_start(self, *, projected_micro: int = 0) -> None:
         """다음 매치를 시작해도 되는가. 직전 매치 비용을 투영해 상한을 넘길 것 같으면 멈춘다."""
         if self._limit is None:
             return
-        if self._spent >= self._limit or self._spent + projected_milli > self._limit:
+        if self._spent >= self._limit or self._spent + projected_micro > self._limit:
             raise BudgetExhausted(
-                spent_milli=self._spent, limit_milli=self._limit, projected_milli=projected_milli
+                spent_micro=self._spent, limit_micro=self._limit, projected_micro=projected_micro
             )
 
-    def charge(self, cost_milli: int) -> None:
-        self._spent += max(0, cost_milli)
+    def charge(self, cost_micro: int) -> None:
+        self._spent += max(0, cost_micro)
 
     def summary(self) -> BudgetSummary:
         return BudgetSummary(
-            limit_usd=None if self._limit is None else round(self._limit / 1000, 6),
-            spent_usd=round(self._spent / 1000, 6),
+            limit_usd=None if self._limit is None else round(self._limit / 1_000_000, 6),
+            spent_usd=round(self._spent / 1_000_000, 6),
             remaining_usd=(
-                None if self._limit is None else round((self.remaining_milli or 0) / 1000, 6)
+                None if self._limit is None else round((self.remaining_micro or 0) / 1_000_000, 6)
             ),
             overrun=self.overrun,
             stopped_early=self._stopped_early or self.overrun,

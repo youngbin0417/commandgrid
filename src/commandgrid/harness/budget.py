@@ -15,25 +15,68 @@ SIDES: tuple[Side, ...] = ("BLUE", "RED")
 
 @dataclass(frozen=True)
 class PriceCard:
-    """1,000토큰당 단가(1/1000 USD). 모델 이름은 설정에만 있고 코드에는 없다(D-4).
+    """1,000토큰당 단가(**마이크로 USD** = 1e-6). 모델 이름은 설정에만 있고 코드에는 없다(D-4).
 
-    `usd_milli_per_1k_in_cached`가 있으면 prompt caching으로 맞힌 입력 토큰에 그 단가를 쓴다.
-    None이면 캐시 할인이 없는 제공자로 보고 전부 일반 입력 단가로 계산한다.
+    밀리 단위로는 $0.14/M 모델(140 µUSD/1k)이 **0으로 접힌다** — 그래서 권위 단위를 마이크로로
+    올렸다(SD-7). `usd_milli_per_1k_*`는 deprecated 입력이고, 주어지면 micro로 환산한다.
+    `usd_micro_per_1k_in_cached`가 있으면 prompt caching으로 맞힌 입력 토큰에 그 단가를 쓴다.
     """
 
+    usd_micro_per_1k_in: int | None = None
+    usd_micro_per_1k_out: int | None = None
+    usd_micro_per_1k_in_cached: int | None = None
+    #: deprecated — 마이크로 단가가 없을 때만 쓰는 상한(보수적) 단가.
     usd_milli_per_1k_in: int = 0
     usd_milli_per_1k_out: int = 0
     usd_milli_per_1k_in_cached: int | None = None
 
-    def cost_milli(self, *, tokens_in: int, tokens_out: int, cached_tokens_in: int = 0) -> int:
+    @property
+    def micro_in(self) -> int:
+        return (
+            self.usd_milli_per_1k_in * 1000
+            if self.usd_micro_per_1k_in is None
+            else self.usd_micro_per_1k_in
+        )
+
+    @property
+    def micro_out(self) -> int:
+        return (
+            self.usd_milli_per_1k_out * 1000
+            if self.usd_micro_per_1k_out is None
+            else self.usd_micro_per_1k_out
+        )
+
+    @property
+    def micro_in_cached(self) -> int | None:
+        if self.usd_micro_per_1k_in_cached is not None:
+            return self.usd_micro_per_1k_in_cached
+        if self.usd_milli_per_1k_in_cached is not None:
+            return self.usd_milli_per_1k_in_cached * 1000
+        return None
+
+    @property
+    def configured(self) -> bool:
+        """단가표가 잡혔는가 — 0이면 비용이 0으로 남아 상한을 강제할 수 없다."""
+        return self.micro_in > 0 or self.micro_out > 0
+
+    def cost_micro(self, *, tokens_in: int, tokens_out: int, cached_tokens_in: int = 0) -> int:
+        """호출 1회의 비용(µUSD). 토큰 수는 1k 기준으로 나누지 않고 곱한 뒤 1000으로 나눈다."""
         cached = min(max(0, cached_tokens_in), tokens_in)
-        if self.usd_milli_per_1k_in_cached is None or cached == 0:
-            input_milli = tokens_in * self.usd_milli_per_1k_in
+        cached_rate = self.micro_in_cached
+        if cached_rate is None or cached == 0:
+            input_micro = tokens_in * self.micro_in
         else:
-            input_milli = (tokens_in - cached) * self.usd_milli_per_1k_in + (
-                cached * self.usd_milli_per_1k_in_cached
+            input_micro = (tokens_in - cached) * self.micro_in + cached * cached_rate
+        return (input_micro + tokens_out * self.micro_out) // 1000
+
+    def cost_milli(self, *, tokens_in: int, tokens_out: int, cached_tokens_in: int = 0) -> int:
+        """표시용 밀리달러 파생값(`micro // 1000`). 판정에는 쓰지 않는다."""
+        return (
+            self.cost_micro(
+                tokens_in=tokens_in, tokens_out=tokens_out, cached_tokens_in=cached_tokens_in
             )
-        return (input_milli + tokens_out * self.usd_milli_per_1k_out) // 1000
+            // 1000
+        )
 
 
 class BudgetTracker:
@@ -84,7 +127,7 @@ class BudgetTracker:
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             cached_tokens_in=cached_tokens_in,
-            cost_milli=self._price.cost_milli(
+            cost_micro=self._price.cost_micro(
                 tokens_in=tokens_in, tokens_out=tokens_out, cached_tokens_in=cached_tokens_in
             ),
             latency_ms=latency_ms,

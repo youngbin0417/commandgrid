@@ -99,11 +99,12 @@ max_tokens_out_side  = 240000     # 생략 시 무제한
 
 ```text
 runs/m-2026-12-15T11-30-00-blue-vs-rulebot/
-├── manifest.json          # 설정·시드·프로토콜 버전·모델 식별자·데이터 해시
+├── manifest.json          # 설정·시드·프로토콜·모델 식별자·`ontology_hash`·`ontology_bake_hash`·계약 버전
+├── ontology.json          # 그 교전이 쓴 온톨로지 카탈로그 원문 (리플레이 자기완결, §5.4)
 ├── replay/
 │   ├── events.jsonl       # 틱별 이벤트 (관전·분석용)
 │   ├── orders.jsonl       # 수락/거부된 모든 명령 + 판정 사유
-│   └── hashes.json        # 100틱마다 상태 해시 (무결성 체인)
+│   └── hashes.json        # 계약 v2 헤더 + 100틱마다 상태 해시 (무결성 체인)
 ├── result.json            # 승자·점수·지표·소요 틱
 ├── metrics.json           # §8.2 지표 전체 + 표본 수
 └── report.md              # 사람이 읽는 결과 (지표 + 대표 장면 + 한계)
@@ -411,10 +412,16 @@ scenarios  ──► core (데이터만)
 | 모든 순회는 **정렬된 키** (`sorted(units)`) | dict 삽입 순서 의존 제거 |
 | 벽시계(`time.time`, `datetime.now`) 금지 | 리플레이·테스트 재현성 |
 | 상태는 항상 **정렬된 튜플**로 보관 | 해시 안정성 |
-| `state_hash = blake2b(canonical_json, 12)` | 무결성 체인·리플레이 검증 |
+| `state_hash = blake2b(canonical_json, 12)`, 입력에 **`ontology_hash`·`bake_hash`·`hash_contract_version`** | 무결성 체인·리플레이 검증 (계약 v2, §5.4) |
 | 실시간 클록은 **하네스에만** | 엔진은 틱 번호만 안다 |
 
-`canonical_json`은 `json.dumps(model_dump(mode="json"), sort_keys=True, separators=(",",":"))`다. 같은 상태면 플랫폼·프로세스와 무관하게 같은 문자열이 나온다.
+`canonical_json`은 `json.dumps(hash_payload(), sort_keys=True, separators=(",",":"))`이고, `hash_payload()`는
+`model_dump(mode="json", exclude={"ontology"})`에 `ontology_hash`·`bake_hash`·`hash_contract_version=2`를
+더한 것이다. 같은 상태면 플랫폼·프로세스와 무관하게 같은 문자열이 나온다.
+
+**계약 v2 (2026-12-15)** — 상태 해시는 **온톨로지를 포함한다**(I-12). 카탈로그 본문(약 8 KB)은 해시
+입력에서 빠지고 128비트 지문이 그 자리를 대신한다: 동일성 강도는 유지되고 매 해시마다 재직렬화하던
+비용이 사라진다. 값이 다른 아티팩트는 리플레이 검증 **1순위**에서 갈린다(§5.4).
 
 ### 3.5 모델 비의존 경계
 
@@ -714,9 +721,10 @@ def ridge_shadow(observer: Sector, target: Sector, terrain: TerrainMap) -> bool:
 - `Unit`은 **중대·포대급**이다. 대대 단위 지휘는 `Formation`이 담당한다.
 - `strength/morale/ammo/fuel/suppression`은 모두 0~1000 정수다. 퍼센트가 아니라 **천분율**이다.
 - `control`은 `AI`/`HUMAN`. `HUMAN`인 동안 AI는 그 부대에 명령할 수 없다(§6.4).
-- `unit_power`·`march_speed`·`sight_reach`는 **카탈로그를 인자로 받는 순수 함수**다. 전투력·기동·
-  관측 수치의 출처는 `OntologyCatalog`이고(§4.13), 세계 상태 전체가 필요하지 않다 — 테스트가 쉽고
-  결정적이다.
+- `unit_power`·`march_speed`·`sight_reach`·`sector_visible`은 **bake 테이블(`BakedOntology`)을 인자로
+  받는 순수 함수**다. 전투력·기동·관측 수치의 출처는 교전 시작에 컴파일된 정수 테이블이고(§4.14),
+  세계 상태 전체가 필요하지 않다 — 테스트가 쉽고, 카탈로그 크기와 무관하게 O(1)이다. 판정과 집행이
+  같은 함수를 지나므로 사거리·관측 규칙이 두 곳에서 어긋날 수 없다.
 
 ```python
 # file: src/commandgrid/core/units.py
@@ -726,8 +734,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .bake import BakedOntology
 from .ids import CommsState, FormationId, Milli, OrderId, Sector, Side, Tick, UnitId
-from .ontology import OntologyCatalog, UnitKind, unit_power_of
+from .ontology import UnitKind, unit_power_of
 from .terrain import TerrainMap, ridge_shadow
 
 Posture = Literal["IDLE", "MOVING", "DEFENDING", "SUPPORTING", "WITHDRAWING", "SUPPRESSED"]
@@ -820,19 +829,19 @@ class HumanLock(BaseModel):
         return self.since_tick <= tick < self.until_tick
 
 
-def naval_in_range(target: Sector, catalog: OntologyCatalog) -> bool:
+def naval_in_range(target: Sector, baked: BakedOntology) -> bool:
     """함포 사거리 판정 — 해안선(`naval.gunline_x`)에서 함포 사거리 이내 섹터만 사격할 수 있다.
 
     함포는 상륙 페이즈의 오프맵 함대 화력이므로 지상 부대의 위치가 아니라 해안선에서 거리를
     잰다. 내륙으로 진출한 표적은 사거리 밖이고, 내륙 국면에서는 예산 자체가 0이 된다(§2.6).
-    사거리·출발선은 카탈로그(`WPN-NAVAL-GUN`, `naval.gunline_x`)가 정한다.
+    사거리·출발선은 카탈로그(`WPN-NAVAL-GUN`, `naval.gunline_x`)가 정하고 bake 테이블이 갖는다.
     """
-    return target.x <= catalog.naval.gunline_x + catalog.naval_range()
+    return target.x <= baked.gunline_x() + baked.naval_range()
 
 
-def sight_reach(unit: Unit, catalog: OntologyCatalog, terrain: TerrainMap | None = None) -> int:
-    """관측 사거리(sector). 카탈로그의 병종 관측거리에 지형 LOS 배율을 곱한다."""
-    base = catalog.sensor_range(unit.kind)
+def sight_reach(unit: Unit, baked: BakedOntology, terrain: TerrainMap | None = None) -> int:
+    """관측 사거리(sector). bake 테이블의 병종 관측거리에 지형 LOS 배율을 곱한다."""
+    base = baked.sensor_of(unit.kind)
     if terrain is None:
         return base
     return max(1, base * terrain.effect(unit.sector).los // 1000)
@@ -841,7 +850,7 @@ def sight_reach(unit: Unit, catalog: OntologyCatalog, terrain: TerrainMap | None
 def sector_visible(
     observer: Unit,
     target: Sector,
-    catalog: OntologyCatalog,
+    baked: BakedOntology,
     terrain: TerrainMap | None = None,
 ) -> bool:
     """관측자가 그 섹터를 볼 수 있는가 — 센서 거리와 능선 음영.
@@ -851,23 +860,21 @@ def sector_visible(
     """
     if not observer.alive:
         return False
-    if observer.sector.chebyshev(target) > sight_reach(observer, catalog, terrain):
+    if observer.sector.chebyshev(target) > sight_reach(observer, baked, terrain):
         return False
     return terrain is None or not ridge_shadow(observer.sector, target, terrain)
 
 
-def unit_power(unit: Unit, catalog: OntologyCatalog) -> int:
-    """전투력 = 편성률 * (카탈로그 기본전투력) * 사기 * (1-억제) - 모두 정수 연산."""
+def unit_power(unit: Unit, baked: BakedOntology) -> int:
+    """전투력 = 편성률 * (bake 기본전투력) * 사기 * (1-억제) - 모두 정수 연산."""
     if not unit.alive:
         return 0
-    return unit_power_of(
-        unit.strength, unit.morale, unit.suppression, catalog.base_power(unit.kind)
-    )
+    return unit_power_of(unit.strength, unit.morale, unit.suppression, baked.power_of(unit.kind))
 
 
-def march_speed(unit: Unit, movement_factor: int, catalog: OntologyCatalog) -> int:
+def march_speed(unit: Unit, movement_factor: int, baked: BakedOntology) -> int:
     """틱당 이동 진행도(0..1000 단위). 1000을 넘으면 1 sector 전진."""
-    base = catalog.speed(unit.kind)  # /100틱
+    base = baked.speed_of(unit.kind)  # /100틱
     return max(1, base * movement_factor // 1000 // 100)
 ```
 
@@ -1322,9 +1329,10 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, TypeAdapter, model_validator
 
 from .air import AirPool, SortieRole
+from .bake import BakedOntology, BakeViolation, bake
 from .ids import FormationId, IntentId, OrderId, Sector, Side, Tick, UnitId
 from .ontology import Capability, OntologyCatalog
 from .terrain import TerrainMap
@@ -1508,7 +1516,11 @@ class OrderVerdict(BaseModel):
 
 
 class OrderContext(BaseModel):
-    """검증에 필요한 세계의 최소 투영. 엔진은 이 컨텍스트만 넘긴다."""
+    """검증에 필요한 세계의 최소 투영. 엔진은 이 컨텍스트만 넘긴다.
+
+    판정은 **bake 테이블만** 읽는다(I-11). `ontology`는 경계(테스트·스크립트)가 카탈로그만
+    넘겼을 때의 호환용이고, 한 번 bake해서 `baked`로 바꿔 둔다.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -1522,8 +1534,19 @@ class OrderContext(BaseModel):
     air_pool: AirPool | None = None
     #: 관측 판정(능선 음영)에 쓰는 지형. 없으면 거리만 본다(최소 컨텍스트).
     terrain: TerrainMap | None = None
-    #: 사거리·능력 판정의 출처. 병종 이름 대신 카탈로그의 능력을 본다(§4.4 온톨로지).
-    ontology: OntologyCatalog
+    #: 카탈로그 원문. 핫패스는 읽지 않는다 — `baked`가 없을 때 한 번 컴파일하는 용도다.
+    ontology: SkipValidation[OntologyCatalog | None] = Field(default=None, exclude=True, repr=False)
+    #: 컴파일된 정수 테이블. 엔진은 이것만 본다(직렬화·해시 대상 아님, I-11).
+    baked: SkipValidation[BakedOntology | None] = Field(default=None, exclude=True, repr=False)
+
+    @model_validator(mode="after")
+    def _bind_baked(self) -> OrderContext:
+        """카탈로그만 넘어왔으면 여기서 한 번 컴파일한다(엔진은 `baked=`로 바로 넘긴다)."""
+        if self.baked is None:
+            if self.ontology is None:
+                raise ValueError("OrderContext needs baked tables or an ontology catalog")
+            object.__setattr__(self, "baked", bake(self.ontology))
+        return self
 
     def unit(self, unit_id: str) -> Unit | None:
         for unit in self.units:
@@ -1556,17 +1579,27 @@ def target_unit_id(order: Order) -> UnitId | None:
     return None
 
 
-def capability_range(ctx: OrderContext, unit: Unit, capability: Capability) -> int:
-    """그 부대가 그 능력으로 닿는 거리(sector). 카탈로그 + 지형 보정(§4.4).
+def capability_range(
+    baked: BakedOntology, unit: Unit, capability: Capability, band: str | None
+) -> int:
+    """그 부대가 그 능력으로 닿는 거리(sector). bake 테이블 + 지형 보정(§4.4).
 
-    판정(여기)과 집행(`tick.py`)이 같은 함수를 쓰도록 한 곳에 둔다. 능력이 없으면 0이다.
+    판정(`validate_order`)과 집행(`tick.py`)이 같은 테이블을 쓰도록 한 곳에 둔다. 능력이 없으면 0.
     """
-    band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
-    return ctx.ontology.range_for(unit.kind, capability, band)
+    return baked.reach(unit.kind, capability, band)
+
+
+def baked_of(ctx: OrderContext) -> BakedOntology:
+    """컨텍스트의 bake 테이블(비-옵셔널 접근). 계약 위반은 조용히 넘기지 않는다."""
+    baked = ctx.baked
+    if baked is None:  # 검증기가 채우므로 도달하지 않는다
+        raise BakeViolation("order context has no baked ontology")
+    return baked
 
 
 def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
-    """명령 수락 판정. 부작용 없음 — 세계를 바꾸지 않는다."""
+    """명령 수락 판정. 부작용 없음 — 세계를 바꾸지 않고, 카탈로그도 조회하지 않는다."""
+    baked = baked_of(ctx)
     if order.side != ctx.side:
         return OrderVerdict(status="REJECT", reason="WRONG_SIDE", detail=f"order side {order.side}")
     if order.expires_at_tick <= ctx.tick:
@@ -1588,7 +1621,7 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                 reason="NO_NAVAL_ROUNDS",
                 detail=f"left={ctx.naval_rounds.get(ctx.side, 0)}",
             )
-        if not naval_in_range(order.target, ctx.ontology):
+        if not naval_in_range(order.target, baked):
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
@@ -1611,14 +1644,14 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     detail="spotter link down",
                     retryable=True,
                 )
-            if not ctx.ontology.has_capability(spotter.kind, "SPOTTER"):
+            if not baked.has(spotter.kind, "SPOTTER"):
                 return OrderVerdict(
                     status="REJECT",
                     reason="NO_OBSERVER",
                     detail=f"spotter kind {spotter.kind} has no SPOTTER capability",
                     retryable=True,
                 )
-            if not sector_visible(spotter, order.target, ctx.ontology, ctx.terrain):
+            if not sector_visible(spotter, order.target, baked, ctx.terrain):
                 return OrderVerdict(
                     status="REJECT",
                     reason="NO_OBSERVER",
@@ -1659,7 +1692,8 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     retryable=True,
                 )
     if isinstance(order, SupportFireOrder):
-        reach = capability_range(ctx, unit, "INDIRECT_FIRE")
+        band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
+        reach = capability_range(baked, unit, "INDIRECT_FIRE", band)
         if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
         if unit.sector.chebyshev(order.target) > reach:
@@ -1671,7 +1705,8 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
         if unit.ammo < 50:
             return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="ammo")
     if isinstance(order, JamOrder):
-        reach = capability_range(ctx, unit, "JAMMING")
+        band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
+        reach = capability_range(baked, unit, "JAMMING", band)
         if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
         jam_distance = unit.sector.chebyshev(order.target)
@@ -1781,6 +1816,12 @@ DEFAULT_FALLBACK = (
 - `FogOfWarSnapshot.ontology`는 **직렬화하지 않는 필드**(`exclude=True`)다. 어댑터가 정적 prefix의
   온톨로지 요약을 조립하는 데만 쓰고, 동적 suffix(`payload()`)에는 카탈로그 본문이 들어가지 않는다 —
   관측마다 토큰이 늘거나 프롬프트 캐시가 깨지지 않게 하기 위해서다(§3.7, §4.13).
+- `FogOfWarSnapshot.baked`도 직렬화하지 않는다. 룰봇·어댑터가 사거리·능력을 스스로 판단할 때 쓰는
+  **컴파일된 정수 테이블**이고, 어댑터가 카탈로그 원문을 훑지 않게 한다(§4.14).
+- **좌석 스펙 오버라이드(K-4)**: `build_snapshot(..., allowed_orders=, max_orders=, valid_ticks=)`가
+  역할 기본값(허용 명령·상한·유효기간)을 덮어쓴다. `allowed_orders`는 최대 11종, `max_orders`는 ≤12,
+  `valid_ticks`는 1~600이다. **기본값은 바꾸지 않는다** — 오버라이드가 없으면 오늘 값 그대로이고
+  단일 C2 좌석(P4-2)이 이 경로를 쓴다.
 - 실측 크기: **1,322 토큰**(접촉 없음) / **1,605 토큰**(접촉 9건). 예산 2,500 이내.
 
 ```python
@@ -1791,18 +1832,22 @@ import hashlib
 import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from .air import AirControl, Sortie, SortieRole, aew_up
+from .bake import BakedOntology
 from .ids import CommsState, FormationId, ObjectiveId, Sector, Side, Tick, UnitId
 from .intent import CommanderIntent
 from .ontology import OntologyCatalog, UnitKind
 from .orders import max_orders_for
 from .supply import RouteStatus, SupplyMode
+from .terrain import TerrainMap
 from .units import Unit, sector_visible
 from .world import ContactRecord, WorldState
 
 Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
+#: 기본 매치의 좌석 스펙(§4.1). 좌석 스펙 오버라이드가 없을 때 쓰는 값이다.
+DEFAULT_VALID_TICKS: dict[Role, int] = {"COMMANDER": 150, "BATTALION": 10, "SORTIE": 10}
 CONTACT_MEMORY_TICKS: int = 900
 
 
@@ -1919,12 +1964,14 @@ class FogOfWarSnapshot(BaseModel):
     objectives: tuple[ObjectiveView, ...] = ()
     events: tuple[EventView, ...] = ()
     human_controlled: tuple[UnitId, ...] = ()
-    allowed_orders: tuple[str, ...] = ()
+    #: 좌석 스펙이 정한 허용 명령(최대 11종)과 1회 응답 상한(≤12). 기본값은 역할 계약이다.
+    allowed_orders: tuple[str, ...] = Field(default=(), max_length=11)
     max_orders: int = Field(default=4, ge=1, le=12)
     #: 온톨로지 카탈로그. **직렬화하지 않는다**(`exclude=True`). 어댑터는 이 객체로 정적 prefix의
-    #: 온톨로지 요약을 만들고, 동적 suffix(`payload()`)는 그대로 가벼게 유지해 프롬프트 캐시가
-    #: 히트한다(§3.7). 웹·서버 프로토콜에도 나타나지 않는다.
-    ontology: OntologyCatalog | None = Field(default=None, exclude=True)
+    #: 온톨로지 요약을 만든다.
+    ontology: SkipValidation[OntologyCatalog | None] = Field(default=None, exclude=True)
+    #: 컴파일된 정수 테이블. 어댑터가 사거리·능력을 스스로 판단할 때 쓴다(직렬화 제외).
+    baked: SkipValidation[BakedOntology | None] = Field(default=None, exclude=True, repr=False)
 
     def payload(self) -> str:
         """프롬프트에 그대로 넣는 압축 JSON. snapshot_id는 빼서 캐시 키를 안정시킨다."""
@@ -1938,8 +1985,15 @@ class FogOfWarSnapshot(BaseModel):
         return len(self.payload()) // 4
 
 
-def _visible_by_ground(observer: Unit, enemy: Unit, world: WorldState) -> bool:
-    return sector_visible(observer, enemy.sector, world.ontology, world.terrain)
+def _visible_by_ground(
+    observer: Unit, enemy: Unit, baked: BakedOntology, terrain: TerrainMap
+) -> bool:
+    """지상 관측 — 판정은 bake 테이블만 본다(카탈로그 조회 0, I-11).
+
+    테이블·지형은 **호출자가 한 번만 꺼내** 넘긴다. 쌍마다 `world.baked` 같은 프로퍼티를 다시
+    읽으면 유닛² 만큼 비싸진다(관측은 틱마다 180쌍이다).
+    """
+    return sector_visible(observer, enemy.sector, baked, terrain)
 
 
 def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
@@ -1950,12 +2004,14 @@ def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
 def update_contacts(world: WorldState) -> tuple[ContactRecord, ...]:
     """탐지 결과를 관측 측별 기억으로 환산한다. 순수 함수 — 새 튜플을 돌려준다."""
     fresh: list[ContactRecord] = []
+    baked = world.baked
+    terrain = world.terrain
     for side in ("BLUE", "RED"):
         enemies = [u for u in world.units if u.side != side and u.alive]
         observers = [u for u in world.units if u.side == side and u.alive]
         air = [s for s in world.sorties if s.side == side]
         for enemy in enemies:
-            seen = any(_visible_by_ground(o, enemy, world) for o in observers) or any(
+            seen = any(_visible_by_ground(o, enemy, baked, terrain) for o in observers) or any(
                 _visible_by_air(s, enemy) for s in air
             )
             if not seen:
@@ -2098,8 +2154,18 @@ def build_snapshot(
     *,
     formation_id: str | None = None,
     event_limit: int = 12,
+    allowed_orders: tuple[str, ...] | None = None,
+    max_orders: int | None = None,
+    valid_ticks: int | None = None,
 ) -> FogOfWarSnapshot:
-    """관측 생성. 이 함수 밖에서는 어댑터에 세계를 넘기지 않는다."""
+    """관측 생성. 이 함수 밖에서는 어댑터에 세계를 넘기지 않는다.
+
+    좌석 스펙 오버라이드(K-4, §4.1): `allowed_orders`·`max_orders`·`valid_ticks`를 주면 역할
+    기본값을 **덮어쓴다**. 기본값은 오늘 값 그대로이므로 기존 룰봇·기본 매치 동작은 바뀌지 않는다.
+    """
+    orders = _role_orders(role) if allowed_orders is None else allowed_orders
+    cap = max_orders_for(role) if max_orders is None else max_orders
+    valid = DEFAULT_VALID_TICKS[role] if valid_ticks is None else valid_ticks
     own = [
         u for u in world.units_of(side) if formation_id is None or u.formation_id == formation_id
     ]
@@ -2128,7 +2194,7 @@ def build_snapshot(
         formation_id=formation_id,
         tick=world.tick,
         phase=world.phase,
-        valid_until_tick=world.tick + (150 if role == "COMMANDER" else 10),
+        valid_until_tick=world.tick + valid,
         static_context_id=world.static_context_id(),
         own_units=tuple(
             UnitView(
@@ -2161,9 +2227,10 @@ def build_snapshot(
             for e in visible_events
         ),
         human_controlled=locks,
-        allowed_orders=_role_orders(role),
-        max_orders=max_orders_for(role),
+        allowed_orders=orders,
+        max_orders=cap,
         ontology=world.ontology,
+        baked=world.baked,
     )
 ```
 
@@ -2207,6 +2274,8 @@ class AgentQuota(BaseModel):
     """한 진영의 모델 예산. **기본값은 무제한(None)** — 비용은 추적만 한다 (Q-5 확정).
 
     상한은 설정으로만 켠다. 엔진이 아니라 하네스가 초과분을 끊고 `BudgetUsage`에 남긴다.
+    비용 상한의 권위 단위는 **마이크로 USD(1e-6)** 다(SD-7). $0.14/M 모델은 1k토큰당 140 µUSD라
+    밀리 단위에서는 0으로 접히지만 마이크로 단위에서는 그대로 남는다.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -2214,7 +2283,10 @@ class AgentQuota(BaseModel):
     max_calls: int | None = Field(default=None, ge=1)
     max_tokens_in: int | None = Field(default=None, ge=1)
     max_tokens_out: int | None = Field(default=None, ge=1)
-    max_cost_usd_milli: int | None = Field(default=None, ge=0)  # 1/1000 USD
+    #: 비용 상한(1e-6 USD).
+    max_cost_usd_micro: int | None = Field(default=None, ge=0)
+    #: deprecated — `max_cost_usd_micro`를 쓴다. 마이크로로 환산해 같은 자리에서 판정한다.
+    max_cost_usd_milli: int | None = Field(default=None, ge=0)
 
     def unlimited(self) -> bool:
         return all(
@@ -2223,9 +2295,18 @@ class AgentQuota(BaseModel):
                 self.max_calls,
                 self.max_tokens_in,
                 self.max_tokens_out,
+                self.max_cost_usd_micro,
                 self.max_cost_usd_milli,
             )
         )
+
+    def cost_limit(self) -> tuple[int | None, str]:
+        """(마이크로 상한, 판정 사유 이름). 설정된 단위를 그대로 보고한다."""
+        if self.max_cost_usd_micro is not None:
+            return self.max_cost_usd_micro, "max_cost_usd_micro"
+        if self.max_cost_usd_milli is not None:
+            return self.max_cost_usd_milli * 1000, "max_cost_usd_milli"
+        return None, "max_cost_usd_micro"
 
 
 class BudgetUsage(BaseModel):
@@ -2234,6 +2315,8 @@ class BudgetUsage(BaseModel):
     `cached_tokens_in`은 prompt caching이 맞힌 입력 토큰, `latency_ms_total`은 모델 호출에
     쓴 누적 시간, `orders_dropped`는 스키마 위반으로 **엔진에 도달하지 못한** 명령 수다.
     셋 다 세어 두어야 `order_validity`와 캐시 히트율을 모의 성공 없이 계산할 수 있다(§6.3).
+
+    비용은 **마이크로 USD 정수**가 권위 값이고, `cost_usd_milli`는 표시용 파생값(`micro//1000`)이다.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -2243,6 +2326,7 @@ class BudgetUsage(BaseModel):
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
     cached_tokens_in: int = Field(default=0, ge=0)
+    cost_usd_micro: int = Field(default=0, ge=0)
     cost_usd_milli: int = Field(default=0, ge=0)
     latency_ms_total: int = Field(default=0, ge=0)
     orders_dropped: int = Field(default=0, ge=0)
@@ -2254,24 +2338,31 @@ class BudgetUsage(BaseModel):
         *,
         tokens_in: int = 0,
         tokens_out: int = 0,
-        cost_milli: int = 0,
+        cost_micro: int = 0,
         cached_tokens_in: int = 0,
         latency_ms: int = 0,
         orders_dropped: int = 0,
         retries: int = 0,
     ) -> BudgetUsage:
+        spent_micro = self.cost_usd_micro + cost_micro
         return self.model_copy(
             update={
                 "calls": self.calls + 1,
                 "tokens_in": self.tokens_in + tokens_in,
                 "tokens_out": self.tokens_out + tokens_out,
                 "cached_tokens_in": self.cached_tokens_in + cached_tokens_in,
-                "cost_usd_milli": self.cost_usd_milli + cost_milli,
+                "cost_usd_micro": spent_micro,
+                "cost_usd_milli": spent_micro // 1000,
                 "latency_ms_total": self.latency_ms_total + latency_ms,
                 "orders_dropped": self.orders_dropped + orders_dropped,
                 "retries": self.retries + retries,
             }
         )
+
+    @property
+    def cost_usd(self) -> float:
+        """표시용 USD — 판정·예산은 `cost_usd_micro`를 쓴다."""
+        return round(self.cost_usd_micro / 1_000_000, 6)
 
     def exhausted_by(self, quota: AgentQuota) -> str | None:
         """상한이 켜져 있고 넘었으면 사유를 돌려준다. 무제한이면 항상 None."""
@@ -2281,8 +2372,9 @@ class BudgetUsage(BaseModel):
             return "max_tokens_in"
         if quota.max_tokens_out is not None and self.tokens_out >= quota.max_tokens_out:
             return "max_tokens_out"
-        if quota.max_cost_usd_milli is not None and self.cost_usd_milli >= quota.max_cost_usd_milli:
-            return "max_cost_usd_milli"
+        cost_limit, reason = quota.cost_limit()
+        if cost_limit is not None and self.cost_usd_micro >= cost_limit:
+            return reason
         return None
 
 
@@ -2307,11 +2399,15 @@ class AsyncAgentAdapter(Protocol):
 ### 4.11 세계 상태 — `core/world.py`
 
 - `WorldState`는 **frozen**이다. 틱마다 새 객체를 만든다. 해시·리플레이·관전 스냅샷이 모두 이 불변성에 기댄다.
-- `state_hash`는 상태 전체의 정규화 해시다. 100틱마다 `hashes.json`에 남겨 무결성 체인을 만든다.
-- `WorldState.ontology`는 시나리오가 주입하는 불변 `OntologyCatalog`다. 상태에 들어가므로
-  **카탈로그 지문이 `state_hash`에 반영된다** — 사거리·전투력·상성 데이터를 바꾸면 리플레이 해시가
-  바뀐다(의도된 변경은 기준선 갱신 + PR 본문 기록).
-- `static_context_id`는 시나리오·지형·프로토콜·**카탈로그 지문**을 반영한다 — 프롬프트 캐시 prefix 키.
+- `state_hash`는 상태 전체의 정규화 해시다(계약 v2). 100틱마다 `hashes.json`에 남겨 무결성 체인을 만든다.
+  입력은 `hash_payload()` = 상태 본문 + `ontology_hash` + `bake_hash` + `hash_contract_version=2`다.
+- `WorldState.ontology`는 시나리오가 주입하는 불변 `OntologyCatalog`다. 상태에 들어가고, 그 지문이
+  **`ontology_hash`로 `state_hash`에 반영된다** — 사거리·전투력·상성 데이터를 바꾸면 리플레이 해시가
+  바뀐다(의도된 변경은 기준선 갱신 + PR 본문 기록). `catalog_hash`는 같은 값의 deprecated 별칭이다.
+- `WorldState.baked`는 그 카탈로그를 **교전 시작에 한 번 컴파일한** `BakedOntology`다(`baked` 프로퍼티,
+  직렬화·해시 제외). `step()`·명령 판정·관측 판정은 여기서만 수치를 읽는다(I-11). 카탈로그를 갈아끼운
+  새 모델을 만들면 그 자리에서 다시 컴파일한다(R-17).
+- `static_context_id`는 시나리오·지형·프로토콜·**온톨로지 지문**을 반영한다 — 프롬프트 캐시 prefix 키.
   카탈로그가 다른 두 매치가 같은 prefix 캐시 항목을 공유하지 않게 하려는 것이다.
 - `contact_memory`는 **관측 측별 기억**이다. 세계의 진실이 아니라 각 진영이 아는 것의 목록이다. 스냅샷은 여기서만 적 정보를 만든다.
 
@@ -2321,11 +2417,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal
+from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from .air import AirPool, AirspaceCell, Sortie
+from .bake import BakedOntology, bake
 from .balance import BalanceProfile
 from .comms import Jammer
 from .ids import PROTOCOL_VERSION, ObjectiveId, Sector, Side, Tick, UnitId
@@ -2336,6 +2433,9 @@ from .terrain import TerrainMap
 from .units import Formation, HumanLock, Unit
 
 Phase = Literal["H_HOUR", "INLAND", "ENDED"]
+
+#: 해시 계약 버전 — 2는 "상태 해시가 온톨로지 지문을 포함한다"는 선언이다(H-1, I-12).
+HASH_CONTRACT_VERSION: Final[int] = 2
 
 
 class Objective(BaseModel):
@@ -2425,11 +2525,53 @@ class WorldState(BaseModel):
     contact_memory: tuple[ContactRecord, ...] = ()
     naval_rounds: dict[Side, int] = Field(default_factory=_initial_naval_rounds)
     balance: BalanceProfile = Field(default_factory=BalanceProfile)
-    #: 병종·무기·능력·상성·제약 카탈로그. 시나리오가 주입하고, 엔진은 여기서만 수치를 읽는다.
-    #: 상태에 들어가므로 카탈로그가 바뀌면 `state_hash()`가 바뀐다(의도된 변경은 기준선 갱신).
+    #: 병종·무기·능력·상성·제약 카탈로그. 시나리오가 주입한다. 상태에 들어가지만 **해시에는
+    #: 본문이 아니라 지문(`ontology_hash`)만** 들어간다 — 매 해시마다 8 KB를 다시 직렬화하지
+    #: 않기 위해서다(계약 v2, §6.1). 경계(프롬프트·웹·시나리오)만 이 원문을 읽는다.
     ontology: OntologyCatalog
     events: tuple[Event, ...] = ()
     winner: Side | None = None
+
+    #: 카탈로그를 컴파일한 정수 테이블. **상태가 아니라 캐시**이므로 직렬화·해시 대상이 아니다.
+    #: `baked` 프로퍼티로 읽고, 핫패스(`step`·판정·관측)는 오직 이것만 본다(I-11).
+    _baked: BakedOntology | None = PrivateAttr(default=None)
+    #: 어느 카탈로그 객체로 컴파일했는지(동일성). `model_copy`로 카탈로그를 갈아끼우면
+    #: 지문을 다시 계산하지 않고도 다른 객체임을 알 수 있다 — 갱신된 카탈로그는 새로 컴파일한다.
+    _baked_key: int | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _bind_ontology(self) -> WorldState:
+        """카탈로그에 bake 테이블을 한 번 묶는다. 팩토리·테스트를 고치지 않아도 되게 여기서 한다.
+
+        `model_copy`(틱 진행)는 검증을 다시 돌지 않으므로 테이블이 매 틱 재사용된다.
+        """
+        self._baked = bake(self.ontology)
+        self._baked_key = id(self.ontology)
+        return self
+
+    @property
+    def baked(self) -> BakedOntology:
+        """컴파일된 정수 테이블. 조회는 O(1) — 동일성 한 번 비교 뒤에는 필드 읽기뿐이다."""
+        baked = self._baked
+        if baked is None or self._baked_key != id(self.ontology):
+            baked = bake(self.ontology)
+            self._baked = baked
+            self._baked_key = id(self.ontology)
+        return baked
+
+    @property
+    def ontology_hash(self) -> str:
+        """카탈로그 지문(32자). 해시·매니페스트·리플레이 검증의 1순위 입력(H-1)."""
+        return self.baked.ontology_hash
+
+    @property
+    def bake_hash(self) -> str:
+        """bake 테이블 지문(16자). bake 코드가 바뀌면 카탈로그가 같아도 달라진다(H-2)."""
+        return self.baked.bake_hash
+
+    @property
+    def ontology_bake_version(self) -> int:
+        return self.baked.bake_version
 
     @property
     def unit_index(self) -> dict[str, Unit]:
@@ -2437,8 +2579,8 @@ class WorldState(BaseModel):
 
     @property
     def catalog_hash(self) -> str:
-        """온톨로지 지문. 리플레이·아티팩트가 이 값을 함께 남긴다."""
-        return self.ontology.catalog_hash()
+        """`ontology_hash`의 deprecated 별칭 — 같은 값이다(기존 도구 호환, H-2)."""
+        return self.ontology_hash
 
     def unit(self, unit_id: str) -> Unit:
         for u in self.units:
@@ -2477,21 +2619,30 @@ class WorldState(BaseModel):
     def score(self, side: Side) -> int:
         return sum(o.weight * o.held_ticks for o in self.objectives if o.holder == side)
 
+    def hash_payload(self) -> dict[str, Any]:
+        """해시 입력(계약 v2) — 상태 본문 + 온톨로지 지문 + 계약 버전."""
+        payload = self.model_dump(mode="json", exclude={"ontology"})
+        payload["ontology_hash"] = self.ontology_hash
+        payload["bake_hash"] = self.bake_hash
+        payload["hash_contract_version"] = HASH_CONTRACT_VERSION
+        return payload
+
     def canonical_json(self) -> str:
-        return json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        """해시 입력의 정규 직렬화. 같은 상태·같은 카탈로그면 같은 바이트다."""
+        return json.dumps(self.hash_payload(), sort_keys=True, separators=(",", ":"))
 
     def state_hash(self) -> str:
         return hashlib.blake2b(self.canonical_json().encode(), digest_size=12).hexdigest()
 
     def static_context_id(self) -> str:
-        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전·온톨로지 카탈로그.
+        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전·온톨로지 지문.
 
         카탈로그가 바뀌면 정적 prefix(온톨로지 요약 포함)도 바뀌므로 키에 넣는다 — 카탈로그가
         달라진 두 매치가 같은 캐시 항목을 공유하면 안 된다.
         """
         blob = (
             f"{PROTOCOL_VERSION}|{self.scenario_id}|{self.terrain.static_hash()}"
-            f"|{self.catalog_hash}"
+            f"|{self.ontology_hash}"
         )
         return hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()
 ```
@@ -2614,8 +2765,10 @@ def scale(value: int, factor: int) -> int:
 
 - 이 모듈은 **파일을 읽지 않는다**(N-4/N-5). 문서를 읽는 것은 `scenarios/ontology.py`(부록 A-1)이고,
   엔진은 `WorldState.ontology`로 불변 카탈로그를 받는다.
-- `catalog_hash()`(blake2b, 16바이트)가 카탈로그 지문이다. `WorldState`가 카탈로그를 통째로 들고
-  있으므로 상태 해시가 지문을 포함하고, 데이터가 바뀌면 리플레이 해시가 바뀐다.
+- `catalog_hash()`(blake2b, 16바이트)가 카탈로그 지문이다. 계약 v2에서 이 값은 `ontology_hash`로
+  승격되어 상태 해시·매니페스트·리플레이 검증에 들어간다(`catalog_hash`는 deprecated 별칭).
+- **엔진은 카탈로그를 직접 조회하지 않는다.** 교전 시작에 `bake(catalog)`가 정수 테이블을 만들고
+  (§4.14) 핫패스는 그 테이블만 읽는다(I-11). 판정·집행 함수의 인자는 카탈로그가 아니라 `BakedOntology`다.
 - 검증은 모델 생성 시 한 번: 중복 ID, 끊긴 참조(무기·능력), 능력 없는 무기 장비, 병종 커버리지,
   함포 무기 존재, `DIRECT_FIRE`/`INDIRECT_FIRE`를 주는 병종 존재. 정렬은 카탈로그가 스스로 한다 —
   같은 데이터를 다른 순서로 적어도 같은 지문이다(N-8).
@@ -3116,6 +3269,338 @@ def unit_power_of(strength: int, morale: int, suppression: int, base_power: int)
     return strength * base_power * morale_factor * suppression_factor // 1_000_000_000
 ```
 
+### 4.14 베이크 온톨로지 — `core/bake.py`
+
+**왜 계약인가.** 카탈로그는 데이터이고, 엔진은 그 데이터가 **교전 시작에 한 번 해석된 결과**만 읽는다.
+그러면 (a) 카탈로그 변경이 항상 bake 단계에서 검증되고, (b) 리플레이가 카탈로그 원문에 의존하지 않고
+지문(`ontology_hash`·`bake_hash`)으로 동일성을 확인하며, (c) `step()` 비용이 카탈로그 크기와 무관해진다.
+
+| 산출물 | 내용 | 대체하는 현행 호출 |
+|---|---|---|
+| `ontology_hash` / `bake_hash` / `bake_version` | 카탈로그 지문(32자)·테이블 지문(16자)·계약 버전 | `catalog_hash()` 매 해시 |
+| `unit_of` / `capability_of` / `band_of` | 병종·능력·지형대 → 정수 인덱스 | `unit_type()`·`capability()` 선형 탐색 |
+| `sensor_range` / `base_power` / `speed_milli` | 병종별 스칼라(9) | `sensor_range()`·`base_power()`·`speed()` |
+| `capability_mask` / `order_kind_mask` | 병종별 비트 마스크 | `has_capability()`·`order_kinds_for()` |
+| `range_flat` / `effectiveness_flat` | `[병종][능력][지형대+지형없음]` 평탄화 | `range_for()`·`effectiveness_for()` |
+| `ammo_cost_flat` / `damage_flat` | `[병종][능력]` | `ammo_cost_for()`·`damage_for()` |
+| `naval` / `msr_repair` / `jamming` | 함포(출발선·사거리·피해), 복구(세기·반경), 재밍(반경·세기) | `naval_*`·`msr_repair`·`jamming` |
+
+**계약**
+
+- `bake(catalog) -> BakedOntology`는 **순수 함수 + 메모이즈**(`ontology_hash` 키). 같은 카탈로그는 같은
+  객체를 돌려준다(K-5).
+- `WorldState`·`OrderContext`는 `baked`(직렬화·해시 제외)로 테이블을 들고 다니고, 핫패스
+  (`step()`·`validate_order()`·관측 판정)는 **오직 이것만** 읽는다(I-11). 카탈로그 원문은 경계
+  (프롬프트·웹·시나리오·테스트)에서만 본다.
+- 강제는 리뷰가 아니라 **bake 가드 테스트**다: `OntologyCatalog`의 조회 메서드를 전부 예외로 바꾼 채
+  1,000틱 + 명령 판정 200건을 완주하고, 같은 시드의 기준 실행과 해시가 일치해야 통과한다
+  (`tests/determinism/test_bake_guard.py`).
+- 지형대 열은 3개 + **지형 없음 열**(`NO_BAND`)이다. 최소 컨텍스트(지형 없음) 판정도 분기 없이
+  같은 인덱싱으로 끝난다.
+- `bake_hash`는 카탈로그가 같아도 **bake 코드가 바뀌면** 달라진다 — 리플레이 3순위 검사가 이것을 본다
+  (§5.4).
+
+```python
+# file: src/commandgrid/core/bake.py
+"""베이크 온톨로지 — 카탈로그를 교전 시작에 **한 번** 컴파일한 정수 테이블 (I-11, R-17).
+
+이 모듈이 지키는 것
+
+- **핫패스 온톨로지 0**: `step()`·`validate_order()`·관측 판정은 `OntologyCatalog`의 조회 메서드를
+  부르지 않는다. 교전 시작에 `bake(catalog)`가 만든 정수 테이블만 O(1)로 읽는다. 계약의 강제는
+  리뷰가 아니라 **bake 가드 테스트**다 — 카탈로그 조회 메서드를 전부 예외로 바꾼 채 1,000틱을
+  완주해야 통과한다(`tests/determinism/test_bake_guard.py`).
+- **순수 함수**: `bake()`는 카탈로그의 순수 함수다. 같은 카탈로그면 같은 테이블·같은 `bake_hash`가
+  나오고, 카탈로그의 한 값만 바뀌어도 `bake_hash`가 바뀐다. 그래서 리플레이는 "데이터가 다르다"
+  (`ontology_hash`)와 "bake 코드가 다르다"(`bake_hash`)를 구분해 말할 수 있다(§6.3).
+- **정렬 고정**(N-8): 인덱스는 카탈로그가 정규화한 순서(병종·능력 이름 정렬)를 그대로 쓴다. dict
+  삽입 순서에 의존하지 않는다.
+- **직렬화 제외**: 인덱스는 교전 중 상태가 아니다. `WorldState`·`OrderContext`는 `_baked`(비공개
+  속성)로 들고 다니고, 해시에는 지문(`ontology_hash`·`bake_hash`)만 들어간다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
+from typing import Final
+
+from .ontology import Capability, OntologyCatalog, UnitKind
+from .terrain import Band
+
+#: bake 계약 버전. 정수 테이블의 **의미**가 바뀌면 올린다(해시가 바뀌고 리플레이 사유가 갈린다).
+BAKE_VERSION: Final[int] = 1
+
+#: 지형대의 정수 열 순서. 지형이 없는 판정(최소 컨텍스트)은 마지막 열(`NO_BAND`)을 쓴다.
+BAND_NAMES: Final[tuple[Band, ...]] = ("COASTAL", "VALLEY_ROAD", "RIDGE")
+NO_BAND: Final[int] = len(BAND_NAMES)
+#: 지형대 열 수 — 3개 지형 + "지형 없음" 1개.
+BAND_COLUMNS: Final[int] = NO_BAND + 1
+
+#: 명령 종류의 정수 비트 순서. `core.orders.OrderKind`와 어긋나면 테스트가 잡는다.
+ORDER_KINDS: Final[tuple[str, ...]] = (
+    "move",
+    "attack",
+    "defend",
+    "support_fire",
+    "resupply",
+    "recon",
+    "jam",
+    "withdraw",
+    "hold",
+    "sortie",
+    "naval_gunfire",
+)
+
+
+class BakeViolation(RuntimeError):
+    """핫패스가 카탈로그를 조회했거나 bake를 다시 돌리려 했다 (I-11·R-17 위반)."""
+
+
+def _digest(payload: object) -> str:
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()
+
+
+@dataclass(frozen=True)
+class BakedOntology:
+    """카탈로그를 컴파일한 고정 정수 테이블. 조회는 전부 리스트 인덱싱이다.
+
+    `range_flat`·`effectiveness_flat`은 `[unit][capability][band]`를 평탄화한 것이고,
+    `ammo_cost_flat`·`damage_flat`은 지형과 무관하므로 `[unit][capability]`다. 인덱스는
+    `unit_of`·`capability_of`·`band_of`의 정수 값이다.
+    """
+
+    ontology_hash: str
+    bake_hash: str
+    bake_version: int
+    unit_kinds: tuple[str, ...]
+    capabilities: tuple[str, ...]
+    bands: tuple[str, ...]
+    unit_of: Mapping[str, int] = field(repr=False)
+    capability_of: Mapping[str, int] = field(repr=False)
+    band_of: Mapping[str, int] = field(repr=False)
+    sensor_range: tuple[int, ...]
+    base_power: tuple[int, ...]
+    speed_milli: tuple[int, ...]
+    capability_mask: tuple[int, ...]
+    order_kind_mask: tuple[int, ...]
+    range_flat: tuple[int, ...] = field(repr=False)
+    effectiveness_flat: tuple[int, ...] = field(repr=False)
+    ammo_cost_flat: tuple[int, ...] = field(repr=False)
+    damage_flat: tuple[int, ...] = field(repr=False)
+    naval: tuple[int, int, int]
+    msr_repair: tuple[int, int]
+    jamming: tuple[int, int]
+
+    # --- 인덱스 --------------------------------------------------------------
+
+    def index_of(self, kind: str) -> int:
+        try:
+            return self.unit_of[kind]
+        except KeyError as exc:  # 카탈로그가 정의하지 않은 병종 — 판정 전에 걸러야 한다
+            raise KeyError(f"unit kind not baked: {kind}") from exc
+
+    def capability_index(self, capability: str) -> int:
+        return self.capability_of[capability]
+
+    def band_index(self, band: str | None) -> int:
+        """지형대 열. `None`이면 "지형 없음" 열이다(보정 1000)."""
+        if band is None:
+            return NO_BAND
+        return self.band_of.get(band, NO_BAND)
+
+    # --- O(1) 조회 -----------------------------------------------------------
+
+    def reach(self, kind: str, capability: str, band: str | None = None) -> int:
+        """유효 사거리(sector). 능력이 없으면 0 — "할 수 없다"와 같은 뜻이다."""
+        flat = self.range_flat
+        column = (
+            self.index_of(kind) * len(self.capabilities) + self.capability_index(capability)
+        ) * (BAND_COLUMNS)
+        return flat[column + self.band_index(band)]
+
+    def effectiveness(self, kind: str, capability: str, band: str | None = None) -> int:
+        flat = self.effectiveness_flat
+        column = (
+            self.index_of(kind) * len(self.capabilities) + self.capability_index(capability)
+        ) * (BAND_COLUMNS)
+        return flat[column + self.band_index(band)]
+
+    def ammo_cost(self, kind: str, capability: str) -> int:
+        return self.ammo_cost_flat[
+            self.index_of(kind) * len(self.capabilities) + self.capability_index(capability)
+        ]
+
+    def damage(self, kind: str, capability: str) -> int:
+        return self.damage_flat[
+            self.index_of(kind) * len(self.capabilities) + self.capability_index(capability)
+        ]
+
+    def has(self, kind: str, capability: str) -> bool:
+        """병종이 그 능력을 갖는가 — 비트 마스크 한 번."""
+        bit = 1 << self.capability_index(capability)
+        return bool(self.capability_mask[self.index_of(kind)] & bit)
+
+    def sensor_of(self, kind: str) -> int:
+        return self.sensor_range[self.index_of(kind)]
+
+    def power_of(self, kind: str) -> int:
+        return self.base_power[self.index_of(kind)]
+
+    def speed_of(self, kind: str) -> int:
+        return self.speed_milli[self.index_of(kind)]
+
+    def order_kinds(self, kind: str) -> tuple[str, ...]:
+        """그 병종이 능력으로 허용되는 명령 종류(정렬). 프롬프트·좌석 스펙이 읽는다."""
+        mask = self.order_kind_mask[self.index_of(kind)]
+        return tuple(name for bit, name in enumerate(ORDER_KINDS) if mask & (1 << bit))
+
+    def naval_range(self) -> int:
+        return self.naval[1]
+
+    def naval_damage(self) -> int:
+        return self.naval[2]
+
+    def gunline_x(self) -> int:
+        return self.naval[0]
+
+    def msr_bonus_per_tick(self) -> int:
+        return self.msr_repair[0]
+
+    def msr_radius(self) -> int:
+        return self.msr_repair[1]
+
+    def jam_radius(self) -> int:
+        return self.jamming[0]
+
+    def jam_strength(self) -> int:
+        return self.jamming[1]
+
+    def fingerprint(self) -> dict[str, object]:
+        """bake 지문의 입력. 정수 테이블 전체 + 계약 버전 + 카탈로그 지문."""
+        return {
+            "bake_version": self.bake_version,
+            "ontology_hash": self.ontology_hash,
+            "unit_kinds": list(self.unit_kinds),
+            "capabilities": list(self.capabilities),
+            "bands": list(self.bands),
+            "sensor_range": list(self.sensor_range),
+            "base_power": list(self.base_power),
+            "speed_milli": list(self.speed_milli),
+            "capability_mask": list(self.capability_mask),
+            "order_kind_mask": list(self.order_kind_mask),
+            "range_flat": list(self.range_flat),
+            "effectiveness_flat": list(self.effectiveness_flat),
+            "ammo_cost_flat": list(self.ammo_cost_flat),
+            "damage_flat": list(self.damage_flat),
+            "naval": list(self.naval),
+            "msr_repair": list(self.msr_repair),
+            "jamming": list(self.jamming),
+        }
+
+
+def _compile(catalog: OntologyCatalog, ontology_hash: str) -> BakedOntology:
+    """카탈로그 → 정수 테이블. **여기서만** 카탈로그 조회 메서드를 부른다."""
+    kinds: tuple[UnitKind, ...] = tuple(unit.unit_type for unit in catalog.unit_types)
+    capabilities: tuple[Capability, ...] = tuple(spec.capability for spec in catalog.capabilities)
+    unit_index: dict[str, int] = {kind: index for index, kind in enumerate(kinds)}
+    capability_index: dict[str, int] = {
+        capability: index for index, capability in enumerate(capabilities)
+    }
+    band_index: dict[str, int] = {name: index for index, name in enumerate(BAND_NAMES)}
+    unit_of = MappingProxyType(unit_index)
+    capability_of = MappingProxyType(capability_index)
+    band_of = MappingProxyType(band_index)
+
+    sensor_range: list[int] = []
+    base_power: list[int] = []
+    speed_milli: list[int] = []
+    capability_mask: list[int] = []
+    order_kind_mask: list[int] = []
+    range_flat: list[int] = []
+    effectiveness_flat: list[int] = []
+    ammo_cost_flat: list[int] = []
+    damage_flat: list[int] = []
+    bands: tuple[Band | None, ...] = (*BAND_NAMES, None)
+
+    for kind in kinds:
+        sensor_range.append(catalog.sensor_range(kind))
+        base_power.append(catalog.base_power(kind))
+        speed_milli.append(catalog.speed(kind))
+        mask = 0
+        for capability in capabilities:
+            if catalog.has_capability(kind, capability):
+                mask |= 1 << capability_of[capability]
+        capability_mask.append(mask)
+        orders = 0
+        for name in catalog.order_kinds_for(kind):
+            if name in ORDER_KINDS:
+                orders |= 1 << ORDER_KINDS.index(name)
+        order_kind_mask.append(orders)
+        for capability in capabilities:
+            for band in bands:
+                range_flat.append(catalog.range_for(kind, capability, band))
+                effectiveness_flat.append(catalog.effectiveness_for(kind, capability, band))
+            ammo_cost_flat.append(catalog.ammo_cost_for(kind, capability))
+            damage_flat.append(catalog.damage_for(kind, capability))
+
+    naval = (catalog.naval.gunline_x, catalog.naval_range(), catalog.naval_damage())
+    msr_repair = (catalog.msr_repair.bonus_per_tick, catalog.msr_repair.engineer_radius_sectors)
+    jamming = (catalog.jamming.radius_sectors, catalog.jamming.strength)
+
+    tables = BakedOntology(
+        ontology_hash=ontology_hash,
+        bake_hash="",
+        bake_version=BAKE_VERSION,
+        unit_kinds=tuple(kinds),
+        capabilities=tuple(capabilities),
+        bands=BAND_NAMES,
+        unit_of=unit_of,
+        capability_of=capability_of,
+        band_of=band_of,
+        sensor_range=tuple(sensor_range),
+        base_power=tuple(base_power),
+        speed_milli=tuple(speed_milli),
+        capability_mask=tuple(capability_mask),
+        order_kind_mask=tuple(order_kind_mask),
+        range_flat=tuple(range_flat),
+        effectiveness_flat=tuple(effectiveness_flat),
+        ammo_cost_flat=tuple(ammo_cost_flat),
+        damage_flat=tuple(damage_flat),
+        naval=naval,
+        msr_repair=msr_repair,
+        jamming=jamming,
+    )
+    return replace(tables, bake_hash=_digest(tables.fingerprint()))
+
+
+#: 메모이즈 — `ontology_hash` 키, append-only. 같은 카탈로그를 두 번 컴파일하지 않는다.
+_MEMO: dict[str, BakedOntology] = {}
+
+
+def bake(catalog: OntologyCatalog) -> BakedOntology:
+    """카탈로그를 정수 테이블로 컴파일한다(순수 + 메모이즈).
+
+    교전 시작·시나리오 로드에서 한 번 부르고, 그 뒤로는 `WorldState.baked`를 그대로 넘긴다.
+    """
+    ontology_hash = catalog.catalog_hash()
+    cached = _MEMO.get(ontology_hash)
+    if cached is not None:
+        return cached
+    built = _compile(catalog, ontology_hash)
+    _MEMO.setdefault(ontology_hash, built)
+    return _MEMO[ontology_hash]
+
+
+def bake_of_hash(ontology_hash: str) -> BakedOntology | None:
+    """이미 컴파일한 카탈로그 지문의 테이블. 없으면 `None`(새로 bake하지 않는다)."""
+    return _MEMO.get(ontology_hash)
+```
+
 ## 5. 엔진 계약 — `core/tick.py`
 
 ### 5.1 단계별 계약
@@ -3157,6 +3642,7 @@ from .air import (
     sortie_downed,
     sortie_hit,
 )
+from .bake import BakedOntology
 from .balance import scale
 from .comms import Jammer, resolve_comms, worst_comms
 from .ids import Sector, Side
@@ -3178,39 +3664,42 @@ from .orders import (
 )
 from .snapshot import build_snapshot, merge_contacts, update_contacts
 from .supply import SupplyRoute, accrue_uptime, decay_interdiction
-from .terrain import ridge_shadow
+from .terrain import TerrainMap, ridge_shadow
 from .units import Unit, march_speed, unit_power
 from .world import Event, WorldState
 
 MOVE_TASKS = ("MOVE", "ATTACK", "WITHDRAW", "RECON", "RESUPPLY")
 
 
-def fire_reach(world: WorldState, unit: Unit, capability: Capability) -> int:
-    """부대가 그 능력으로 닿는 거리 — 카탈로그 + 지형 보정(§4.4). 능력이 없으면 0.
+def fire_reach(
+    baked: BakedOntology, terrain: TerrainMap, unit: Unit, capability: Capability
+) -> int:
+    """부대가 그 능력으로 닿는 거리 — bake 테이블 + 지형 보정(§4.4). 능력이 없으면 0.
 
-    판정(`orders.validate_order`)과 집행(여기)이 같은 값을 보도록 카탈로그를 한 번만 읽는다.
+    판정(`orders.validate_order`)과 집행(여기)이 같은 테이블을 본다. 카탈로그 조회는 없다(I-11).
     """
-    band = world.terrain.cell(unit.sector).band
-    return world.ontology.range_for(unit.kind, capability, band)
+    band = terrain.cell(unit.sector).band
+    return baked.reach(unit.kind, capability, band)
 
 
-def repair_bonus(world: WorldState, units: dict[str, Unit], route: SupplyRoute) -> int:
+def repair_bonus(
+    baked: BakedOntology, terrain: TerrainMap, units: dict[str, Unit], route: SupplyRoute
+) -> int:
     """MSR_REPAIR — 보급로 근처의 살아 있는 공병이 차단 피해 회복을 앞당긴다(§2.4).
 
-    능력·반경·세기·지형 효율은 모두 카탈로그에 있다. 공병이 없으면 0이라 기존 동작과 같다.
+    능력·반경·세기·지형 효율은 모두 bake 테이블에 있다. 공병이 없으면 0이라 기존 동작과 같다.
     """
-    spec = world.ontology.msr_repair
     for unit_id in sorted(units):
         unit = units[unit_id]
         if unit.side != route.side or unit.kind != "ENGINEER":
             continue
         if not unit.alive or unit.comms == "SEVERED":
             continue
-        if not route.near(unit.sector, spec.engineer_radius_sectors):
+        if not route.near(unit.sector, baked.msr_radius()):
             continue
-        band = world.terrain.cell(unit.sector).band
-        effectiveness = world.ontology.effectiveness_for("ENGINEER", "MSR_REPAIR", band)
-        return spec.bonus_per_tick * effectiveness // 1000
+        band = terrain.cell(unit.sector).band
+        effectiveness = baked.effectiveness("ENGINEER", "MSR_REPAIR", band)
+        return baked.msr_bonus_per_tick() * effectiveness // 1000
     return 0
 
 
@@ -3249,7 +3738,11 @@ def _event(
 
 
 def _apply_order(
-    order: Order, units: dict[str, Unit], sorties: list[Sortie], world: WorldState
+    order: Order,
+    units: dict[str, Unit],
+    sorties: list[Sortie],
+    world: WorldState,
+    baked: BakedOntology,
 ) -> tuple[dict[str, Unit], list[Sortie], list[Event]]:
     """수락된 명령을 부대 태스크로 반영. 즉시 효과(포격·재밍·소티)도 여기서 만든다."""
     events: list[Event] = []
@@ -3258,11 +3751,12 @@ def _apply_order(
         if (
             battery is None
             or battery.ammo < 50
-            or battery.sector.chebyshev(order.target) > fire_reach(world, battery, "INDIRECT_FIRE")
+            or battery.sector.chebyshev(order.target)
+            > fire_reach(baked, world.terrain, battery, "INDIRECT_FIRE")
         ):
             return units, sorties, events
-        damage_per_round = world.ontology.damage_for(battery.kind, "INDIRECT_FIRE")
-        ammo_per_round = world.ontology.ammo_cost_for(battery.kind, "INDIRECT_FIRE")
+        damage_per_round = baked.damage(battery.kind, "INDIRECT_FIRE")
+        ammo_per_round = baked.ammo_cost(battery.kind, "INDIRECT_FIRE")
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
                 continue
@@ -3354,7 +3848,7 @@ def _apply_order(
                             0,
                             hit.strength
                             - scale(
-                                order.rounds * world.ontology.naval_damage(),
+                                order.rounds * baked.naval_damage(),
                                 world.balance.naval_scale,
                             ),
                         ),
@@ -3404,10 +3898,12 @@ def _apply_order(
     return units, sorties, events
 
 
-def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
+def _damage(
+    attacker: Unit, defender: Unit, world: WorldState, baked: BakedOntology, purpose: str
+) -> int:
     """직접사격 피해(정수). 엄폐·공격 배율·피해 제수는 `BalanceProfile`이 정한다."""
     profile = world.balance
-    power = unit_power(attacker, world.ontology)
+    power = unit_power(attacker, baked)
     cover = scale(world.terrain.effect(defender.sector).cover, profile.cover_scale)
     roll = 700 + _roll(world.seed, world.tick, purpose, attacker.unit_id, defender.unit_id) % 600
     bonus = profile.fire_multiplier(attacker.side)
@@ -3427,7 +3923,11 @@ def _centroid(points: tuple[Sector, ...]) -> Sector:
 
 
 def _air_engagement(
-    world: WorldState, units: dict[str, Unit], sorties: list[Sortie], events: list[Event]
+    world: WorldState,
+    units: dict[str, Unit],
+    sorties: list[Sortie],
+    events: list[Event],
+    baked: BakedOntology,
 ) -> list[Sortie]:
     """P4b — 지상 SAM 대공 사격과 CAP 요격 (결정적 확률, §2.5·§4.6).
 
@@ -3479,7 +3979,7 @@ def _air_engagement(
         if engaged:
             # 교전 1틱 = 발사 1회. 여러 표적을 동시에 조준해도 탄은 한 발씩만 쓴다.
             firing = units[sam.unit_id]
-            cost = world.ontology.ammo_cost_for(sam.kind, "AIR_DEFENSE") or 1
+            cost = baked.ammo_cost(sam.kind, "AIR_DEFENSE") or 1
             units[sam.unit_id] = firing.model_copy(
                 update={
                     "ammo": max(0, firing.ammo - cost),
@@ -3526,14 +4026,14 @@ def _air_engagement(
     return [by_id[key] for key in sorted(by_id)]
 
 
-def _advance(unit: Unit, world: WorldState) -> Unit:
+def _advance(unit: Unit, world: WorldState, baked: BakedOntology) -> Unit:
     if unit.waypoint is None or unit.task not in MOVE_TASKS or unit.fuel == 0:
         return unit
     if unit.sector == unit.waypoint:
         done = "DEFEND" if unit.task in ("MOVE", "ATTACK") else "HOLD"
         return unit.model_copy(update={"task": done, "waypoint": None, "move_progress": 0})
     effect = world.terrain.effect(unit.sector)
-    progress = unit.move_progress + march_speed(unit, effect.movement, world.ontology)
+    progress = unit.move_progress + march_speed(unit, effect.movement, baked)
     position = unit.sector
     fuel = unit.fuel
     while progress >= 1000 and position != unit.waypoint:
@@ -3560,6 +4060,8 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
     → P5 탐지/목표 → P6 국면·종료 → P7 해시
     """
     tick = world.tick
+    #: 핫패스의 유일한 온톨로지 출처 — 카탈로그 조회는 없다(I-11).
+    baked = world.baked
     events: list[Event] = []
     units = {u.unit_id: u for u in world.units}
     jammers = list(world.jammers)
@@ -3577,7 +4079,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
         terrain=world.terrain,
-        ontology=world.ontology,
+        baked=world.baked,
     )
     for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
         side_ctx = ctx.model_copy(
@@ -3613,8 +4115,8 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                     jammer_id=order.unit_id,
                     side=order.side,
                     sector=order.target,
-                    radius=world.ontology.jamming.radius_sectors,
-                    strength=world.ontology.jamming.strength,
+                    radius=baked.jam_radius(),
+                    strength=baked.jam_strength(),
                     expires_tick=tick + order.duration_ticks,
                 )
             )
@@ -3623,13 +4125,14 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
             units,
             sorties,
             world.model_copy(update={"units": tuple(units[k] for k in sorted(units))}),
+            baked,
         )
         events.extend(new_events)
 
     # P1 보급 — 차단 피해 감소, 보급로 복구(공병 MSR_REPAIR 가속), 인접 부대 재보급
     supply = []
     for route in world.supply:
-        repair = repair_bonus(world, units, route)
+        repair = repair_bonus(baked, world.terrain, units, route)
         route = accrue_uptime(decay_interdiction(route, 1 + repair), tick)
         supply.append(route)
         for unit_id in sorted(units):
@@ -3696,14 +4199,14 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
             unit = unit.model_copy(
                 update={"task": "WITHDRAW", "waypoint": home, "posture": "WITHDRAWING"}
             )
-        units[unit_id] = _advance(unit, world)
+        units[unit_id] = _advance(unit, world, baked)
 
     # P4 화력 — 직접사거리 교전. 결정적 난수로 피해를 계산한다
     for attacker_id in sorted(units):
         attacker = units[attacker_id]
         if not attacker.is_combat_effective():
             continue
-        reach = fire_reach(world, attacker, "DIRECT_FIRE")
+        reach = fire_reach(baked, world.terrain, attacker, "DIRECT_FIRE")
         if reach == 0 or attacker.ammo < 5:
             continue
         targets = [
@@ -3717,7 +4220,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         if not targets:
             continue
         target = min(targets, key=lambda d: (d.strength, d.unit_id))
-        damage = _damage(attacker, target, world, "direct_fire")
+        damage = _damage(attacker, target, world, baked, "direct_fire")
         units[target.unit_id] = target.model_copy(
             update={
                 "strength": max(0, target.strength - damage),
@@ -3733,7 +4236,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
             update={
                 "ammo": max(
                     0,
-                    attacker.ammo - world.ontology.ammo_cost_for(attacker.kind, "DIRECT_FIRE"),
+                    attacker.ammo - baked.ammo_cost(attacker.kind, "DIRECT_FIRE"),
                 ),
                 "rounds_fired": attacker.rounds_fired + 1,
             }
@@ -3750,7 +4253,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
 
     # P4b 항공 — 연료 소모, RTB, SAM 대공 교전, CAP 요격
     sorties = [burn_fuel(s) for s in sorties]
-    sorties = _air_engagement(world, units, sorties, events)
+    sorties = _air_engagement(world, units, sorties, events, baked)
 
     # P5 탐지·목표
     probe = world.model_copy(
@@ -3900,7 +4403,9 @@ def replay_orders(world: WorldState, log: Sequence[tuple[int, Order]], ticks: in
 
 | 항목 | 목표 | 실측 (기준 시나리오, 18부대) |
 |---|---|---|
-| 틱 p95 | **≤ 8 ms** (100 ms의 8%) | **0.95~1.04 ms** (5회) |
+| 틱 p95 | **≤ 8 ms** (100 ms의 8%) | **1.00 ms** (P4-0 200틱 평균 0.80 ms) |
+| 온톨로지 조회/틱 | **0** (bake 테이블만, I-11) | **0** (P4-0 전 522 → 후 0) |
+| `state_hash()` 1회 | ≤ 1.02 ms | **1.29 ms** (P4-0 전 1.46 → 후 1.29) |
 | 틱 p99 | ≤ 20 ms | — (Phase 1에서 측정) |
 | 45분 매치 wall-clock | ≤ 60 s (LLM 제외) | 2,961틱 완주 3.0 s |
 | 상태 JSON | ≤ 256 KB | 64 KB |
@@ -3913,12 +4418,17 @@ def replay_orders(world: WorldState, log: Sequence[tuple[int, Order]], ticks: in
 
 | 항목 | 규칙 |
 |---|---|
-| 입력 | `seed` + `scenario_id` + `protocol_version` + **온톨로지 카탈로그 지문** + **수락된 명령 로그** |
-| 해시 | 100틱마다 `state_hash`를 `hashes.json`에 기록 |
+| 입력 | `seed` + `scenario_id` + `protocol_version` + **`ontology_hash`·`bake_hash`** + **수락된 명령 로그** |
+| 해시 | 100틱마다 `state_hash`를 `hashes.json`에 기록(헤더에 계약 버전·지문) |
 | 재생 | 같은 틱에 같은 명령을 넣으면 같은 해시 (`replay_orders`, `smoke_test` #14) |
 | 불일치 | 첫 불일치 틱을 리포트. 모델 비결정성과 엔진 버그를 구분한다 |
-| 카탈로그 | `manifest.json`의 `catalog_hash`가 현재 카탈로그와 다르면 재생하지 않고 `ontology catalog mismatch`로 끝낸다(§4.13) |
+| 카탈로그 원문 | 아티팩트의 `ontology.json`으로 세계를 재구성한다 — 데이터가 바뀐 뒤에도 과거 교전이 자기 카탈로그로 재생된다(H-5) |
+| 검증 순서 | ① 계약 버전 → ② `ontology_hash` → ③ `bake_hash` → ④ 상태 해시 체인. 각 단계는 **다른 사유 문자열**로 실패한다(H-4) |
 | 금지 | 재생 중 규칙 변경, 벽시계 사용, LLM 재호출(LLM 응답은 로그에 있다) |
+
+**실패 사유가 곧 진단**이다 — ① `hash contract version mismatch`(구 아티팩트), ② `ontology_hash mismatch`
+(데이터가 다르다), ③ `bake mismatch`(bake 코드가 다르다), ④ `state hash mismatch`(엔진이 다르다).
+bake 버그는 카탈로그가 같아도 잡히지 않던 사각지대라서 3순위를 따로 둔다(R-17).
 
 LLM 매치도 리플레이는 **명령 로그만** 쓴다. 모델을 다시 호출하지 않는다 — 그래야 "그때 그 판"이 재현된다.
 
@@ -4078,9 +4588,10 @@ class RuleBotAdapter:
         budget = snapshot.max_orders
         offset = 0 if self.side == "BLUE" else 500
         tick = snapshot.tick
-        # 봇도 온톨로지를 읽는다 — 사거리를 코드에 적지 않는다.
-        # 카탈로그가 없는 관측이면 사격 명령을 내지 않는다(추측 사거리 금지).
-        catalog = snapshot.ontology
+        # 봇도 온톨로지를 읽는다 — 사거리를 코드에 적지 않는다. 읽는 것은 카탈로그 원문이 아니라
+        # 교전 시작에 컴파일된 bake 테이블이다(조회 O(1), I-11).
+        # 테이블이 없는 관측이면 사격 명령을 내지 않는다(추측 사거리 금지).
+        baked = snapshot.baked
 
         def oid(n: int) -> str:
             return f"ord-{tick:06d}-{offset + n:03d}"
@@ -4098,9 +4609,9 @@ class RuleBotAdapter:
             }
 
         if snapshot.role == "COMMANDER":
-            if snapshot.contacts and catalog is not None:
+            if snapshot.contacts and baked is not None:
                 target = snapshot.contacts[0]
-                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate, catalog):
+                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate, baked):
                     orders.append(
                         NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1)
                     )
@@ -4150,7 +4661,7 @@ class RuleBotAdapter:
             )
             n = len(orders)
             if unit.kind == "ARTILLERY" and nearest is not None:
-                indirect = 0 if catalog is None else catalog.range_for(unit.kind, "INDIRECT_FIRE")
+                indirect = 0 if baked is None else baked.reach(unit.kind, "INDIRECT_FIRE")
                 if indirect and unit.sector.chebyshev(nearest.sector_estimate) <= indirect:
                     orders.append(
                         SupportFireOrder(
@@ -4162,7 +4673,7 @@ class RuleBotAdapter:
                         )
                     )
             elif unit.kind == "EW" and nearest is not None:
-                jam_reach = 0 if catalog is None else catalog.range_for(unit.kind, "JAMMING")
+                jam_reach = 0 if baked is None else baked.reach(unit.kind, "JAMMING")
                 if jam_reach and unit.sector.chebyshev(nearest.sector_estimate) <= jam_reach:
                     orders.append(
                         JamOrder(
@@ -4818,11 +5329,12 @@ def _clipped(text: str) -> str:
 
 | 기능 | 규칙 |
 |---|---|
-| 소스 | `events.jsonl` + `orders.jsonl` + `hashes.json` + 초기 상태 |
+| 소스 | `ontology.json`(그 교전의 카탈로그 원문) + `events.jsonl` + `orders.jsonl` + `hashes.json` + 초기 상태 |
 | 재생 | 틱 단위 스크러빙. 8배속까지 |
 | 검증 | 구간 재생 시 `state_hash`가 `hashes.json`과 일치해야 한다. 불일치하면 UI에 경고 |
 | 관전 시점 | 아군 시점(Fog of War 적용) / 관전자 시점(전체) 전환 |
-| 저장 | 매치당 `runs/{id}/replay/`. 기본 30일 보관(설정) |
+| 저장 | 매치당 `runs/{id}/replay/`. 기본 30일 보관(설정). `runs/{id}/ontology.json`은 카탈로그 스냅샷이다 |
+| 해시 헤더 | `replay/hashes.json`에 `hash_contract_version`·`ontology_hash`·`bake_hash`·`bake_version`을 쓴다 |
 | 서빙 | `cg replay serve runs/{id}` — 아래 엔드포인트로 같은 웹 UI에 물린다 |
 
 **리플레이 서버 API** (`cg replay serve`, 기본 8081)
@@ -5069,9 +5581,10 @@ HTTP로 확인한다(§12.4).
    - `friendly_fire_rate`: 엔진에 아군 오사 피해 경로가 없다. 0%는 측정값이 아니라 모델 부재다.
 3. **`[T2]`는 게이트를 통과해야만 붙는다.** `real = true` + `CG_ALLOW_REAL=1` + `CG_MAX_USD`
    (또는 `--max-usd`). 스텁 엔드포인트 테스트는 `real = false`로 낮춰 선언하고 `[T0]`으로 남는다.
-4. **비용은 정수 밀리달러다.** `cost_usd_milli`가 1/1000 USD 정수라 $1/M보다 싼 모델은 단가를
-   표현하지 못한다. 그래서 실측 스위트는 **상한(보수적) 단가**를 쓰고, 토큰 수를 함께 남겨 실제
-   지출을 다시 계산할 수 있게 한다. 단가가 0이면 게이트가 상한을 강제할 수 없으므로 실행을 거부한다.
+4. **비용 정밀도는 1e-6 USD(마이크로)다.** `cost_usd_micro`가 권위 값이고 `cost_usd_milli`는 표시용
+   파생값(`micro // 1000`)이다. 밀리 단위에서는 $0.14/M 모델(140 µUSD/1k)이 **0으로 접혀** 비용 축이
+   사라졌기 때문이다(SD-7). 단가표도 `price_usd_micro_per_1k_in/out/cached`를 쓰고, `price_usd_milli_*`는
+   deprecated로 환산해 읽는다. 단가가 0이면 게이트가 상한을 강제할 수 없으므로 실행을 거부한다.
 5. **예산은 시작 전에 본다.** 직전 매치 비용을 투영해 상한을 넘길 것 같으면 그 매치를 시작하지 않고,
    `n`은 실제로 돈 매치 수로 기록한다. 상한을 넘긴 채 끝났으면 `overrun`으로 남긴다(AGENTS §6.3).
 6. **인간 개입은 별도 트랙이다.** AI 대 AI와 섞지 않는다(§8.3). 스크립트 파일럿의 개입 시도는
@@ -5210,6 +5723,30 @@ delta_hz = 10
 | P3-4 | 비교 리포트: 승률 CI, 토큰·지연 효율, 대표 장면 | `evals/report.md` — **완료**(T0 커밋본 + T2 게이트본) |
 | P3-5 | 같은 명령 로그 리플레이 일치 100% | `cg replay verify` (T0) — **Phase 1-B-1에서 완료** |
 
+### Phase 4 — 자가성장 지휘 에이전트 (설계: `docs/design/self-evolving-agent-league.md` v0.3)
+
+**목표**: "진영당 하나의 C2 에이전트가 COP를 보고 COA를 내며, 세대가 근거를 남겨 스스로를 고친다."
+
+각 단계는 그 자체로 검증 가능한 상태로 끝난다. 앞 단계가 초록불이 아니면 다음으로 가지 않는다.
+
+| # | 단계 | 내용 | 끝났다고 말할 수 있는 조건 | 등급 |
+|---|---|---|---|---|
+| **P4-0** | **계약 v2 (완료)** | `core/bake.py`, `WorldState.baked`·`OrderContext.baked`, 해시 계약 v2, `runs/{id}/ontology.json`, `build_snapshot` 좌석 스펙 오버라이드, micro-USD | bake 가드 1,000틱·해시 v2 계약 테스트·micro 단가 테스트, `golden/*` 갱신 기록. **좌석·프롬프트 동작 변화 0**(기본값 유지) | `[T0]` |
+| P4-1 | bake 핫패스 0 | `BakedOntology` 확장, 조회 카운터 0 | 카탈로그 조회를 예외로 만든 채 1,000틱 완주, 조회 0 | `[T0]` |
+| P4-2 | 단일 C2 좌석 | `harness/seat.py`(진영당 1개), 좌석 스펙이 11종·`max_orders=12`·유효 20틱을 덮어쓰기, 레거시 옵트인, `fallback.py` | 1좌석 교전 결정론 재현, 호출 수 540/진영(10분 120), 레거시 3좌석 대조군 유지 | `[T0]` |
+| P4-3 | 프롬프트 상한 | `harness/prompt_budget.py`, L0~L4, 온톨로지 요약 재작성, L1d 유닛 행 축약 | 두 시나리오·여러 틱에서 추정 ≤ 2,200, L4 경로가 `SKIPPED`로 계상 | `[T0]` |
+| P4-4 | 모멘트 라우터 | 2티어, `deadline_first`, `routing.jsonl` | 라우팅 순수성·재현성, 조인 무결성, `no_tier_fits` 계상 | `[T0]` |
+| P4-5 | 결정 단위 신용 | `harness/credit.py`, 창·분할·절단, `credit.{SIDE}.jsonl` | 재계산 비트 동일, 행 수 == 결정 수 | `[T0]` |
+| P4-6 | COA·승인 | `agents/league/coa.py`, `harness/approval.py`, `operator.jsonl` | 근거 참조 무결성, ROE 트리거 강제, 승인·기각 감사 행 수 일치 | `[T0]` |
+| P4-7 | 리플렉터 | 분류 16종, 제안 13종, 섹션 상한 | 합성 트레이스로 각 분류 1건, 상한 초과 시 `None` | `[T0]` |
+| P4-8 | 작전 평가·게이트 | 시즌·MOE·앵커·rung·`gate.json`·롤백 | fixture 시즌 결정적 재현, G-1~G-11 산식 테스트 | `[T0]` |
+| P4-9 | 오퍼레이터 콘솔 | `ws.py` COA·승인·MOE 블록, 콘솔 패널 6개 | `fog` 뷰 격리, 승인 큐 상호작용 E2E | `[T0]` |
+| P4-10 | 실측 | 실제 모델로 시즌 1회전 + 세대 1회 진화 | C-7~C-13 수치(n·시드·비용 명기), `CG_ALLOW_REAL=1`+`CG_MAX_USD` | `[T2]` |
+
+> P4-0~P4-10 사이에서 코어 변경이 K-1~K-5(`WorldState.baked`·`state_hash` v2·`OrderContext.baked`·
+> `build_snapshot` 오버라이드·`bake()` 메모이즈)를 넘어 늘어나면 설계가 틀린 것이다 — 설계서 §16으로
+> 돌아간다. COA·승인·콘솔은 **코어 변경 0**을 전제로 한다.
+
 **Phase를 건너뛰지 않는다.** Phase 1의 결정성·밸런스 게이트가 없으면 Phase 2의 승률은 측정 오차인지 실력인지 구분할 수 없다.
 
 ---
@@ -5240,6 +5777,21 @@ delta_hz = 10
 | Q-6 | 프롬프트 언어 | **영어 시스템 프롬프트 + 한국어 지명·시나리오명** |
 | Q-7 | 인간 개입 기본값 | 켜짐(1인 플레이), Evals에서는 꺼짐 |
 | Q-8 | 코어 언어 | **Python으로 쭉 진행.** `core/`·`agents/`·`harness/` 경계를 깨끗이 유지해 추후 코어만 최적화 가능하게 |
+
+### 11.3 Phase 4 확정 (2026-12-15, 설계서 SD-1~SD-10)
+
+| # | 질문 | 확정값 | P4-0 반영 |
+|---|---|---|---|
+| Q-9 | 참가·지휘 단위 | **진영 = 참가 단위, 좌석은 진영당 1개(단일 C2).** 역할별 다중 좌석은 레거시 옵트인 | 좌석 스펙 오버라이드 경로만 (동작 변화 0) |
+| Q-10 | 핫패스 온톨로지 | **`step()`에서 온톨로지 조회 0.** 교전 시작 bake, 정수 참조만 | `core/bake.py` + 가드 테스트 |
+| Q-11 | 해시 계약 | **`ontology_hash`를 `state_hash`·`manifest`·리플레이 검증에 포함**(v2) | H-1~H-6, 기준선 1회 갱신 |
+| Q-12 | 프롬프트 상한 | **2,200 토큰 하드 상한**(초과 시 호출 안 함) | P4-3 |
+| Q-13 | 결정 단위 신용 | 창 +150/+300틱, `credit_milli`를 리플렉터·게이트의 순위 근거로 | P4-5 |
+| Q-14 | 승격 게이트 | 고정 앵커 + paired 임무 성공률 −3%p 이내 + held-out 시드 + 사람 승인·롤백 | P4-8 |
+| Q-15 | 비용 정밀도 | **1e-6 USD(`cost_usd_micro`, `price_usd_micro_per_1k_*`)**, milli는 표시용 파생 | `core/agents.py`·`harness/budget.py`·`evals/metrics.py` |
+| Q-16 | C2 콘솔 톤 | COP·COA·MOE·ROE·승인 언어. 게임·점수판 HUD 폐지 | P4-9 |
+| Q-17 | COA·승인 | COA 봉투(의도·근거·리스크·기대 MOE·승인요구), 고영향 작전 기본 A-2 사전 승인 | P4-6 |
+| Q-18 | 명목 데드라인 | COP 유효기간을 좌석 데드라인에서 유도(명목 = 실효) | 좌석 스펙(`valid_ticks`) 경로 |
 
 ---
 

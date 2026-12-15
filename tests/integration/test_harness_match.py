@@ -42,6 +42,10 @@ def test_match_runs_to_limit_and_writes_artifacts(tmp_path: Path) -> None:
     assert metrics["ticks"] == 300
     assert 0.0 <= metrics["order_validity"] <= 1.0
     assert metrics["budget"][0]["exhausted_reasons"] == []
+    # 비용은 마이크로가 권위 값이고, 표시용 USD도 함께 실린다(웹 HUD·리포트가 같은 값을 쓴다).
+    assert metrics["budget"][0]["cost_usd_micro"] == 0
+    assert metrics["budget"][0]["cost_usd"] == 0.0
+    assert metrics["llm"]["BLUE"]["cost_usd_micro"] == 0
 
 
 def test_same_seed_same_hash_through_harness(tmp_path: Path) -> None:

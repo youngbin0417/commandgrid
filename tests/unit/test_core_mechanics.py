@@ -28,6 +28,7 @@ from commandgrid.core.air import (
     sortie_downed,
     sortie_hit,
 )
+from commandgrid.core.bake import bake
 from commandgrid.core.ids import sector
 from commandgrid.core.orders import (
     JamOrder,
@@ -125,12 +126,12 @@ def test_jam_order_from_non_ew_unit_rejected(world: Any) -> None:
 
 
 def test_naval_range_covers_the_beachhead_not_the_ridge() -> None:
-    catalog = DEFAULT_CATALOG
-    assert catalog.naval_range() == 8
-    assert naval_in_range(sector(4, 9), catalog)  # 교두보
-    assert naval_in_range(sector(9, 9), catalog)  # 해안선에서 딱 사거리
-    assert not naval_in_range(sector(10, 9), catalog)
-    assert not naval_in_range(sector(22, 9), catalog)  # 342 고지
+    baked = bake(DEFAULT_CATALOG)
+    assert baked.naval_range() == 8
+    assert naval_in_range(sector(4, 9), baked)  # 교두보
+    assert naval_in_range(sector(9, 9), baked)  # 해안선에서 딱 사거리
+    assert not naval_in_range(sector(10, 9), baked)
+    assert not naval_in_range(sector(22, 9), baked)  # 342 고지
 
 
 def test_naval_gunfire_on_inland_target_rejected(world: Any) -> None:
@@ -205,13 +206,13 @@ def test_naval_gunfire_spotter_with_line_of_sight_accepted(world: Any) -> None:
 
 def test_sector_visible_respects_sensor_range(world: Any) -> None:
     recon = world.unit("BLU-REC-101")  # (5,7), 관측 4
-    catalog = world.ontology
-    assert sector_visible(recon, sector(5, 9), catalog, world.terrain)
-    assert not sector_visible(recon, sector(5, 14), catalog, world.terrain)
-    assert not sector_visible(recon, sector(20, 7), catalog, world.terrain)
+    baked = world.baked
+    assert sector_visible(recon, sector(5, 9), baked, world.terrain)
+    assert not sector_visible(recon, sector(5, 14), baked, world.terrain)
+    assert not sector_visible(recon, sector(20, 7), baked, world.terrain)
     # 지형이 없으면 거리만 본다(최소 컨텍스트).
-    assert sector_visible(recon, sector(5, 9), catalog, None)
-    assert not sector_visible(recon, sector(5, 14), catalog, None)
+    assert sector_visible(recon, sector(5, 9), baked, None)
+    assert not sector_visible(recon, sector(5, 14), baked, None)
 
 
 def test_sector_visible_and_ground_contacts_agree(world: Any) -> None:
