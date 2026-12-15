@@ -12,289 +12,289 @@
   "draws": 0,
   "blue_win_rate": 0.5,
   "in_20_80_band": true,
-  "mean_ticks": 4698,
+  "mean_ticks": 6018,
   "mean_blue_alive": 3.5,
   "mean_red_alive": 1.5,
-  "total_wall_seconds": 25.3,
+  "total_wall_seconds": 34.0,
   "details": [
     {
       "seed": 7,
       "ended": true,
-      "ticks": 4368,
+      "ticks": 6335,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.86,
+      "wall_seconds": 7.1,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 8,
       "ended": true,
-      "ticks": 5021,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25105
+        28355
       ],
-      "wall_seconds": 5.08,
+      "wall_seconds": 6.48,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 9,
       "ended": true,
-      "ticks": 4371,
+      "ticks": 6369,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.82,
+      "wall_seconds": 7.2,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 10,
       "ended": true,
-      "ticks": 5021,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25105
+        28355
       ],
-      "wall_seconds": 5.05,
+      "wall_seconds": 6.5,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 11,
       "ended": true,
-      "ticks": 4366,
+      "ticks": 6374,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.76,
+      "wall_seconds": 6.93,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 12,
       "ended": true,
-      "ticks": 5031,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25155
+        28355
       ],
-      "wall_seconds": 5.04,
+      "wall_seconds": 6.29,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 13,
       "ended": true,
-      "ticks": 4365,
+      "ticks": 6368,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.73,
+      "wall_seconds": 6.92,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 14,
       "ended": true,
-      "ticks": 5031,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25155
+        28355
       ],
-      "wall_seconds": 5.03,
+      "wall_seconds": 6.41,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 15,
       "ended": true,
-      "ticks": 4374,
+      "ticks": 6350,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.92,
+      "wall_seconds": 7.1,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 16,
       "ended": true,
-      "ticks": 5021,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25105
+        28355
       ],
-      "wall_seconds": 5.11,
+      "wall_seconds": 6.34,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 17,
       "ended": true,
-      "ticks": 4366,
+      "ticks": 6379,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.94,
+      "wall_seconds": 7.22,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 18,
       "ended": true,
-      "ticks": 5031,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25155
+        28355
       ],
-      "wall_seconds": 5.15,
+      "wall_seconds": 6.38,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 19,
       "ended": true,
-      "ticks": 4368,
+      "ticks": 6365,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.78,
+      "wall_seconds": 6.64,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 20,
       "ended": true,
-      "ticks": 5031,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25155
+        28355
       ],
-      "wall_seconds": 5.08,
+      "wall_seconds": 6.14,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 21,
       "ended": true,
-      "ticks": 4372,
+      "ticks": 6371,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.76,
+      "wall_seconds": 6.59,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 22,
       "ended": true,
-      "ticks": 5021,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25105
+        28355
       ],
-      "wall_seconds": 5.02,
+      "wall_seconds": 6.09,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 23,
       "ended": true,
-      "ticks": 4371,
+      "ticks": 6374,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.85,
+      "wall_seconds": 6.94,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 24,
       "ended": true,
-      "ticks": 5021,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25105
+        28355
       ],
-      "wall_seconds": 4.94,
+      "wall_seconds": 6.19,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 25,
       "ended": true,
-      "ticks": 4373,
+      "ticks": 6370,
       "winner": "BLUE",
       "blue_alive": 7,
       "red_alive": 0,
       "score": [
-        0,
+        5,
         0
       ],
-      "wall_seconds": 4.78,
+      "wall_seconds": 7.06,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
       "seed": 26,
       "ended": true,
-      "ticks": 5031,
+      "ticks": 5671,
       "winner": "RED",
       "blue_alive": 0,
       "red_alive": 3,
       "score": [
         0,
-        25155
+        28355
       ],
-      "wall_seconds": 4.97,
+      "wall_seconds": 6.24,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     }
   ]

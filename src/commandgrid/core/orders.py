@@ -6,7 +6,16 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from .air import AirPool, SortieRole
 from .ids import FormationId, IntentId, OrderId, Sector, Side, Tick, UnitId
-from .units import ARTILLERY_RANGE, Formation, HumanLock, Unit
+from .terrain import TerrainMap
+from .units import (
+    ARTILLERY_RANGE,
+    JAM_RANGE,
+    Formation,
+    HumanLock,
+    Unit,
+    naval_in_range,
+    sector_visible,
+)
 
 Issuer = Literal["COMMANDER", "BATTALION", "HUMAN", "BOT", "SYSTEM"]
 OrderKind = Literal[
@@ -38,6 +47,7 @@ RejectReason = Literal[
     "DUPLICATE",
     "NOT_COMBAT_EFFECTIVE",
     "OUT_OF_RANGE",
+    "NO_OBSERVER",
     "WRONG_PLATFORM",
 ]
 
@@ -191,6 +201,8 @@ class OrderContext(BaseModel):
     human_locks: tuple[HumanLock, ...] = ()
     naval_rounds: dict[Side, int] = Field(default_factory=dict)
     air_pool: AirPool | None = None
+    #: 관측 판정(능선 음영)에 쓰는 지형. 없으면 거리만 본다(최소 컨텍스트).
+    terrain: TerrainMap | None = None
 
     def unit(self, unit_id: str) -> Unit | None:
         for unit in self.units:
@@ -246,6 +258,36 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                 reason="NO_NAVAL_ROUNDS",
                 detail=f"left={ctx.naval_rounds.get(ctx.side, 0)}",
             )
+        if not naval_in_range(order.target):
+            return OrderVerdict(
+                status="REJECT",
+                reason="OUT_OF_RANGE",
+                detail=f"x={order.target.x} outside naval range",
+            )
+        if order.spotter_id is not None:
+            spotter = ctx.unit(str(order.spotter_id))
+            if spotter is None or spotter.side != ctx.side:
+                return OrderVerdict(
+                    status="REJECT", reason="UNKNOWN_UNIT", detail=str(order.spotter_id)
+                )
+            if not spotter.alive:
+                return OrderVerdict(
+                    status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="spotter destroyed"
+                )
+            if spotter.comms == "SEVERED":
+                return OrderVerdict(
+                    status="REJECT",
+                    reason="COMMS_SEVERED",
+                    detail="spotter link down",
+                    retryable=True,
+                )
+            if not sector_visible(spotter, order.target, ctx.terrain):
+                return OrderVerdict(
+                    status="REJECT",
+                    reason="NO_OBSERVER",
+                    detail=f"spotter {spotter.unit_id} cannot see target",
+                    retryable=True,
+                )
         return OrderVerdict(status="ACCEPT", deliver_ticks=2)
 
     unit_id = target_unit_id(order)
@@ -290,8 +332,16 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
             )
         if unit.ammo < 50:
             return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="ammo")
-    if isinstance(order, JamOrder) and unit.kind != "EW":
-        return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
+    if isinstance(order, JamOrder):
+        if unit.kind != "EW":
+            return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
+        jam_distance = unit.sector.chebyshev(order.target)
+        if jam_distance > JAM_RANGE:
+            return OrderVerdict(
+                status="REJECT",
+                reason="OUT_OF_RANGE",
+                detail=f"{jam_distance} > {JAM_RANGE}",
+            )
     if unit.comms == "SEVERED":
         return OrderVerdict(
             status="REJECT", reason="COMMS_SEVERED", detail="link down", retryable=True

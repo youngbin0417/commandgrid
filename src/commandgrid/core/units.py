@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .ids import CommsState, FormationId, Milli, OrderId, Sector, Side, Tick, UnitId
+from .terrain import TerrainMap, ridge_shadow
 
 UnitKind = Literal[
     "INFANTRY",
@@ -72,6 +73,15 @@ DIRECT_RANGE: dict[UnitKind, int] = {
 
 #: 야포 지원사거리(sector). 이 밖의 표적에는 SupportFireOrder가 거부된다.
 ARTILLERY_RANGE: int = 8
+
+#: EW 재밍 사거리(sector). EW 부대는 이 거리 안의 섹터에만 재밍을 걸 수 있다.
+#: 재머의 영향 반경(3)과는 별개다 — 사거리는 "어디에 걸 수 있나", 반경은 "얼마나 퍼지나"다.
+JAM_RANGE: int = 6
+
+#: 함포 사거리(sector). 함포는 오프맵 함대의 화력이라 해안선에서 거리를 잰다(§2.6).
+NAVAL_RANGE: int = 8
+#: 함포를 쏘는 해상 출발선의 x. 지도 서쪽 `x < 2`가 해역이다(§2.7 시나리오 ①).
+NAVAL_GUNLINE_X: int = 1
 
 #: 관측 사거리(sector). 지형 LOS 배율이 곱해진다.
 SENSOR_RANGE: dict[UnitKind, int] = {
@@ -160,6 +170,35 @@ class HumanLock(BaseModel):
 
     def active(self, tick: int) -> bool:
         return self.since_tick <= tick < self.until_tick
+
+
+def naval_in_range(target: Sector) -> bool:
+    """함포 사거리 판정 — 해안선에서 NAVAL_RANGE 이내 섹터만 사격할 수 있다.
+
+    함포는 상륙 페이즈의 오프맵 함대 화력이므로 지상 부대의 위치가 아니라 해안선에서 거리를
+    잰다. 내륙으로 진출한 표적은 사거리 밖이고, 내륙 국면에서는 예산 자체가 0이 된다(§2.6).
+    """
+    return target.x <= NAVAL_GUNLINE_X + NAVAL_RANGE
+
+
+def sight_reach(unit: Unit, terrain: TerrainMap | None = None) -> int:
+    """관측 사거리(sector). 지형을 주면 지형대 LOS 배율을 곱한다."""
+    if terrain is None:
+        return SENSOR_RANGE[unit.kind]
+    return max(1, SENSOR_RANGE[unit.kind] * terrain.effect(unit.sector).los // 1000)
+
+
+def sector_visible(observer: Unit, target: Sector, terrain: TerrainMap | None = None) -> bool:
+    """관측자가 그 섹터를 볼 수 있는가 — 센서 거리와 능선 음영.
+
+    `terrain`이 없으면 거리만 본다(최소 컨텍스트). 관측자 판정은 지상 관측(`_visible_by_ground`)과
+    함포 관측자 검증(`NavalGunfireOrder.spotter_id`)이 같은 규칙을 쓰도록 여기 한 곳에 둔다.
+    """
+    if not observer.alive:
+        return False
+    if observer.sector.chebyshev(target) > sight_reach(observer, terrain):
+        return False
+    return terrain is None or not ridge_shadow(observer.sector, target, terrain)
 
 
 def unit_power(unit: Unit) -> int:

@@ -11,8 +11,7 @@ from .ids import CommsState, FormationId, ObjectiveId, Sector, Side, Tick, UnitI
 from .intent import CommanderIntent
 from .orders import max_orders_for
 from .supply import RouteStatus, SupplyMode
-from .terrain import ridge_shadow
-from .units import SENSOR_RANGE, Unit, UnitKind
+from .units import Unit, UnitKind, sector_visible
 from .world import ContactRecord, WorldState
 
 Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
@@ -148,14 +147,7 @@ class FogOfWarSnapshot(BaseModel):
 
 
 def _visible_by_ground(observer: Unit, enemy: Unit, world: WorldState) -> bool:
-    if not observer.alive:
-        return False
-    terrain = world.terrain
-    los = terrain.effect(observer.sector).los
-    reach = max(1, SENSOR_RANGE[observer.kind] * los // 1000)
-    if observer.sector.chebyshev(enemy.sector) > reach:
-        return False
-    return not ridge_shadow(observer.sector, enemy.sector, terrain)
+    return sector_visible(observer, enemy.sector, world.terrain)
 
 
 def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:

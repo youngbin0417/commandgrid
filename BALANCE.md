@@ -63,3 +63,26 @@ cd projects/commandgrid
 uv run python scripts/run_balance_gate.py 20 27000   # evals/balance.json 재생성
 uv run pytest tests/determinism                      # 골든 해시 회귀
 ```
+
+## 2026-12-15 — core 메커니즘 수정 4건 (PR #5, `BalanceProfile` 계수 무변경)
+
+계수(`BalanceProfile`)는 **손대지 않았다**(N-17: 계수 변경은 별도 PR). 그런데도 매치 결과가 움직인
+이유는 규칙이 새로 켜졌기 때문이다: 출격한 소티가 상태에 들어가(전에는 들어가지 않았다) AEW 중계·
+정찰 시야·연료·RTB가 실제로 돌고, 지상 `SAM`과 `CAP`이 적 소티를 격추·축출하며, 재밍·함포에
+사거리가 생겼다. 규칙 상수(`JAM_RANGE` 6, `NAVAL_RANGE` 8, `SAM_*`·`CAP_*`)는 `units.py`·`air.py`에 있다.
+
+| 항목 | 이전 (Phase 1-A 기준선) | 이번 (n=20, 시드 7~26, 27,000틱 상한) |
+|---|---|---|
+| 룰봇 BLUE 승률 | 0.50 (10 : 10) | **0.50 (10 : 10)** |
+| 평균 종료 틱 | 4,698 | **6,018** (약 10분) |
+| 평균 생존 BLUE / RED | 3.5 / 1.5 | 3.5 / 1.5 |
+| 게이트(승률 20~80%) | 통과 | **통과** |
+
+- 매치가 길어진 이유는 항공 손실·재밍/함포 거부가 붙어 지상 교전의 속도가 조금 늦춰졌기 때문이다.
+  승률은 그대로 50%이고 좌석 편향도 유지된다(스왑 후 좌석별 승률 동일).
+- 교전 확률·사거리를 바꾸면 이 표를 다시 측정해야 한다. 재현: `uv run python scripts/run_balance_gate.py 20 27000`.
+
+### 리플레이 호환성
+
+틱 규칙(P4b)과 상태(`sorties`)가 바뀌므로 **모든 상태 해시가 바뀐다**. `golden/hashes.json`을 새
+기준선(600틱, 시드 7·11)으로, `evals/balance.json`·`evals/report.*`를 새 규칙으로 재생성했다.
