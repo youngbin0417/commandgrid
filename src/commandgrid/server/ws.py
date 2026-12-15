@@ -20,7 +20,7 @@ from ..core.comms import Jammer
 from ..core.ids import Side
 from ..core.snapshot import Contact, build_snapshot
 from ..core.supply import SupplyRoute
-from ..core.units import SENSOR_RANGE, Unit
+from ..core.units import Unit
 from ..core.world import Objective, WorldState
 
 #: 전체 상태 주기(틱). 1틱 = 100 ms이므로 100틱 = 1초다.
@@ -210,7 +210,7 @@ def threat_rings(
     world: WorldState, *, side: Side = "BLUE", view: View = "spectator"
 ) -> list[dict[str, Any]]:
     """방공 위협권(SAM 관측 반경). 화면이 반경을 계산하지 않도록 서버가 값을 준다."""
-    radius = SENSOR_RANGE["SAM"]
+    radius = world.ontology.sensor_range("SAM")
     rings: list[dict[str, Any]] = [
         {
             "side": unit.side,

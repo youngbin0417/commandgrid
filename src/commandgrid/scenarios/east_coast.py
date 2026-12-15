@@ -9,6 +9,7 @@ from ..core.supply import SupplyRoute, SupplySegment
 from ..core.terrain import Band, TerrainCell, TerrainMap
 from ..core.units import Formation, Unit
 from ..core.world import Objective, WorldState
+from .ontology import DEFAULT_CATALOG
 
 
 def _band(x: int) -> Band:
@@ -350,4 +351,5 @@ def build_beachhead_scenario(seed: int = 7) -> WorldState:
         intents=tuple(intents),
         contact_memory=(),
         naval_rounds={"BLUE": 6, "RED": 2},
+        ontology=DEFAULT_CATALOG,
     )

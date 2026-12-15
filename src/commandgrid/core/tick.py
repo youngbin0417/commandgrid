@@ -21,6 +21,7 @@ from .air import (
 from .balance import scale
 from .comms import Jammer, resolve_comms, worst_comms
 from .ids import Sector, Side
+from .ontology import Capability
 from .orders import (
     AttackOrder,
     DefendOrder,
@@ -37,12 +38,41 @@ from .orders import (
     validate_order,
 )
 from .snapshot import build_snapshot, merge_contacts, update_contacts
-from .supply import accrue_uptime, decay_interdiction
+from .supply import SupplyRoute, accrue_uptime, decay_interdiction
 from .terrain import ridge_shadow
-from .units import ARTILLERY_RANGE, DIRECT_RANGE, Unit, march_speed, unit_power
+from .units import Unit, march_speed, unit_power
 from .world import Event, WorldState
 
 MOVE_TASKS = ("MOVE", "ATTACK", "WITHDRAW", "RECON", "RESUPPLY")
+
+
+def fire_reach(world: WorldState, unit: Unit, capability: Capability) -> int:
+    """부대가 그 능력으로 닿는 거리 — 카탈로그 + 지형 보정(§4.4). 능력이 없으면 0.
+
+    판정(`orders.validate_order`)과 집행(여기)이 같은 값을 보도록 카탈로그를 한 번만 읽는다.
+    """
+    band = world.terrain.cell(unit.sector).band
+    return world.ontology.range_for(unit.kind, capability, band)
+
+
+def repair_bonus(world: WorldState, units: dict[str, Unit], route: SupplyRoute) -> int:
+    """MSR_REPAIR — 보급로 근처의 살아 있는 공병이 차단 피해 회복을 앞당긴다(§2.4).
+
+    능력·반경·세기·지형 효율은 모두 카탈로그에 있다. 공병이 없으면 0이라 기존 동작과 같다.
+    """
+    spec = world.ontology.msr_repair
+    for unit_id in sorted(units):
+        unit = units[unit_id]
+        if unit.side != route.side or unit.kind != "ENGINEER":
+            continue
+        if not unit.alive or unit.comms == "SEVERED":
+            continue
+        if not route.near(unit.sector, spec.engineer_radius_sectors):
+            continue
+        band = world.terrain.cell(unit.sector).band
+        effectiveness = world.ontology.effectiveness_for("ENGINEER", "MSR_REPAIR", band)
+        return spec.bonus_per_tick * effectiveness // 1000
+    return 0
 
 
 def counter_uniform(seed: int, tick: int, purpose: str, a: str, b: str = "") -> int:
@@ -89,15 +119,20 @@ def _apply_order(
         if (
             battery is None
             or battery.ammo < 50
-            or battery.sector.chebyshev(order.target) > ARTILLERY_RANGE
+            or battery.sector.chebyshev(order.target) > fire_reach(world, battery, "INDIRECT_FIRE")
         ):
             return units, sorties, events
+        damage_per_round = world.ontology.damage_for(battery.kind, "INDIRECT_FIRE")
+        ammo_per_round = world.ontology.ammo_cost_for(battery.kind, "INDIRECT_FIRE")
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
                 continue
             if enemy.sector.chebyshev(order.target) <= 1:
                 dmg = scale(
-                    order.rounds * 25 * world.terrain.effect(enemy.sector).artillery_vuln // 1000,
+                    order.rounds
+                    * damage_per_round
+                    * world.terrain.effect(enemy.sector).artillery_vuln
+                    // 1000,
                     world.balance.artillery_scale,
                 )
                 hit = units[enemy.unit_id]
@@ -113,7 +148,7 @@ def _apply_order(
                 )
         units[battery.unit_id] = battery.model_copy(
             update={
-                "ammo": max(0, battery.ammo - order.rounds * 20),
+                "ammo": max(0, battery.ammo - order.rounds * ammo_per_round),
                 "rounds_fired": battery.rounds_fired + order.rounds,
             }
         )
@@ -178,7 +213,11 @@ def _apply_order(
                     update={
                         "strength": max(
                             0,
-                            hit.strength - scale(order.rounds * 40, world.balance.naval_scale),
+                            hit.strength
+                            - scale(
+                                order.rounds * world.ontology.naval_damage(),
+                                world.balance.naval_scale,
+                            ),
                         ),
                         "suppression": min(1000, hit.suppression + 150),
                     }
@@ -229,7 +268,7 @@ def _apply_order(
 def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
     """직접사격 피해(정수). 엄폐·공격 배율·피해 제수는 `BalanceProfile`이 정한다."""
     profile = world.balance
-    power = unit_power(attacker)
+    power = unit_power(attacker, world.ontology)
     cover = scale(world.terrain.effect(defender.sector).cover, profile.cover_scale)
     roll = 700 + _roll(world.seed, world.tick, purpose, attacker.unit_id, defender.unit_id) % 600
     bonus = profile.fire_multiplier(attacker.side)
@@ -301,8 +340,12 @@ def _air_engagement(
         if engaged:
             # 교전 1틱 = 발사 1회. 여러 표적을 동시에 조준해도 탄은 한 발씩만 쓴다.
             firing = units[sam.unit_id]
+            cost = world.ontology.ammo_cost_for(sam.kind, "AIR_DEFENSE") or 1
             units[sam.unit_id] = firing.model_copy(
-                update={"ammo": max(0, firing.ammo - 1), "rounds_fired": firing.rounds_fired + 1}
+                update={
+                    "ammo": max(0, firing.ammo - cost),
+                    "rounds_fired": firing.rounds_fired + 1,
+                }
             )
 
     # 2) CAP → 사거리 내 적 ISR·AEW·CAS. 격추하면 CAP의 kills가 오른다.
@@ -351,7 +394,7 @@ def _advance(unit: Unit, world: WorldState) -> Unit:
         done = "DEFEND" if unit.task in ("MOVE", "ATTACK") else "HOLD"
         return unit.model_copy(update={"task": done, "waypoint": None, "move_progress": 0})
     effect = world.terrain.effect(unit.sector)
-    progress = unit.move_progress + march_speed(unit, effect.movement)
+    progress = unit.move_progress + march_speed(unit, effect.movement, world.ontology)
     position = unit.sector
     fuel = unit.fuel
     while progress >= 1000 and position != unit.waypoint:
@@ -395,6 +438,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
         terrain=world.terrain,
+        ontology=world.ontology,
     )
     for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
         side_ctx = ctx.model_copy(
@@ -430,8 +474,8 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                     jammer_id=order.unit_id,
                     side=order.side,
                     sector=order.target,
-                    radius=3,
-                    strength=700,
+                    radius=world.ontology.jamming.radius_sectors,
+                    strength=world.ontology.jamming.strength,
                     expires_tick=tick + order.duration_ticks,
                 )
             )
@@ -443,10 +487,11 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         )
         events.extend(new_events)
 
-    # P1 보급 — 차단 피해 감소, 보급로 복구, 인접 부대 재보급
+    # P1 보급 — 차단 피해 감소, 보급로 복구(공병 MSR_REPAIR 가속), 인접 부대 재보급
     supply = []
     for route in world.supply:
-        route = accrue_uptime(decay_interdiction(route, 1), tick)
+        repair = repair_bonus(world, units, route)
+        route = accrue_uptime(decay_interdiction(route, 1 + repair), tick)
         supply.append(route)
         for unit_id in sorted(units):
             unit = units[unit_id]
@@ -519,7 +564,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         attacker = units[attacker_id]
         if not attacker.is_combat_effective():
             continue
-        reach = DIRECT_RANGE[attacker.kind]
+        reach = fire_reach(world, attacker, "DIRECT_FIRE")
         if reach == 0 or attacker.ammo < 5:
             continue
         targets = [
@@ -547,7 +592,10 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         )
         units[attacker_id] = attacker.model_copy(
             update={
-                "ammo": max(0, attacker.ammo - 3),
+                "ammo": max(
+                    0,
+                    attacker.ammo - world.ontology.ammo_cost_for(attacker.kind, "DIRECT_FIRE"),
+                ),
                 "rounds_fired": attacker.rounds_fired + 1,
             }
         )
