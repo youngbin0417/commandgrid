@@ -278,6 +278,12 @@ export interface ConfigResponse {
     auto_start: boolean;
   };
   speed_range: { min: number; max: number; accelerated: number };
+  /** 어댑터 선택자 힌트. `provider_ready`는 키 보유 여부가 아니라 환경변수 채움 여부다. */
+  agents: {
+    adapters: string[];
+    selectors: string[];
+    provider_ready: Record<string, boolean>;
+  };
   web_ui: boolean;
 }
 
