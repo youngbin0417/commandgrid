@@ -1,0 +1,6 @@
+# 빌드 산출물은 커밋하지 않는다 — 서버가 `npm run build`로 만든 `web/dist`를 서빙한다.
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+coverage/

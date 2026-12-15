@@ -1,0 +1,19 @@
+{
+  "name": "commandgrid-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "CommandGrid C2 canvas UI — TypeScript + Canvas 2D, no framework",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "~5.6.3",
+    "vite": "~5.4.11",
+    "vitest": "~2.1.8"
+  }
+}
