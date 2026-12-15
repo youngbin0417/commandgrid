@@ -73,7 +73,7 @@ def match_run(
     config: Annotated[Path, typer.Option("--config", "-c", help="match.toml 경로")],
     seed: Annotated[int | None, typer.Option(help="설정의 시드를 덮어쓴다")] = None,
     ticks: Annotated[int | None, typer.Option(help="이 틱에서 멈춘다(중단으로 기록)")] = None,
-    speed: Annotated[float | None, typer.Option(help="0 = 가속, 0.5~8 = 실시간 배속")] = None,
+    speed: Annotated[float | None, typer.Option(help="0 = 가속, 0 < 배속 <= 8")] = None,
     runs_dir: Annotated[Path, typer.Option("--runs-dir", help="아티팩트 루트")] = Path("runs"),
     no_record: Annotated[
         bool, typer.Option("--no-record", help="아티팩트를 남기지 않는다")

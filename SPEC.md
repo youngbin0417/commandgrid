@@ -3404,7 +3404,7 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 
 | 모듈 | 책임 |
 |---|---|
-| `harness/clock.py` | `TickClock` — 100 ms/tick 실시간, `speed` 0.5~8 배속, `speed=0` 가속, 뒤처지면 재동기화 |
+| `harness/clock.py` | `TickClock` — 100 ms/tick 실시간, `speed` 0 < s ≤ 8 배속, `speed=0` 가속, 뒤처지면 재동기화 |
 | `harness/scheduler.py` | `AgentSlot`(cadence·deadline) · `AgentScheduler`(inline/threaded) · `Decision` |
 | `harness/router.py` | `OrderRouter`(판정 기록·인간 잠금·중복 사격) · `DeliveryQueue`(전달 지연) |
 | `harness/budget.py` | `BudgetTracker` — 기본 무제한 + 호출·토큰·비용 기록(D-7) |
