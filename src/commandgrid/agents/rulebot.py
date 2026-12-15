@@ -16,6 +16,7 @@ from ..core.orders import (
     SupportFireOrder,
 )
 from ..core.snapshot import FogOfWarSnapshot
+from ..core.units import JAM_RANGE, naval_in_range
 
 
 class RuleBotAdapter:
@@ -54,7 +55,7 @@ class RuleBotAdapter:
         if snapshot.role == "COMMANDER":
             if snapshot.contacts:
                 target = snapshot.contacts[0]
-                if snapshot.phase == "H_HOUR" and target.sector_estimate.x <= 7:
+                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate):
                     orders.append(
                         NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1)
                     )
@@ -115,14 +116,17 @@ class RuleBotAdapter:
                         )
                     )
             elif unit.kind == "EW" and nearest is not None:
-                orders.append(
-                    JamOrder(
-                        **base(n),
-                        unit_id=unit.unit_id,
-                        target=nearest.sector_estimate,
-                        duration_ticks=200,
+                if unit.sector.chebyshev(nearest.sector_estimate) <= JAM_RANGE:
+                    orders.append(
+                        JamOrder(
+                            **base(n),
+                            unit_id=unit.unit_id,
+                            target=nearest.sector_estimate,
+                            duration_ticks=200,
+                        )
                     )
-                )
+                elif unit.sector.chebyshev(goal) > 1:
+                    orders.append(MoveOrder(**base(n), unit_id=unit.unit_id, to=goal, mode="TRACK"))
             elif unit.kind == "SUPPLY" and low_ammo:
                 orders.append(
                     ResupplyOrder(

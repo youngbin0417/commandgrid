@@ -26,6 +26,24 @@ SORTIE_BUDGET: dict[SortieRole, int] = {"ISR": 4, "AEW": 2, "CAP": 6, "CAS": 4}
 
 FUEL_RTB_THRESHOLD: int = 250
 
+#: SAM 대공 교전 — 사거리(sector)와 매 틱 확률(1/1000).
+#: 소티에는 HP가 없으므로 "피격"은 임무 중단(RTB)·연료 손실로, "격추"는 `LOST`로 나타난다.
+SAM_ENGAGE_RANGE: int = 4
+SAM_KILL_MILLE: int = 4
+SAM_HIT_MILLE: int = 12
+#: 적 SEAD 소티가 제압 중인 SAM은 사격 효율이 떨어진다(§2.5 SEAD 연동).
+SAM_SUPPRESSED_KILL_MILLE: int = 1
+SAM_SUPPRESSED_HIT_MILLE: int = 5
+#: 피격 1회당 연료 손실.
+HIT_FUEL_PENALTY: int = 100
+
+#: CAP 요격 — 사거리(sector)와 매 틱 확률(1/1000).
+CAP_INTERCEPT_RANGE: int = SENSOR_RADIUS["CAP"]
+CAP_KILL_MILLE: int = 8
+CAP_HIT_MILLE: int = 12
+#: CAP이 요격하는 역할. CAP끼리의 공중전은 모델링하지 않는다(§2.5).
+CAP_TARGET_ROLES: tuple[SortieRole, ...] = ("ISR", "AEW", "CAS")
+
 
 class Sortie(BaseModel):
     """섹터 기반 항공 소티. 물리 공중전 대신 체공·연료·격추 판정만 둔다."""
@@ -103,3 +121,33 @@ def burn_fuel(sortie: Sortie) -> Sortie:
     if fuel <= FUEL_RTB_THRESHOLD and sortie.state == "ON_STATION":
         return sortie.model_copy(update={"fuel": fuel, "state": "RTB"})
     return sortie.model_copy(update={"fuel": fuel})
+
+
+def sam_suppressed(sorties: tuple[Sortie, ...], *, sam_side: Side, sector: Sector) -> bool:
+    """적 SEAD 소티가 SAM 사거리 안에 있는가 — 제압 상태면 격추·피격 확률이 낮아진다."""
+    return any(
+        s.side != sam_side
+        and s.mission == "SEAD"
+        and s.effective
+        and s.sector.chebyshev(sector) <= SAM_ENGAGE_RANGE
+        for s in sorties
+    )
+
+
+def sam_chances(suppressed: bool) -> tuple[int, int]:
+    """SAM의 매 틱 (격추, 피격) 확률(1/1000). SEAD 제압 중이면 둘 다 낮아진다."""
+    if suppressed:
+        return SAM_SUPPRESSED_KILL_MILLE, SAM_SUPPRESSED_HIT_MILLE
+    return SAM_KILL_MILLE, SAM_HIT_MILLE
+
+
+def sortie_hit(sortie: Sortie) -> Sortie:
+    """피격 — 연료를 잃고 임무를 중단해 RTB로 돌아선다(AEW 중계도 그 순간 끊긴다)."""
+    return sortie.model_copy(
+        update={"fuel": max(0, sortie.fuel - HIT_FUEL_PENALTY), "state": "RTB"}
+    )
+
+
+def sortie_downed(sortie: Sortie) -> Sortie:
+    """격추 — `LOST`. 재출격은 새 기체 예산을 쓴다."""
+    return sortie.model_copy(update={"state": "LOST", "fuel": 0})

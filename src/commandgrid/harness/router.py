@@ -56,6 +56,7 @@ def order_context(world: WorldState, side: Side) -> OrderContext:
         human_locks=world.human_locks,
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool(side),
+        terrain=world.terrain,
     )
 
 

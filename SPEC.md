@@ -185,10 +185,12 @@ runs/m-2026-12-15T11-30-00-blue-vs-rulebot/
 | `SAM` 방공 | 적기 격추·공역 거부 | 1 | 4 | 250 | 14 s |
 | `ENGINEER` 공병 | MSR 복구·장애물 제거 | 1 | 1 | 300 | 25 s |
 | `SUPPLY` 보급 | 탄약·연료 전달 | 0 | 1 | 100 | 11 s |
-| `EW` 전자전 | 재밍(통신 두절 유발) | 0 | 3 | 150 | 14 s |
+| `EW` 전자전 | 재밍(통신 두절 유발, 재밍 사거리 6 = 3 km) | 0 | 3 | 150 | 14 s |
 | `MARINE` 해병 | **상륙 페이즈 전용** 돌격 | 2 | 2 | 650 | 17 s |
 
 항공은 병과가 아니라 **소티(Sortie)** 다(§2.5).
+
+**재밍 사거리**: EW 부대는 자기 위치에서 **6 sector(3 km)** 안의 섹터에만 재밍을 건다(`JAM_RANGE`). 재머의 영향 반경(3)과는 별개다 — 사거리는 "어디에 걸 수 있나", 반경은 "얼마나 퍼지나"다.
 
 ### 2.4 전투 해석
 
@@ -224,7 +226,13 @@ damage = rounds × 25 × artillery_vuln / 1000     // 표적 sector 반경 1 내
 damage = rounds × 40                              // 표적 sector 반경 1
 ```
 
-**사거리·플랫폼은 엔진이 강제한다**: 포병이 아닌 부대의 지원사격, 사거리 밖 표적, 탄약 부족은 `validate_order` 단계에서 거부된다(§4.7 판정 매트릭스).
+- 함포는 오프맵 함대의 화력이라 **해안선에서 거리를 잰다**: `x ≤ NAVAL_GUNLINE_X + NAVAL_RANGE`
+  (기본 `1 + 8 = 9`). 342고지(x=22) 같은 내륙 표적은 `OUT_OF_RANGE`로 거부된다.
+- `spotter_id`는 **선택**이다(기존 명령과 호환). 지정하면 그 부대가 **아군 · 생존 · 통신 정상
+  (`SEVERED` 아님) · 표적 가시**(`sector_visible`: 관측 사거리에 지형 LOS 배율, 능선 음영) 여야
+  하고, 아니면 `UNKNOWN_UNIT` · `NOT_COMBAT_EFFECTIVE` · `COMMS_SEVERED` · `NO_OBSERVER`로 거부된다.
+
+**사거리·플랫폼은 엔진이 강제한다**: 포병이 아닌 부대의 지원사격, 사거리 밖 표적(포병 8 · 재밍 6 · 함포 8), 탄약 부족, 볼 수 없는 관측자가 붙은 함포는 `validate_order` 단계에서 거부된다(§4.7 판정 매트릭스).
 
 ### 2.5 항공 소티 레이어
 
@@ -240,6 +248,14 @@ damage = rounds × 40                              // 표적 sector 반경 1
 - 연료는 틱당 1. 250 이하가 되면 자동 `RTB`.
 - **AEW 격추 = 지상 통신 두절.** AEW가 없으면 재밍 상황에서 `SEVERED`가 되던 부대가 `SEVERED`로 떨어진다(§4.4 공식, `smoke_test` #16).
 - **SEAD 연동**: 적 SAM이 살아 있으면 그 구역 CAS 투입은 손실 위험이 크다. 포병·별동대로 SAM을 먼저 제거하는 순서가 자연스럽게 강제된다.
+- **지상 SAM 교전**: 체공 중(`ON_STATION`)인 적 소티가 SAM 사거리(4) 안에 있으면 매 틱 결정적으로
+  판정한다. `SAM_KILL_MILLE`(4‰)이면 **격추**(`LOST` + `SORTIE_LOST` 이벤트), `SAM_HIT_MILLE`(12‰)이면
+  **피격 — 연료 −100 · 임무 중단(`RTB`)** + `AIR_CONTACT` 이벤트. 교전한 틱마다 탄 1발을 쓴다.
+- **CAP 요격**: CAP 사거리(3) 안의 적 `ISR`·`AEW`·`CAS`를 매 틱 같은 방식(`CAP_KILL_MILLE` 8‰,
+  `CAP_HIT_MILLE` 12‰)으로 요격하고, 격추하면 그 CAP의 `kills`가 오른다. **CAP끼리는 교전하지 않는다**
+  (물리 공중전은 모델링하지 않는다).
+- **SEAD 제압**: 적 SEAD 임무 소티가 SAM 사거리 안에 있으면 그 SAM의 확률이 4→1‰, 12→5‰로 떨어진다.
+- 소티에는 HP가 없다. 그래서 "피격"은 연료·임무 중단으로, "격추"는 `LOST`로만 나타난다.
 
 ### 2.6 상륙 이벤트 (함대전 제외)
 
@@ -248,7 +264,7 @@ damage = rounds × 40                              // 표적 sector 반경 1
 | 요소 | 규칙 |
 |---|---|
 | 해병 | `MARINE` 부대는 상륙 시나리오에서만 편성. 내륙 전환 후 일반 보병으로 취급 |
-| 함포 | 오프맵. `NavalGunfireOrder`, 진영당 6발, `H_HOUR`에서만 |
+| 함포 | 오프맵. `NavalGunfireOrder`, 진영당 6발, `H_HOUR`에서만, 해안선 8 sector 안 |
 | 보급 | `SEALIFT`(해상 양륙). 교두보 capacity가 낮아 확장 전까지 취약 |
 | 전환 | `tick ≥ beachhead_ticks` → `INLAND`. 함포 예산 0, 보급로 `ROAD`로 교체, `PHASE_CHANGED` 이벤트 |
 
@@ -670,6 +686,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .ids import CommsState, FormationId, Milli, OrderId, Sector, Side, Tick, UnitId
+from .terrain import TerrainMap, ridge_shadow
 
 UnitKind = Literal[
     "INFANTRY",
@@ -737,6 +754,15 @@ DIRECT_RANGE: dict[UnitKind, int] = {
 
 #: 야포 지원사거리(sector). 이 밖의 표적에는 SupportFireOrder가 거부된다.
 ARTILLERY_RANGE: int = 8
+
+#: EW 재밍 사거리(sector). EW 부대는 이 거리 안의 섹터에만 재밍을 걸 수 있다.
+#: 재머의 영향 반경(3)과는 별개다 — 사거리는 "어디에 걸 수 있나", 반경은 "얼마나 퍼지나"다.
+JAM_RANGE: int = 6
+
+#: 함포 사거리(sector). 함포는 오프맵 함대의 화력이라 해안선에서 거리를 잰다(§2.6).
+NAVAL_RANGE: int = 8
+#: 함포를 쏘는 해상 출발선의 x. 지도 서쪽 `x < 2`가 해역이다(§2.7 시나리오 ①).
+NAVAL_GUNLINE_X: int = 1
 
 #: 관측 사거리(sector). 지형 LOS 배율이 곱해진다.
 SENSOR_RANGE: dict[UnitKind, int] = {
@@ -825,6 +851,35 @@ class HumanLock(BaseModel):
 
     def active(self, tick: int) -> bool:
         return self.since_tick <= tick < self.until_tick
+
+
+def naval_in_range(target: Sector) -> bool:
+    """함포 사거리 판정 — 해안선에서 NAVAL_RANGE 이내 섹터만 사격할 수 있다.
+
+    함포는 상륙 페이즈의 오프맵 함대 화력이므로 지상 부대의 위치가 아니라 해안선에서 거리를
+    잰다. 내륙으로 진출한 표적은 사거리 밖이고, 내륙 국면에서는 예산 자체가 0이 된다(§2.6).
+    """
+    return target.x <= NAVAL_GUNLINE_X + NAVAL_RANGE
+
+
+def sight_reach(unit: Unit, terrain: TerrainMap | None = None) -> int:
+    """관측 사거리(sector). 지형을 주면 지형대 LOS 배율을 곱한다."""
+    if terrain is None:
+        return SENSOR_RANGE[unit.kind]
+    return max(1, SENSOR_RANGE[unit.kind] * terrain.effect(unit.sector).los // 1000)
+
+
+def sector_visible(observer: Unit, target: Sector, terrain: TerrainMap | None = None) -> bool:
+    """관측자가 그 섹터를 볼 수 있는가 — 센서 거리와 능선 음영.
+
+    `terrain`이 없으면 거리만 본다(최소 컨텍스트). 관측자 판정은 지상 관측(`_visible_by_ground`)과
+    함포 관측자 검증(`NavalGunfireOrder.spotter_id`)이 같은 규칙을 쓰도록 여기 한 곳에 둔다.
+    """
+    if not observer.alive:
+        return False
+    if observer.sector.chebyshev(target) > sight_reach(observer, terrain):
+        return False
+    return terrain is None or not ridge_shadow(observer.sector, target, terrain)
 
 
 def unit_power(unit: Unit) -> int:
@@ -1074,7 +1129,11 @@ def accrue_uptime(route: SupplyRoute, tick: Tick) -> SupplyRoute:
 - 소티는 유닛이 아니라 **상태 기계**다: `ON_STATION → RTB → (재출격) / LOST`.
 - `AirPool`은 진영의 출격 가능 수와 사용 수를 센다. 예산은 시나리오가 정한다.
 - `aew_up`은 "체공 중인 AEW가 하나라도 있는가"만 본다. 위치·경로는 모델링하지 않는다.
-- 격추 판정은 Phase 1에서 `SAM`·`CAP`과의 단순 확률(결정적 RNG)로 구현한다. 물리 요격은 없다.
+- 격추 판정은 `SAM`·`CAP`과의 단순 확률(결정적 RNG)로 구현한다. 물리 요격은 없다.
+- 교전은 `core/tick.py` P4b가 소유한다: 연료 소모·RTB 뒤에 `SAM`(지상) → `CAP`(공중) 순서로
+  `_roll(seed, tick, purpose, a, b)`를 굴린다. 순회는 `unit_id`·`sortie_id` 정렬이라 호출 순서에
+  의존하지 않는다. 확률·사거리·연료 손실은 `air.py` 상수다(`SAM_*`, `CAP_*`, `HIT_FUEL_PENALTY`).
+  SEAD 제압은 `sam_suppressed()`가 판정하고 `sam_chances()`가 확률을 고른다.
 
 ```python
 # file: src/commandgrid/core/air.py
@@ -1105,6 +1164,24 @@ MAX_STATION_TICKS: dict[SortieRole, int] = {
 SORTIE_BUDGET: dict[SortieRole, int] = {"ISR": 4, "AEW": 2, "CAP": 6, "CAS": 4}
 
 FUEL_RTB_THRESHOLD: int = 250
+
+#: SAM 대공 교전 — 사거리(sector)와 매 틱 확률(1/1000).
+#: 소티에는 HP가 없으므로 "피격"은 임무 중단(RTB)·연료 손실로, "격추"는 `LOST`로 나타난다.
+SAM_ENGAGE_RANGE: int = 4
+SAM_KILL_MILLE: int = 4
+SAM_HIT_MILLE: int = 12
+#: 적 SEAD 소티가 제압 중인 SAM은 사격 효율이 떨어진다(§2.5 SEAD 연동).
+SAM_SUPPRESSED_KILL_MILLE: int = 1
+SAM_SUPPRESSED_HIT_MILLE: int = 5
+#: 피격 1회당 연료 손실.
+HIT_FUEL_PENALTY: int = 100
+
+#: CAP 요격 — 사거리(sector)와 매 틱 확률(1/1000).
+CAP_INTERCEPT_RANGE: int = SENSOR_RADIUS["CAP"]
+CAP_KILL_MILLE: int = 8
+CAP_HIT_MILLE: int = 12
+#: CAP이 요격하는 역할. CAP끼리의 공중전은 모델링하지 않는다(§2.5).
+CAP_TARGET_ROLES: tuple[SortieRole, ...] = ("ISR", "AEW", "CAS")
 
 
 class Sortie(BaseModel):
@@ -1183,6 +1260,36 @@ def burn_fuel(sortie: Sortie) -> Sortie:
     if fuel <= FUEL_RTB_THRESHOLD and sortie.state == "ON_STATION":
         return sortie.model_copy(update={"fuel": fuel, "state": "RTB"})
     return sortie.model_copy(update={"fuel": fuel})
+
+
+def sam_suppressed(sorties: tuple[Sortie, ...], *, sam_side: Side, sector: Sector) -> bool:
+    """적 SEAD 소티가 SAM 사거리 안에 있는가 — 제압 상태면 격추·피격 확률이 낮아진다."""
+    return any(
+        s.side != sam_side
+        and s.mission == "SEAD"
+        and s.effective
+        and s.sector.chebyshev(sector) <= SAM_ENGAGE_RANGE
+        for s in sorties
+    )
+
+
+def sam_chances(suppressed: bool) -> tuple[int, int]:
+    """SAM의 매 틱 (격추, 피격) 확률(1/1000). SEAD 제압 중이면 둘 다 낮아진다."""
+    if suppressed:
+        return SAM_SUPPRESSED_KILL_MILLE, SAM_SUPPRESSED_HIT_MILLE
+    return SAM_KILL_MILLE, SAM_HIT_MILLE
+
+
+def sortie_hit(sortie: Sortie) -> Sortie:
+    """피격 — 연료를 잃고 임무를 중단해 RTB로 돌아선다(AEW 중계도 그 순간 끊긴다)."""
+    return sortie.model_copy(
+        update={"fuel": max(0, sortie.fuel - HIT_FUEL_PENALTY), "state": "RTB"}
+    )
+
+
+def sortie_downed(sortie: Sortie) -> Sortie:
+    """격추 — `LOST`. 재출격은 새 기체 예산을 쓴다."""
+    return sortie.model_copy(update={"state": "LOST", "fuel": 0})
 ```
 
 ### 4.7 명령 — `core/orders.py`
@@ -1197,11 +1304,11 @@ def burn_fuel(sortie: Sortie) -> Sortie:
 | `support_fire` | 부대장·사령관 | 포병 | `target`, `rounds`, `duration_ticks` | **포병 아님, 사거리 초과, 탄약 부족** |
 | `resupply` | 부대장 | 보급부대 | `receiver_id`, `urgency` | 통신 두절 |
 | `recon` | 부대장 | 수색 | `area`, `radius` | 통신 두절 |
-| `jam` | 부대장 | EW | `target`, `band`, `duration_ticks` | **EW 아님** |
+| `jam` | 부대장 | EW | `target`, `band`, `duration_ticks` | **EW 아님, 재밍 사거리(6) 초과** |
 | `withdraw` | 부대장·인간 | 부대 | `to` | 통신 두절 |
 | `hold` | 부대장 | 부대 | — | 통신 두절 |
 | `sortie` | 사령관 | 항공 | `role`, `sector`, `mission` | **가용 기체 없음** |
-| `naval_gunfire` | 사령관 | 오프맵 | `target`, `rounds` | **내륙 국면, 함포 예산 소진** |
+| `naval_gunfire` | 사령관 | 오프맵 | `target`, `rounds`, (`spotter_id`) | **내륙 국면, 예산 소진, 사거리(8) 초과, 관측자 없음·불통·시야 밖** |
 
 **봉투 규칙** — 모든 명령에 강제된다.
 
@@ -1226,7 +1333,8 @@ def burn_fuel(sortie: Sortie) -> Sortie:
 | `COMMS_SEVERED` | 대상 부대 링크 두절 | **예** |
 | `PHASE_NOT_ALLOWED` | 내륙에서 함포, 종료된 매치 | 아니오 |
 | `NO_NAVAL_ROUNDS` / `NO_AIRFRAME` | 예산·기체 소진 | 아니오 |
-| `OUT_OF_RANGE` | 포병 사거리(8) 초과 | 아니오 |
+| `OUT_OF_RANGE` | 포병 8 · 재밍 6 · 함포 8 사거리 초과 | 아니오 |
+| `NO_OBSERVER` | 지정된 함포 관측자가 표적을 볼 수 없음 | **예** |
 | `WRONG_PLATFORM` | 포병 아닌 부대의 지원사격, EW 아닌 부대의 재밍 | 아니오 |
 | `NOT_COMBAT_EFFECTIVE` | 파괴된 부대, 탄약 부족 | 아니오 |
 | `EXPIRED` | 만료 틱 경과 | 아니오 |
@@ -1243,7 +1351,16 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from .air import AirPool, SortieRole
 from .ids import FormationId, IntentId, OrderId, Sector, Side, Tick, UnitId
-from .units import ARTILLERY_RANGE, Formation, HumanLock, Unit
+from .terrain import TerrainMap
+from .units import (
+    ARTILLERY_RANGE,
+    JAM_RANGE,
+    Formation,
+    HumanLock,
+    Unit,
+    naval_in_range,
+    sector_visible,
+)
 
 Issuer = Literal["COMMANDER", "BATTALION", "HUMAN", "BOT", "SYSTEM"]
 OrderKind = Literal[
@@ -1275,6 +1392,7 @@ RejectReason = Literal[
     "DUPLICATE",
     "NOT_COMBAT_EFFECTIVE",
     "OUT_OF_RANGE",
+    "NO_OBSERVER",
     "WRONG_PLATFORM",
 ]
 
@@ -1428,6 +1546,8 @@ class OrderContext(BaseModel):
     human_locks: tuple[HumanLock, ...] = ()
     naval_rounds: dict[Side, int] = Field(default_factory=dict)
     air_pool: AirPool | None = None
+    #: 관측 판정(능선 음영)에 쓰는 지형. 없으면 거리만 본다(최소 컨텍스트).
+    terrain: TerrainMap | None = None
 
     def unit(self, unit_id: str) -> Unit | None:
         for unit in self.units:
@@ -1483,6 +1603,36 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                 reason="NO_NAVAL_ROUNDS",
                 detail=f"left={ctx.naval_rounds.get(ctx.side, 0)}",
             )
+        if not naval_in_range(order.target):
+            return OrderVerdict(
+                status="REJECT",
+                reason="OUT_OF_RANGE",
+                detail=f"x={order.target.x} outside naval range",
+            )
+        if order.spotter_id is not None:
+            spotter = ctx.unit(str(order.spotter_id))
+            if spotter is None or spotter.side != ctx.side:
+                return OrderVerdict(
+                    status="REJECT", reason="UNKNOWN_UNIT", detail=str(order.spotter_id)
+                )
+            if not spotter.alive:
+                return OrderVerdict(
+                    status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="spotter destroyed"
+                )
+            if spotter.comms == "SEVERED":
+                return OrderVerdict(
+                    status="REJECT",
+                    reason="COMMS_SEVERED",
+                    detail="spotter link down",
+                    retryable=True,
+                )
+            if not sector_visible(spotter, order.target, ctx.terrain):
+                return OrderVerdict(
+                    status="REJECT",
+                    reason="NO_OBSERVER",
+                    detail=f"spotter {spotter.unit_id} cannot see target",
+                    retryable=True,
+                )
         return OrderVerdict(status="ACCEPT", deliver_ticks=2)
 
     unit_id = target_unit_id(order)
@@ -1527,8 +1677,16 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
             )
         if unit.ammo < 50:
             return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="ammo")
-    if isinstance(order, JamOrder) and unit.kind != "EW":
-        return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
+    if isinstance(order, JamOrder):
+        if unit.kind != "EW":
+            return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
+        jam_distance = unit.sector.chebyshev(order.target)
+        if jam_distance > JAM_RANGE:
+            return OrderVerdict(
+                status="REJECT",
+                reason="OUT_OF_RANGE",
+                detail=f"{jam_distance} > {JAM_RANGE}",
+            )
     if unit.comms == "SEVERED":
         return OrderVerdict(
             status="REJECT", reason="COMMS_SEVERED", detail="link down", retryable=True
@@ -1643,8 +1801,7 @@ from .ids import CommsState, FormationId, ObjectiveId, Sector, Side, Tick, UnitI
 from .intent import CommanderIntent
 from .orders import max_orders_for
 from .supply import RouteStatus, SupplyMode
-from .terrain import ridge_shadow
-from .units import SENSOR_RANGE, Unit, UnitKind
+from .units import Unit, UnitKind, sector_visible
 from .world import ContactRecord, WorldState
 
 Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
@@ -1780,14 +1937,7 @@ class FogOfWarSnapshot(BaseModel):
 
 
 def _visible_by_ground(observer: Unit, enemy: Unit, world: WorldState) -> bool:
-    if not observer.alive:
-        return False
-    terrain = world.terrain
-    los = terrain.effect(observer.sector).los
-    reach = max(1, SENSOR_RANGE[observer.kind] * los // 1000)
-    if observer.sector.chebyshev(enemy.sector) > reach:
-        return False
-    return not ridge_shadow(observer.sector, enemy.sector, terrain)
+    return sector_visible(observer, enemy.sector, world.terrain)
 
 
 def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
@@ -2451,7 +2601,20 @@ import hashlib
 from collections.abc import Mapping, Sequence
 
 from .agents import AgentAdapter
-from .air import Sortie, aew_up, burn_fuel
+from .air import (
+    CAP_HIT_MILLE,
+    CAP_INTERCEPT_RANGE,
+    CAP_KILL_MILLE,
+    CAP_TARGET_ROLES,
+    SAM_ENGAGE_RANGE,
+    Sortie,
+    aew_up,
+    burn_fuel,
+    sam_chances,
+    sam_suppressed,
+    sortie_downed,
+    sortie_hit,
+)
 from .balance import scale
 from .comms import Jammer, resolve_comms, worst_comms
 from .ids import Sector, Side
@@ -2514,8 +2677,8 @@ def _event(
 
 
 def _apply_order(
-    order: Order, units: dict[str, Unit], world: WorldState
-) -> tuple[dict[str, Unit], list[Event]]:
+    order: Order, units: dict[str, Unit], sorties: list[Sortie], world: WorldState
+) -> tuple[dict[str, Unit], list[Sortie], list[Event]]:
     """수락된 명령을 부대 태스크로 반영. 즉시 효과(포격·재밍·소티)도 여기서 만든다."""
     events: list[Event] = []
     if isinstance(order, SupportFireOrder):
@@ -2525,7 +2688,7 @@ def _apply_order(
             or battery.ammo < 50
             or battery.sector.chebyshev(order.target) > ARTILLERY_RANGE
         ):
-            return units, events
+            return units, sorties, events
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
                 continue
@@ -2562,11 +2725,11 @@ def _apply_order(
                 magnitude=order.rounds,
             )
         )
-        return units, events
+        return units, sorties, events
     if isinstance(order, SortieOrder):
         pool = world.air_pool(order.side)
         if pool is not None and pool.available(order.role) > 0:
-            count = sum(1 for s in world.sorties if s.side == order.side)
+            count = sum(1 for s in sorties if s.side == order.side)
             sortie = Sortie(
                 sortie_id=f"{order.side[:3]}-AIR-{count + 1:03d}",
                 side=order.side,
@@ -2574,6 +2737,9 @@ def _apply_order(
                 sector=order.sector,
                 mission=order.mission,
             )
+            # 생성한 소티는 반드시 상태에 들어가야 한다 — 들어가지 않으면 AEW 중계·정찰 시야·연료
+            # 소모·RTB가 모두 죽은 코드가 된다(§2.5).
+            sorties.append(sortie)
             events.append(
                 Event(
                     event_id=f"evt-{world.tick:06d}-{len(events):04d}",
@@ -2584,7 +2750,7 @@ def _apply_order(
                     summary=f"{order.role} sortie {sortie.sortie_id}",
                 )
             )
-        return units, events
+        return units, sorties, events
     if isinstance(order, JamOrder):
         unit = units.get(order.unit_id)
         if unit is not None:
@@ -2598,7 +2764,7 @@ def _apply_order(
                     summary="jamming mission",
                 )
             )
-        return units, events
+        return units, sorties, events
     if isinstance(order, NavalGunfireOrder):
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
@@ -2614,14 +2780,14 @@ def _apply_order(
                         "suppression": min(1000, hit.suppression + 150),
                     }
                 )
-        return units, events
+        return units, sorties, events
 
     unit_id = getattr(order, "unit_id", None)
     if unit_id is None:
-        return units, events
+        return units, sorties, events
     unit = units.get(str(unit_id))
     if unit is None:
-        return units, events
+        return units, sorties, events
     if isinstance(order, MoveOrder):
         updated = unit.model_copy(
             update={"task": "MOVE", "waypoint": order.to, "posture": "MOVING"}
@@ -2654,7 +2820,7 @@ def _apply_order(
     else:
         updated = unit.model_copy(update={"task": "HOLD", "waypoint": None, "posture": "IDLE"})
     units[unit.unit_id] = updated.model_copy(update={"last_order_id": order.order_id})
-    return units, events
+    return units, sorties, events
 
 
 def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
@@ -2677,6 +2843,102 @@ def _centroid(points: tuple[Sector, ...]) -> Sector:
         x=sum(p.x for p in points) // len(points),
         y=sum(p.y for p in points) // len(points),
     )
+
+
+def _air_engagement(
+    world: WorldState, units: dict[str, Unit], sorties: list[Sortie], events: list[Event]
+) -> list[Sortie]:
+    """P4b — 지상 SAM 대공 사격과 CAP 요격 (결정적 확률, §2.5·§4.6).
+
+    소티에는 HP가 없다. 한 번의 판정이 세 갈래로 나뉜다: 격추(`LOST`) · 피격(연료 손실 + RTB) ·
+    무효과. 순회는 `unit_id`·`sortie_id` 정렬로 고정해 호출 순서에 의존하지 않는다(N-8).
+    """
+    tick = world.tick
+    by_id = {s.sortie_id: s for s in sorties}
+
+    # 1) 지상 SAM → 사거리 내 적 소티. 매 교전마다 탄 1발을 쓴다.
+    for unit_id in sorted(units):
+        sam = units[unit_id]
+        if sam.kind != "SAM" or not sam.alive or sam.ammo <= 0:
+            continue
+        suppressed = sam_suppressed(
+            tuple(by_id[key] for key in sorted(by_id)), sam_side=sam.side, sector=sam.sector
+        )
+        kill, hit = sam_chances(suppressed)
+        engaged = False
+        for sortie_id in sorted(by_id):
+            sortie = by_id[sortie_id]
+            if sortie.side == sam.side or not sortie.effective:
+                continue
+            if sam.sector.chebyshev(sortie.sector) > SAM_ENGAGE_RANGE:
+                continue
+            engaged = True
+            roll = _roll(world.seed, tick, "sam_engage", sam.unit_id, sortie_id)
+            if roll < kill:
+                by_id[sortie_id] = sortie_downed(sortie)
+                _event(
+                    world,
+                    events,
+                    "SORTIE_LOST",
+                    side=sortie.side,
+                    sector=sortie.sector,
+                    summary=f"{sortie.role} {sortie_id} downed by SAM",
+                    magnitude=1,
+                )
+            elif roll < hit:
+                by_id[sortie_id] = sortie_hit(sortie)
+                _event(
+                    world,
+                    events,
+                    "AIR_CONTACT",
+                    side=sortie.side,
+                    sector=sortie.sector,
+                    summary=f"{sortie.role} {sortie_id} hit, RTB",
+                )
+        if engaged:
+            # 교전 1틱 = 발사 1회. 여러 표적을 동시에 조준해도 탄은 한 발씩만 쓴다.
+            firing = units[sam.unit_id]
+            units[sam.unit_id] = firing.model_copy(
+                update={"ammo": max(0, firing.ammo - 1), "rounds_fired": firing.rounds_fired + 1}
+            )
+
+    # 2) CAP → 사거리 내 적 ISR·AEW·CAS. 격추하면 CAP의 kills가 오른다.
+    for cap_id in sorted(by_id):
+        cap = by_id[cap_id]
+        if cap.role != "CAP" or not cap.effective:
+            continue
+        for sortie_id in sorted(by_id):
+            target = by_id[sortie_id]
+            if target.side == cap.side or not target.effective:
+                continue
+            if target.role not in CAP_TARGET_ROLES:
+                continue
+            if cap.sector.chebyshev(target.sector) > CAP_INTERCEPT_RANGE:
+                continue
+            roll = _roll(world.seed, tick, "cap_intercept", cap_id, sortie_id)
+            if roll < CAP_KILL_MILLE:
+                by_id[sortie_id] = sortie_downed(target)
+                by_id[cap_id] = by_id[cap_id].model_copy(update={"kills": by_id[cap_id].kills + 1})
+                _event(
+                    world,
+                    events,
+                    "SORTIE_LOST",
+                    side=target.side,
+                    sector=target.sector,
+                    summary=f"CAP {cap_id} downed {target.role} {sortie_id}",
+                    magnitude=1,
+                )
+            elif roll < CAP_HIT_MILLE:
+                by_id[sortie_id] = sortie_hit(target)
+                _event(
+                    world,
+                    events,
+                    "AIR_CONTACT",
+                    side=target.side,
+                    sector=target.sector,
+                    summary=f"CAP {cap_id} hit {target.role} {sortie_id}",
+                )
+    return [by_id[key] for key in sorted(by_id)]
 
 
 def _advance(unit: Unit, world: WorldState) -> Unit:
@@ -2729,6 +2991,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         human_locks=world.human_locks,
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
+        terrain=world.terrain,
     )
     for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
         side_ctx = ctx.model_copy(
@@ -2769,9 +3032,10 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                     expires_tick=tick + order.duration_ticks,
                 )
             )
-        units, new_events = _apply_order(
+        units, sorties, new_events = _apply_order(
             order,
             units,
+            sorties,
             world.model_copy(update={"units": tuple(units[k] for k in sorted(units))}),
         )
         events.extend(new_events)
@@ -2894,8 +3158,9 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                 summary=f"{target.unit_id} destroyed",
             )
 
-    # P4b 항공 — 연료 소모, RTB
+    # P4b 항공 — 연료 소모, RTB, SAM 대공 교전, CAP 요격
     sorties = [burn_fuel(s) for s in sorties]
+    sorties = _air_engagement(world, units, sorties, events)
 
     # P5 탐지·목표
     probe = world.model_copy(
@@ -3200,6 +3465,7 @@ from ..core.orders import (
     SupportFireOrder,
 )
 from ..core.snapshot import FogOfWarSnapshot
+from ..core.units import JAM_RANGE, naval_in_range
 
 
 class RuleBotAdapter:
@@ -3238,7 +3504,7 @@ class RuleBotAdapter:
         if snapshot.role == "COMMANDER":
             if snapshot.contacts:
                 target = snapshot.contacts[0]
-                if snapshot.phase == "H_HOUR" and target.sector_estimate.x <= 7:
+                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate):
                     orders.append(
                         NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1)
                     )
@@ -3299,14 +3565,17 @@ class RuleBotAdapter:
                         )
                     )
             elif unit.kind == "EW" and nearest is not None:
-                orders.append(
-                    JamOrder(
-                        **base(n),
-                        unit_id=unit.unit_id,
-                        target=nearest.sector_estimate,
-                        duration_ticks=200,
+                if unit.sector.chebyshev(nearest.sector_estimate) <= JAM_RANGE:
+                    orders.append(
+                        JamOrder(
+                            **base(n),
+                            unit_id=unit.unit_id,
+                            target=nearest.sector_estimate,
+                            duration_ticks=200,
+                        )
                     )
-                )
+                elif unit.sector.chebyshev(goal) > 1:
+                    orders.append(MoveOrder(**base(n), unit_id=unit.unit_id, to=goal, mode="TRACK"))
             elif unit.kind == "SUPPLY" and low_ammo:
                 orders.append(
                     ResupplyOrder(
@@ -3473,6 +3742,9 @@ DOCTRINE
 - Comms: a SEVERED subordinate keeps its last task; do not plan around it.
 - Air: ISR removes ridge fog, AEW relays comms but is fragile, CAS needs local air control.
 - Artillery reaches 8 sectors; support fire outside that range is rejected.
+- EW jamming reaches 6 sectors from the jammer; a jam order outside that range is rejected.
+- Naval gunfire only covers the coastal strip in H_HOUR. If you name a spotter, it must be an
+  alive, linked unit of yours that can see the target.
 
 SCENARIO
 {brief}

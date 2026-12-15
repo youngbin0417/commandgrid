@@ -98,6 +98,9 @@ DOCTRINE
 - Comms: a SEVERED subordinate keeps its last task; do not plan around it.
 - Air: ISR removes ridge fog, AEW relays comms but is fragile, CAS needs local air control.
 - Artillery reaches 8 sectors; support fire outside that range is rejected.
+- EW jamming reaches 6 sectors from the jammer; a jam order outside that range is rejected.
+- Naval gunfire only covers the coastal strip in H_HOUR. If you name a spotter, it must be an
+  alive, linked unit of yours that can see the target.
 
 SCENARIO
 {brief}

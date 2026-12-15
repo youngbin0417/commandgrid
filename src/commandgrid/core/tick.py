@@ -4,7 +4,20 @@ import hashlib
 from collections.abc import Mapping, Sequence
 
 from .agents import AgentAdapter
-from .air import Sortie, aew_up, burn_fuel
+from .air import (
+    CAP_HIT_MILLE,
+    CAP_INTERCEPT_RANGE,
+    CAP_KILL_MILLE,
+    CAP_TARGET_ROLES,
+    SAM_ENGAGE_RANGE,
+    Sortie,
+    aew_up,
+    burn_fuel,
+    sam_chances,
+    sam_suppressed,
+    sortie_downed,
+    sortie_hit,
+)
 from .balance import scale
 from .comms import Jammer, resolve_comms, worst_comms
 from .ids import Sector, Side
@@ -67,8 +80,8 @@ def _event(
 
 
 def _apply_order(
-    order: Order, units: dict[str, Unit], world: WorldState
-) -> tuple[dict[str, Unit], list[Event]]:
+    order: Order, units: dict[str, Unit], sorties: list[Sortie], world: WorldState
+) -> tuple[dict[str, Unit], list[Sortie], list[Event]]:
     """수락된 명령을 부대 태스크로 반영. 즉시 효과(포격·재밍·소티)도 여기서 만든다."""
     events: list[Event] = []
     if isinstance(order, SupportFireOrder):
@@ -78,7 +91,7 @@ def _apply_order(
             or battery.ammo < 50
             or battery.sector.chebyshev(order.target) > ARTILLERY_RANGE
         ):
-            return units, events
+            return units, sorties, events
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
                 continue
@@ -115,11 +128,11 @@ def _apply_order(
                 magnitude=order.rounds,
             )
         )
-        return units, events
+        return units, sorties, events
     if isinstance(order, SortieOrder):
         pool = world.air_pool(order.side)
         if pool is not None and pool.available(order.role) > 0:
-            count = sum(1 for s in world.sorties if s.side == order.side)
+            count = sum(1 for s in sorties if s.side == order.side)
             sortie = Sortie(
                 sortie_id=f"{order.side[:3]}-AIR-{count + 1:03d}",
                 side=order.side,
@@ -127,6 +140,9 @@ def _apply_order(
                 sector=order.sector,
                 mission=order.mission,
             )
+            # 생성한 소티는 반드시 상태에 들어가야 한다 — 들어가지 않으면 AEW 중계·정찰 시야·연료
+            # 소모·RTB가 모두 죽은 코드가 된다(§2.5).
+            sorties.append(sortie)
             events.append(
                 Event(
                     event_id=f"evt-{world.tick:06d}-{len(events):04d}",
@@ -137,7 +153,7 @@ def _apply_order(
                     summary=f"{order.role} sortie {sortie.sortie_id}",
                 )
             )
-        return units, events
+        return units, sorties, events
     if isinstance(order, JamOrder):
         unit = units.get(order.unit_id)
         if unit is not None:
@@ -151,7 +167,7 @@ def _apply_order(
                     summary="jamming mission",
                 )
             )
-        return units, events
+        return units, sorties, events
     if isinstance(order, NavalGunfireOrder):
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
@@ -167,14 +183,14 @@ def _apply_order(
                         "suppression": min(1000, hit.suppression + 150),
                     }
                 )
-        return units, events
+        return units, sorties, events
 
     unit_id = getattr(order, "unit_id", None)
     if unit_id is None:
-        return units, events
+        return units, sorties, events
     unit = units.get(str(unit_id))
     if unit is None:
-        return units, events
+        return units, sorties, events
     if isinstance(order, MoveOrder):
         updated = unit.model_copy(
             update={"task": "MOVE", "waypoint": order.to, "posture": "MOVING"}
@@ -207,7 +223,7 @@ def _apply_order(
     else:
         updated = unit.model_copy(update={"task": "HOLD", "waypoint": None, "posture": "IDLE"})
     units[unit.unit_id] = updated.model_copy(update={"last_order_id": order.order_id})
-    return units, events
+    return units, sorties, events
 
 
 def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
@@ -230,6 +246,102 @@ def _centroid(points: tuple[Sector, ...]) -> Sector:
         x=sum(p.x for p in points) // len(points),
         y=sum(p.y for p in points) // len(points),
     )
+
+
+def _air_engagement(
+    world: WorldState, units: dict[str, Unit], sorties: list[Sortie], events: list[Event]
+) -> list[Sortie]:
+    """P4b — 지상 SAM 대공 사격과 CAP 요격 (결정적 확률, §2.5·§4.6).
+
+    소티에는 HP가 없다. 한 번의 판정이 세 갈래로 나뉜다: 격추(`LOST`) · 피격(연료 손실 + RTB) ·
+    무효과. 순회는 `unit_id`·`sortie_id` 정렬로 고정해 호출 순서에 의존하지 않는다(N-8).
+    """
+    tick = world.tick
+    by_id = {s.sortie_id: s for s in sorties}
+
+    # 1) 지상 SAM → 사거리 내 적 소티. 매 교전마다 탄 1발을 쓴다.
+    for unit_id in sorted(units):
+        sam = units[unit_id]
+        if sam.kind != "SAM" or not sam.alive or sam.ammo <= 0:
+            continue
+        suppressed = sam_suppressed(
+            tuple(by_id[key] for key in sorted(by_id)), sam_side=sam.side, sector=sam.sector
+        )
+        kill, hit = sam_chances(suppressed)
+        engaged = False
+        for sortie_id in sorted(by_id):
+            sortie = by_id[sortie_id]
+            if sortie.side == sam.side or not sortie.effective:
+                continue
+            if sam.sector.chebyshev(sortie.sector) > SAM_ENGAGE_RANGE:
+                continue
+            engaged = True
+            roll = _roll(world.seed, tick, "sam_engage", sam.unit_id, sortie_id)
+            if roll < kill:
+                by_id[sortie_id] = sortie_downed(sortie)
+                _event(
+                    world,
+                    events,
+                    "SORTIE_LOST",
+                    side=sortie.side,
+                    sector=sortie.sector,
+                    summary=f"{sortie.role} {sortie_id} downed by SAM",
+                    magnitude=1,
+                )
+            elif roll < hit:
+                by_id[sortie_id] = sortie_hit(sortie)
+                _event(
+                    world,
+                    events,
+                    "AIR_CONTACT",
+                    side=sortie.side,
+                    sector=sortie.sector,
+                    summary=f"{sortie.role} {sortie_id} hit, RTB",
+                )
+        if engaged:
+            # 교전 1틱 = 발사 1회. 여러 표적을 동시에 조준해도 탄은 한 발씩만 쓴다.
+            firing = units[sam.unit_id]
+            units[sam.unit_id] = firing.model_copy(
+                update={"ammo": max(0, firing.ammo - 1), "rounds_fired": firing.rounds_fired + 1}
+            )
+
+    # 2) CAP → 사거리 내 적 ISR·AEW·CAS. 격추하면 CAP의 kills가 오른다.
+    for cap_id in sorted(by_id):
+        cap = by_id[cap_id]
+        if cap.role != "CAP" or not cap.effective:
+            continue
+        for sortie_id in sorted(by_id):
+            target = by_id[sortie_id]
+            if target.side == cap.side or not target.effective:
+                continue
+            if target.role not in CAP_TARGET_ROLES:
+                continue
+            if cap.sector.chebyshev(target.sector) > CAP_INTERCEPT_RANGE:
+                continue
+            roll = _roll(world.seed, tick, "cap_intercept", cap_id, sortie_id)
+            if roll < CAP_KILL_MILLE:
+                by_id[sortie_id] = sortie_downed(target)
+                by_id[cap_id] = by_id[cap_id].model_copy(update={"kills": by_id[cap_id].kills + 1})
+                _event(
+                    world,
+                    events,
+                    "SORTIE_LOST",
+                    side=target.side,
+                    sector=target.sector,
+                    summary=f"CAP {cap_id} downed {target.role} {sortie_id}",
+                    magnitude=1,
+                )
+            elif roll < CAP_HIT_MILLE:
+                by_id[sortie_id] = sortie_hit(target)
+                _event(
+                    world,
+                    events,
+                    "AIR_CONTACT",
+                    side=target.side,
+                    sector=target.sector,
+                    summary=f"CAP {cap_id} hit {target.role} {sortie_id}",
+                )
+    return [by_id[key] for key in sorted(by_id)]
 
 
 def _advance(unit: Unit, world: WorldState) -> Unit:
@@ -282,6 +394,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         human_locks=world.human_locks,
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
+        terrain=world.terrain,
     )
     for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
         side_ctx = ctx.model_copy(
@@ -322,9 +435,10 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                     expires_tick=tick + order.duration_ticks,
                 )
             )
-        units, new_events = _apply_order(
+        units, sorties, new_events = _apply_order(
             order,
             units,
+            sorties,
             world.model_copy(update={"units": tuple(units[k] for k in sorted(units))}),
         )
         events.extend(new_events)
@@ -447,8 +561,9 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                 summary=f"{target.unit_id} destroyed",
             )
 
-    # P4b 항공 — 연료 소모, RTB
+    # P4b 항공 — 연료 소모, RTB, SAM 대공 교전, CAP 요격
     sorties = [burn_fuel(s) for s in sorties]
+    sorties = _air_engagement(world, units, sorties, events)
 
     # P5 탐지·목표
     probe = world.model_copy(
