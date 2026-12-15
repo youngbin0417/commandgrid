@@ -1349,6 +1349,7 @@ cost_side(µUSD) = calls × (tokens_in × p_in_micro/1000 + tokens_out × p_out_
 선택자는 `rulebot` / `llm[:MODEL]` / **`bundle:ID`** 세 가지. 기존 두 개는 동작 변경 없음.
 
 ---
+
 ## 12. 아티팩트·지표·리포트 확장
 
 ### 12.1 새 파일
