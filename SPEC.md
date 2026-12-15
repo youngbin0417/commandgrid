@@ -3354,12 +3354,15 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 | 엔드포인트 | 메서드 | 용도 |
 |---|---|---|
 | `/matches` | POST | 설정으로 매치 생성 → `match_id` |
+| `/matches` | GET | 매치 요약 목록 |
 | `/matches/{id}` | GET | 요약·상태 |
 | `/matches/{id}/orders` | POST | 인간 명령 접수 |
 | `/matches/{id}/stream` | WS | 상태·이벤트 스트림 |
+| `/matches/{id}/map` | GET | 정적 지도(지형·목표·보급로 형상·공역) |
 | `/matches/{id}/replay` | GET | 리플레이 매니페스트·구간 |
 | `/matches/{id}/metrics` | GET | §8.2 지표 |
-| `/healthz` | GET | 상태 |
+| `/config` | GET | 웹 UI가 매치를 만들 때 쓰는 기본값 |
+| `/healthz` | GET | 상태(+`web_ui`) |
 
 **WebSocket 메시지**
 
@@ -3376,6 +3379,11 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 
 - `state`는 **1초에 1회**(전체), `delta`는 10 Hz(변경분만). 120부대에서도 대역폭을 억제한다.
 - 관전자는 서버 상태를 **읽기만** 한다. 클라이언트가 규칙을 계산하지 않는다(치트·불일치 방지).
+- `state`에는 화면이 그리는 층이 모두 들어 있다: `objectives`(점유·보유 틱), `supply[].segments`
+  (MSR 구간·차단도), `sorties`, `jammers`, `threat_rings`(방공 위협권 — 서버가 반경을 계산),
+  `human_locks`, `time_limit_ticks`. 클라이언트는 반경·판정을 스스로 계산하지 않는다(N-18).
+- `?view=spectator`(기본)는 양 진영 전체를, `?view=fog&side=BLUE`는 그 진영이 아는 것만
+  보낸다(§7.4 관전 시점). 접촉은 언제나 요청 `side`의 기억이다.
 
 ### 7.4 리플레이
 
@@ -3386,6 +3394,24 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 | 검증 | 구간 재생 시 `state_hash`가 `hashes.json`과 일치해야 한다. 불일치하면 UI에 경고 |
 | 관전 시점 | 아군 시점(Fog of War 적용) / 관전자 시점(전체) 전환 |
 | 저장 | 매치당 `runs/{id}/replay/`. 기본 30일 보관(설정) |
+| 서빙 | `cg replay serve runs/{id}` — 아래 엔드포인트로 같은 웹 UI에 물린다 |
+
+**리플레이 서버 API** (`cg replay serve`, 기본 8081)
+
+| 엔드포인트 | 메서드 | 용도 |
+|---|---|---|
+| `/replay` | GET | 매니페스트·해시·건수·지표. `?verify=true`면 해시 체인 대조 |
+| `/replay/map` | GET | 정적 지도(라이브와 같은 모양) |
+| `/replay/state?tick=&side=&view=` | GET | 그 틱의 상태(스크러빙). 범위를 벗어나면 0/마지막 틱으로 자른다 |
+| `/replay/snapshot?tick=&side=&role=` | GET | 그 틱의 `FogOfWarSnapshot`(사령관 의도·허용 명령) |
+| `/replay/events?from_tick=&to_tick=` | GET | 구간 이벤트(아티팩트 그대로) |
+| `/replay/orders?from_tick=&to_tick=&status=` | GET | 구간 명령 로그(AI 의사결정·판정·rationale) |
+| `/replay/stream?from_tick=&speed=&side=&view=` | WS | 그 틱부터 `speed`배속 재생. 라이브와 같은 `state`·`delta`·`event` + `replay_end` |
+
+- 상태 재현은 `harness/replay.py`의 `ReplayPlayer`가 맡는다. `locks[tick]` 적용 →
+  `step(world, orders[tick])` 순서가 러너와 같아야 해시가 맞는다(테스트가 고정).
+- 스크러빙은 600틱마다 잡아 둔 앵커 상태에서 이어 간다 — 임의 틱 요청이 전체 재생이 되지 않게.
+- 리플레이는 명령을 받지 않는다(읽기 전용).
 
 ### 7.5 성능 예산
 
@@ -3410,12 +3436,15 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 | `harness/budget.py` | `BudgetTracker` — 기본 무제한 + 호출·토큰·비용 기록(D-7) |
 | `harness/artifacts.py` | `ArtifactStore`(`runs/{id}/` 레이아웃) · `render_report` |
 | `harness/runner.py` | `MatchConfig`(`match.toml`) · `MatchRunner`(틱 루프·인간 명령·지표) |
-| `harness/replay.py` | `verify_replay` — 명령·잠금 로그로 해시 체인 대조 |
+| `harness/replay.py` | `load_timeline`·`ReplayPlayer`·`verify_replay` — 명령·잠금 로그로 해시 체인 대조·스크러빙 |
 | `server/app.py` | 앱 팩토리 · `MatchRegistry`/`MatchRuntime` · REST |
 | `server/ws.py` | `StreamSession` — 전체 상태 100틱(1초), 델타 1틱(10 Hz), 이벤트 1회 |
 | `server/human_api.py` | 인간 명령·오버라이드 본문 스키마 |
 | `server/replay_api.py` | 아티팩트 목록·리플레이 요약 |
-| `cli.py` | `cg` 엔트리포인트(`match new/run/serve`, `replay verify`, `report`) |
+| `server/map_api.py` | 정적 지도 페이로드(지형·목표·보급로·공역) |
+| `server/static.py` | `web/dist` 정적 서빙(빌드 없으면 `/`에 빌드 안내) |
+| `server/replay_app.py` | 리플레이 앱 팩토리·`/replay/*`·재생 WS |
+| `cli.py` | `cg` 엔트리포인트(`match new/run/serve`, `replay serve/verify`, `report`) |
 
 **스케줄 모드** — 엔진은 어댑터를 기다리지 않는다(D-5, N-19).
 
@@ -3476,10 +3505,56 @@ def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
 
 - `cg eval`(§9)은 Phase 3 Evals 범위라 만들지 않았다. 밸런스 게이트는
   `uv run python scripts/run_balance_gate.py`로 계속 돈다.
-- `cg replay serve`(§9)는 웹 리플레이 UI(Phase 1-B-2)와 함께 붙인다. 지금은 `GET /matches/{id}/replay`가
-  같은 정보를 준다.
 - 45분 완주(P1-1)는 하네스가 아니라 **밸런스**가 막고 있다 — 룰봇 매치는 여전히 4천~5천 틱에
   전멸로 끝난다(§12.3). 하네스는 그 종료를 그대로 기록한다.
+
+### 7.7 웹 구현 계약 (Phase 1-B-2)
+
+`web/`은 **TypeScript + Canvas 2D, 프레임워크 없음**(D-6)이다. Vite로 번들해 `web/dist`를 만들고,
+서버가 그 파일을 정적 서빙한다. 빌드 산출물은 커밋하지 않는다(`web/.gitignore`).
+
+| 파일 | 책임 |
+|---|---|
+| `web/index.html` | 화면 골격(상단 상태·캔버스·지휘 패널·타임라인) |
+| `web/src/main.ts` | 모드 판별(`GET /replay` 유무)·배선·입력 → 명령 전송 |
+| `web/src/protocol.ts` | 서버 페이로드 타입(ws·map·replay) |
+| `web/src/store.ts` | 상태 보관·델타 병합·100 ms 이동 보간·이벤트 효과 TTL |
+| `web/src/render.ts` | L0~L6 캔버스 렌더러(지형·MSR·목표·부대·접촉·항공·효과) |
+| `web/src/hud.ts` | 상단 바·지휘 패널·이벤트/명령 로그·타임라인 DOM |
+| `web/src/commands.ts` | 입력 → `Order` JSON(`kind`·대상만; 봉투는 서버가 채운다) |
+| `web/src/api.ts` | REST·WebSocket 클라이언트(재연결 포함) |
+| `web/src/geometry.ts` | sector ↔ 픽셀, 히트테스트, `mm:ss` 표기 |
+
+**서버 쪽 계약** — 웹이 생기면서 늘어난 표면만 적는다. 나머지는 §7.3·§7.6 그대로다.
+
+| 항목 | 계약 |
+|---|---|
+| 정적 서빙 | `create_app(web_dist=...)`·`create_replay_app(store, dist=...)`. 경로 우선순위 의자 → `CG_WEB_DIST` → `web/dist`. 빌드가 없으면 `/`는 빌드 방법을 적은 HTML을 200으로 준다 |
+| `GET /config` | `scenarios`·`defaults`(시나리오·시드·제한 틱)·`speed_range` |
+| `GET /matches/{id}/map` | `grid`·`terrain`(셀·지형대·표고·도로·통행)·`objectives`(라벨 A/B/C)·`supply`(구간 형상)·`airspace` |
+| `state` |  §7.3. 목표 라벨은 정렬된 `objective_id` 순서로 매긴다 |
+| `?view=fog` | 요청 `side`의 부대·보급·소티·재머·잠금만. `threat_rings`는 아군 SAM과 접촉(추정)만 |
+| 매치 컨트롤 | `start`·`pause`·`speed`·`stop`(기존). 화면은 1초마다 `GET /matches/{id}`로 상태를 맞춘다 |
+
+**인터랙션** — §7.2의 표를 그대로 따르되, 부대를 고르지 않고 명령 버튼만 누르는 길도 둔다.
+
+| 입력 | 결과 |
+|---|---|
+| 부대 좌클릭 | 선택 + `override CLAIM`(H-2, 30초). 적 부대는 관전자 시점에서 선택만 |
+| 우클릭 | 현재 명령 모드(기본 이동)로 주문. 이동·공격·방어·포격·보급·재밍·정찰·철수·사수 |
+| Shift+우클릭 | `defend` |
+| `R` | `withdraw` — 자기 보급로 `origin` 방향 |
+| `Esc` | `override RELEASE` + 선택 해제(H-4) |
+| 소티 버튼(ISR/AEW/CAP/CAS) | 역할을 고른 뒤 우클릭한 sector로 `sortie` |
+
+- 화면은 명령을 **낙관적으로 그리지 않는다.** `POST /orders`가 돌려준 접수 판정(`ACCEPT`/
+  `REJECT`+`reason`)만 명령 로그에 남기고, 부대 상태는 서버 `state`가 바뀔 때만 바뀐다(§7.2).
+- 거부 사유는 한 줄로 보인다(`COMMS_SEVERED`·`HUMAN_LOCK`·`OUT_OF_RANGE` 등). 화면이 미리
+  판정하지 않으므로 서버와 화면이 어긋나지 않는다.
+
+**검증** — `cd web && npm ci && npm run typecheck && npm run test && npm run build`,
+그리고 `cg match serve`·`cg replay serve`를 실제로 띄워 `/`(HTML)·`/map`·`/state`·`/replay/*`를
+HTTP로 확인한다(§12.4).
 
 
 ---
@@ -3578,15 +3653,16 @@ delta_hz = 10
 | `cg match new --config match.toml` | 매치 생성·검증(실행 안 함) |
 | `cg match run --config match.toml` | 헤드리스 실행 → `runs/{id}/` |
 | `cg match serve --config match.toml` | 서버 + 웹 UI |
-| `cg replay runs/{id}` | 리플레이 서버 |
+| `cg replay runs/{id}` | (미구현 — `cg replay serve`를 쓴다) |
+| `cg replay serve runs/{id}` | 리플레이 서버 + 웹 UI |
 | `cg replay verify runs/{id}` | 해시 체인 검증 |
 | `cg eval --matrix evals/smoke.toml` | 매치 매트릭스 실행 |
 | `cg report runs/{id}` | `report.md` 재생성 |
 
-**구현 상태 (Phase 1-B-1)**: `cg match new`·`cg match run`·`cg match serve`·`cg replay verify`·
-`cg report`와 `cg version`이 동작한다. `cg eval`은 Phase 3(§8), `cg replay serve`는 웹 리플레이
-UI(Phase 1-B-2)와 함께 붙인다. `cg match serve`는 서버만 띄우고 매치는 `POST /matches`로 만든다
-(웹 화면은 1-B-2).
+**구현 상태 (Phase 1-B-2)**: `cg match new`·`cg match run`·`cg match serve`·`cg replay serve`·
+`cg replay verify`·`cg report`와 `cg version`이 동작한다. `cg eval`은 Phase 3(§8)이다.
+`cg match serve`는 서버와 빌드된 웹 UI(`web/dist`)를 함께 내고, 매치는 화면이나 `POST /matches`로
+만든다. `cg replay serve`는 저장된 `runs/{id}`를 같은 화면으로 서빙한다(§7.7).
 
 ---
 
@@ -3723,8 +3799,8 @@ uv run python scripts/verify_spec.py
 - 남은 한계: 매치가 여전히 **전멸로 끝난다**(교착이 아님)와 45분 완주에는 못 미친다(평균 7.8분).
   계수는 "승률 밴드" 게이트를 통과한 1차 조정값이며, 목표 유지·교착 종료 튜닝은 후속 작업이다.
 
-**아직 아님**: 웹 UI(`web/`, Phase 1-B-2), 120부대 성능, 실제 LLM 매치(Phase 2),
-SAM/CAP 격추, 공병 복구 가속 — 후속 단계.
+**아직 아님**: 120부대 성능, 실제 LLM 매치(Phase 2), SAM/CAP 격추, 공병 복구 가속 — 후속 단계.
+  (웹 UI는 Phase 1-B-2에서 붙였다 — §12.5)
 
 ### 12.4 Phase 1-B-1에서 실행한 것 (2026-12-15)
 
@@ -3755,6 +3831,41 @@ uv run cg replay verify runs/{id}
 - `order_validity 0.676`은 룰봇이 이미 무력화된 부대에 계속 명령을 내서 생긴 거부
   (`NOT_COMBAT_EFFECTIVE` 744건)다 — 거부를 조용히 버리지 않고 계상한다는 증거다(§6.3).
 - 서버는 `cg match serve`로 띄워 `GET /healthz`·`POST /matches`까지 실제 HTTP로 확인했다.
+
+### 12.5 Phase 1-B-2에서 실행한 것 (2026-12-15)
+
+```bash
+cd projects/commandgrid
+cd web && npm ci && npm run typecheck && npm run test && npm run build   # tsc 0, vitest 32, dist 생성
+cd .. && uv run pytest                              # 113 tests
+uv run ruff check . && uv run ruff format --check .
+uv run mypy --strict src
+uv run lint-imports                                # 계약 4개
+uv run python scripts/verify_spec.py               # 계약 15 + 런타임 15 모듈
+uv run cg match run --config tmp/match-min.toml --ticks 1200 --runs-dir <dir>
+uv run cg match serve --config tmp/match-min.toml --port 8090   # + curl/WS 확인
+uv run cg replay serve <dir>/m-s7-east-coast-01 --port 8091      # + curl/WS 확인
+```
+
+| 항목 | 결과 |
+|---|---|
+| pytest | **113 passed** (+22: 리플레이 재현·페이로드·웹/리플레이 서버) |
+| ruff / ruff format | 오류 0, 변경 0 |
+| mypy --strict (src) | 오류 0 (36 files) |
+| lint-imports | 계약 4개 KEPT |
+| verify_spec.py | 계약 15 모듈 문서==src, **런타임 15 모듈** 선언, 스모크 20/20 |
+| 웹 타입체크 | `tsc --noEmit` 오류 0 (strict, `noUncheckedIndexedAccess`) |
+| 웹 단위 테스트 | **32 passed** (geometry 9 · store 7 · commands 9 · render 3 · DOM 계약 4) |
+| 웹 빌드 | `vite build` → `web/dist` (JS 40.64 kB / gzip 14.26 kB, CSS 5.98 kB) |
+| `cg match serve` 실기동 | `GET /` 200 HTML 4,197 B, `/assets/*.js` 200, `/healthz` `web_ui:true`, `/config` 기본값, `POST /matches` 201, `/map` 640셀, `/state` 19부대, `?view=fog` 적 부대 숨김, `/snapshot` 의도, `POST /orders` ACCEPT, 포격 `WRONG_PLATFORM` 거부, `/override` 잠금, WS `state`+`delta`+`event` |
+| `cg replay serve` 실기동 | `/replay` ticks 1200 · 주문 648 · 이벤트 82 · 해시 앵커 12, `/replay?verify=true` **해시 체인 일치**, `/replay/state?tick=0/600/1200`, `/replay/orders` 400행, `/replay/events` 82, `/replay/snapshot`, WS 재생 1080→1200 `replay_end` |
+
+- 웹 E2E는 **API 계약과 렌더러 단위 테스트**로 검증했다. 헤드리스 브라우저가 이 환경에서
+  `127.0.0.1`에 접속할 수 없어 실제 화면 스크린샷(P1-4)은 로컬 브라우저에서 남은 확인이다.
+- 렌더 테스트는 2D 컨텍스트를 기록용 스텁으로 바꿔 640개 지형 셀·부대·목표·MSR·효과가 실제로
+  그려지는지(호출 횟수) 확인한다 — 픽셀 비교가 아니라 구조 증거다.
+- 리플레이 재현 테스트는 `ReplayPlayer`가 **모든 기록 해시 앵커와 최종 해시를 맞추는지** 고정한다
+  (`tests/unit/test_harness_replay_player.py`). 순서(`locks[tick]` → `step`)가 틀어지면 실패한다.
 
 ---
 
