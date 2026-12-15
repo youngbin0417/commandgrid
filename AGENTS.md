@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-15 (Phase 1-A) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 1차 조정·테스트) → Phase 1-B(harness/server/web) 착수 전 |
+| 최종 갱신 | 2026-12-15 (Phase 1-B-1) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → **Phase 1-B-1 완료**(`harness/`·`server/`·`cli.py`) → Phase 1-B-2(웹 UI) 착수 전 |
 
 ---
 
@@ -88,14 +88,15 @@ projects/commandgrid/
 │   │                         snapshot agents world tick
 │   ├── scenarios/          ← east_coast.py, inland_crossing.py (데이터)
 │   ├── agents/             ← rulebot.py, llm.py, human.py, replay.py, registry.py
-│   ├── harness/            ← clock.py, scheduler.py, router.py, budget.py, artifacts.py
+│   ├── harness/            ← clock.py scheduler.py router.py budget.py artifacts.py
+│   │                         runner.py replay.py
 │   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py
-│   └── cli.py
+│   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay verify, report)
 ├── web/                    ← index.html, canvas.ts, hud.ts, replay.ts (빌드 없는 정적)
 ├── tests/
 │   ├── unit/               ← core 규칙·검증
 │   ├── determinism/        ← 해시 회귀
-│   ├── integration/        ← 룰봇 매치 완주
+│   ├── integration/        ← 룰봇 매치 완주, 하네스 실행, FastAPI/WS 서버
 │   ├── e2e/                ← 웹 개입·리플레이
 │   └── real/               ← pytest -m real (LLM, 비용)
 ├── bench/                  ← tick_bench.json, match_bench.json
@@ -229,19 +230,35 @@ include_external_packages = true
 name = "core must not know about adapters, harness, server, or the network"
 type = "forbidden"
 source_modules = ["commandgrid.core"]
-forbidden_modules = ["commandgrid.agents", "fastapi", "uvicorn", "typer", "httpx"]
-# harness/.server 도입 시 "commandgrid.harness", "commandgrid.server", "openai"를 추가한다.
+forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server",
+                     "fastapi", "uvicorn", "typer", "httpx"]
 
 [[tool.importlinter.contracts]]
 name = "adapters must not depend on harness or server"
 type = "forbidden"
 source_modules = ["commandgrid.agents"]
-forbidden_modules = ["fastapi", "uvicorn"]
+forbidden_modules = ["fastapi", "uvicorn", "commandgrid.harness", "commandgrid.server"]
+
+[[tool.importlinter.contracts]]
+name = "harness must not depend on the server"
+type = "forbidden"
+source_modules = ["commandgrid.harness"]
+forbidden_modules = ["fastapi", "uvicorn", "commandgrid.server"]
+
+[[tool.importlinter.contracts]]
+name = "scenarios are data only"
+type = "forbidden"
+source_modules = ["commandgrid.scenarios"]
+forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server"]
 ```
 
 > 계약 코드는 Phase 1-A에서 `design/contract/` → `src/commandgrid/`로 승격됐다.
 > `design/contract/`는 Phase 0 기록으로 남기고, `scripts/verify_spec.py`는 이제 SPEC 블록을
 > `src/commandgrid`와 비교한다.
+>
+> Phase 1-B-1부터 verify_spec은 계층을 나눈다: `core/`·`scenarios/`·`agents/`는 모든 모듈이
+> SPEC 코드 블록과 바이트 단위로 같아야 하고, `harness/`·`server/`·`cli.py`는 스크립트의
+> `RUNTIME_MODULES`에 등재되어야 한다. 런타임 계층 계약은 SPEC §7.6과 테스트가 지킨다.
 
 | 모듈 | 하는 일 | **하지 않는 일** |
 |---|---|---|
