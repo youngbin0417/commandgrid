@@ -6,6 +6,11 @@
 바꾸지 않았다는 증거).
 
 봉인은 **세계를 만든 뒤**에 건다 — 세계 생성(시나리오 로드)이 곧 유일한 bake 지점이기 때문이다.
+
+봉인(`seal`)이 "조회하면 즉시 실패"라면, 계측(`instrument`)은 **세고 나서 판정**한다(§5.5). 둘을
+같이 두는 이유: 봉인은 첫 위반에서 멈춰 **어느 경로가 처음 깨졌는지**를 보여 주고, 계측은 실행을
+끝까지 돌려 **전체 경로의 조회 수를 숫자로** 남긴다. 계측기가 꺼져서 0이 나오는 일이 없도록
+계측기 자체를 검증하는 테스트도 함께 둔다.
 """
 
 from __future__ import annotations
@@ -15,6 +20,8 @@ from typing import Any
 import pytest
 
 from commandgrid.agents import RuleBotAdapter
+from commandgrid.core import orders as core_orders
+from commandgrid.core import world as core_world
 from commandgrid.core.bake import BakedOntology
 from commandgrid.core.ontology import OntologyCatalog
 from commandgrid.core.orders import validate_order
@@ -161,3 +168,67 @@ def test_baked_tables_are_not_part_of_the_state(sealed_world: WorldState) -> Non
 @pytest.fixture
 def sealed_world() -> WorldState:
     return build_beachhead_scenario(seed=7)
+
+
+def _counted(name: str, original: Any, calls: dict[str, int]) -> Any:
+    def _call(*args: Any, **kwargs: Any) -> Any:
+        calls[name] = calls.get(name, 0) + 1
+        return original(*args, **kwargs)
+
+    return _call
+
+
+def instrument(monkeypatch: pytest.MonkeyPatch, calls: dict[str, int]) -> None:
+    """조회 경로와 bake 진입점을 **세는** 래퍼로 바꾼다(§5.5 계측 래퍼).
+
+    봉인과 달리 원래 동작을 그대로 호출하므로 실행은 끝까지 돌고, 판정은 사후에 카운터로 한다.
+    """
+    for name in QUERY_METHODS:
+        original = getattr(OntologyCatalog, name)
+        wrapped = _counted(f"OntologyCatalog.{name}", original, calls)
+        monkeypatch.setattr(OntologyCatalog, name, wrapped)
+    for module, label in ((core_world, "core.world.bake"), (core_orders, "core.orders.bake")):
+        monkeypatch.setattr(module, "bake", _counted(label, module.bake, calls))
+
+
+@pytest.mark.determinism
+def test_hot_path_lookup_counter_is_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """1,000틱·판정 200건·관측 전 경로에서 카탈로그 조회와 재-bake가 0회(§5.5)."""
+    world = build_beachhead_scenario(seed=7)
+    calls: dict[str, int] = {}
+    instrument(monkeypatch, calls)
+
+    final = _run(world, 1_000)
+    assert final.tick == 1_000
+    assert final.phase != "ENDED"
+
+    bot = RuleBotAdapter("BLUE")
+    checked = 0
+    for tick in range(40):
+        tick_world = world.model_copy(update={"tick": tick})
+        for side in ("BLUE", "RED"):
+            for role in ("COMMANDER", "BATTALION", "SORTIE"):
+                build_snapshot(tick_world, side, role)
+        for role in ("COMMANDER", "BATTALION"):
+            snapshot = build_snapshot(tick_world, "BLUE", role, formation_id="BLU-FMN-01")
+            for order in bot.observe(snapshot):
+                verdict = validate_order(order_context(tick_world, "BLUE"), order)
+                assert verdict.status in ("ACCEPT", "REJECT")
+                checked += 1
+    assert checked >= 200, checked
+    assert calls == {}, calls
+
+
+@pytest.mark.determinism
+def test_counter_sees_a_real_lookup_and_a_rebake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """계측기가 실제로 잡는다 — 0이 '계측이 꺼져서 0'이면 안 된다(§6.3 모의 성공 금지)."""
+    world = build_beachhead_scenario(seed=7)
+    calls: dict[str, int] = {}
+    instrument(monkeypatch, calls)
+    assert calls == {}
+
+    world.ontology.sensor_range("ARMOR")
+    core_world.bake(world.ontology)
+
+    assert calls["OntologyCatalog.sensor_range"] == 1
+    assert calls["core.world.bake"] == 1

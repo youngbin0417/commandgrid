@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-15 (PR #8 P4-0 코어 계약 — bake·해시 v2·micro-USD) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) |
+| 최종 갱신 | 2026-12-16 (P4-1 — 핫패스 조회 카운터 0·온톨로지 원문 접근 경계) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) |
 
 ---
 
@@ -152,14 +152,14 @@ projects/commandgrid/
 | N-22 | **라우터는 순수 함수다.** `RouterContext` → `TierPlan`, 클록·난수·네트워크·환경변수 없음 | 단위 테스트 + import 계약 (P4-4) |
 | N-23 | **학습은 계약을 건드리지 않는다.** 코어·시나리오·카탈로그·밸런스·평가 시드·단가·신용·MOE 가중치·프롬프트 상한은 학습 대상이 아니다 | 제안 스키마 검증 (P4-7) |
 | N-24 | **세대 채택에는 게이트 증거가 필요하다.** 고정 앵커 + paired 비교 + held-out 시드 + 사람 승인 | `gate.json` (P4-8) |
-| **N-25** | **핫패스는 카탈로그를 조회하지 않는다.** `step()`·`validate_order()`·관측 판정은 `BakedOntology`만 읽는다 | **bake 가드 테스트** — `OntologyCatalog` 조회 메서드를 전부 예외로 만든 채 1,000틱 완주 (`tests/determinism/test_bake_guard.py`) |
+| **N-25** | **핫패스는 카탈로그를 조회하지 않는다.** `step()`·`validate_order()`·관측 판정은 `BakedOntology`만 읽는다 | **bake 가드 테스트** — `OntologyCatalog` 조회 메서드를 전부 예외로 만든 채 1,000틱 완주 + **조회 카운터 0** 계측 (`tests/determinism/test_bake_guard.py`) · **원문 접근 경계 테스트** (`tests/unit/test_ontology_access_boundaries.py`) |
 | N-26 | **프롬프트는 상한을 넘겨 나가지 않는다.** 넘으면 자르고, 못 자르면 호출하지 않는다(`SKIPPED`) | 조립 하드 검사 + `prompt_budget.over_cap` (P4-3) |
 | N-27 | **좌석은 진영당 1개다**(단일 C2). 레거시 `BATTALION`·`SORTIE`는 옵트인 대조군 | `harness/seat.py` + `manifest.agents[].seat_id` (P4-2) |
 | N-28 | **COA의 근거는 참조다.** COP·온톨로지에 실재하는 ID만 쓰고, 없는 참조는 버리고 센다 | `coa.validate(cop, baked)` (P4-6) |
 | N-29 | **고영향 작전은 승인 없이 실행하지 않는다.** ROE가 사전 승인으로 정한 항은 승인 전까지 엔진에 닿지 않는다 | `approval` 게이트 + 감사 로그 (P4-6) |
 
 > N-21~N-24·N-26~N-29는 Phase 4 계약으로 **지금 문서에 못박았고**, 기계적 강제는 표기한 단계에서 켠다.
-> P4-0이 이미 강제하는 것은 **N-25**(bake 가드)와 N-20의 변경 크기 규율이다.
+> P4-1까지 강제하는 것은 **N-25**(bake 가드 + 조회 카운터 0 + 원문 접근 경계)와 N-20의 변경 크기 규율이다.
 
 ### 2.1 비밀·로그 가드레일
 
