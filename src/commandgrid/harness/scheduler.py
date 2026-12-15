@@ -35,6 +35,18 @@ DecisionStatus = Literal["OK", "TIMEOUT", "ERROR", "SKIPPED"]
 
 
 @dataclass(frozen=True)
+class UsageDelta:
+    """어댑터가 보고한 한 관측의 소비. 룰봇은 전부 0이다."""
+
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cached_tokens_in: int = 0
+    latency_ms: int = 0
+    orders_dropped: int = 0
+    retries: int = 0
+
+
+@dataclass(frozen=True)
 class AgentSlot:
     """한 어댑터의 한 역할. 같은 어댑터가 사령관·부대장 두 슬롯을 가질 수 있다."""
 
@@ -198,11 +210,25 @@ class AgentScheduler:
                             error="deadline exceeded",
                         )
                     )
+                    self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 else:
                     remaining.append(pending)
                 continue
             try:
                 orders = pending.future.result()
+            except TimeoutError:
+                # 어댑터가 자기 데드라인에서 먼저 포기한 경우(LLM). 대기 시간이 아니라
+                # 결정 시간 초과로 계상한다(§6.3: 타임아웃을 정상으로 계산하지 않는다).
+                decisions.append(
+                    self._decision(
+                        pending,
+                        status="TIMEOUT",
+                        orders=(),
+                        error="adapter timed out",
+                    )
+                )
+                self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
+                continue
             except Exception as exc:  # 어댑터 경계: 사유를 데이터로 남긴다
                 decisions.append(
                     self._decision(
@@ -212,6 +238,7 @@ class AgentScheduler:
                         error=_error_text(exc),
                     )
                 )
+                self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 continue
             if tick > deadline_tick:
                 decisions.append(
@@ -222,9 +249,15 @@ class AgentScheduler:
                         error=f"late result discarded (deadline {deadline_tick})",
                     )
                 )
+                self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 continue
-            self._charge(pending.slot)
-            decisions.append(self._decision(pending, status="OK", orders=tuple(orders), error=None))
+            latency_ms = _elapsed_ms(pending.submitted_at)
+            self._charge(pending.slot, latency_ms)
+            decisions.append(
+                self._decision(
+                    pending, status="OK", orders=tuple(orders), error=None, latency_ms=latency_ms
+                )
+            )
         self._pending = remaining
         return tuple(decisions)
 
@@ -237,7 +270,23 @@ class AgentScheduler:
         started = time.perf_counter()
         try:
             orders = _call_adapter(slot.agent, snapshot)
+        except TimeoutError:
+            latency_ms = _elapsed_ms(started)
+            self._charge(slot, latency_ms)
+            return Decision(
+                agent_id=slot.agent_id,
+                side=slot.side,
+                role=slot.role,
+                formation_id=slot.formation_id,
+                snapshot_tick=snapshot.tick,
+                orders=(),
+                status="TIMEOUT",
+                latency_ms=latency_ms,
+                error="adapter timed out",
+            )
         except Exception as exc:  # 어댑터 경계: 사유를 데이터로 남긴다
+            latency_ms = _elapsed_ms(started)
+            self._charge(slot, latency_ms)
             return Decision(
                 agent_id=slot.agent_id,
                 side=slot.side,
@@ -246,10 +295,11 @@ class AgentScheduler:
                 snapshot_tick=snapshot.tick,
                 orders=(),
                 status="ERROR",
-                latency_ms=_elapsed_ms(started),
+                latency_ms=latency_ms,
                 error=_error_text(exc),
             )
-        self._charge(slot)
+        latency_ms = _elapsed_ms(started)
+        self._charge(slot, latency_ms)
         return Decision(
             agent_id=slot.agent_id,
             side=slot.side,
@@ -258,7 +308,7 @@ class AgentScheduler:
             snapshot_tick=snapshot.tick,
             orders=tuple(orders),
             status="OK",
-            latency_ms=_elapsed_ms(started),
+            latency_ms=latency_ms,
             error=None,
         )
 
@@ -269,6 +319,7 @@ class AgentScheduler:
         status: DecisionStatus,
         orders: tuple[Order, ...],
         error: str | None,
+        latency_ms: int | None = None,
     ) -> Decision:
         return Decision(
             agent_id=pending.slot.agent_id,
@@ -278,19 +329,24 @@ class AgentScheduler:
             snapshot_tick=pending.snapshot.tick,
             orders=orders,
             status=status,
-            latency_ms=_elapsed_ms(pending.submitted_at),
+            latency_ms=_elapsed_ms(pending.submitted_at) if latency_ms is None else latency_ms,
             error=error,
         )
 
-    def _charge(self, slot: AgentSlot) -> None:
+    def _charge(self, slot: AgentSlot, latency_ms: int) -> None:
+        """모델 호출 1회를 진영 예산에 계상한다. 실패한 호출도 소비는 기록한다(D-7)."""
         if self._tracker is None:
             return
-        tokens_in, tokens_out = 0, 0
-        reporter = getattr(slot.agent, "take_usage", None)
-        if callable(reporter):
-            reported = cast("tuple[int, int]", reporter())
-            tokens_in, tokens_out = reported
-        self._tracker.charge(slot.side, tokens_in=tokens_in, tokens_out=tokens_out)
+        usage = _take_usage(slot.agent)
+        self._tracker.charge(
+            slot.side,
+            tokens_in=usage.tokens_in,
+            tokens_out=usage.tokens_out,
+            cached_tokens_in=usage.cached_tokens_in,
+            latency_ms=usage.latency_ms or latency_ms,
+            orders_dropped=usage.orders_dropped,
+            retries=usage.retries,
+        )
 
 
 def _call_adapter(agent: Agent, snapshot: FogOfWarSnapshot) -> list[Order]:
@@ -299,6 +355,27 @@ def _call_adapter(agent: Agent, snapshot: FogOfWarSnapshot) -> list[Order]:
     if inspect.isawaitable(result):
         return asyncio.run(_await_orders(result))
     return result
+
+
+def _take_usage(agent: Agent) -> UsageDelta:
+    """어댑터가 보고한 소비를 꺼낸다. 구형 `(tokens_in, tokens_out)` 튜플도 받아 준다."""
+    reporter = getattr(agent, "take_usage", None)
+    if not callable(reporter):
+        return UsageDelta()
+    reported: object = reporter()
+    if reported is None:
+        return UsageDelta()
+    if isinstance(reported, tuple):
+        pair = cast("tuple[int, int]", reported)
+        return UsageDelta(tokens_in=int(pair[0]), tokens_out=int(pair[1]))
+    return UsageDelta(
+        tokens_in=int(getattr(reported, "tokens_in", 0) or 0),
+        tokens_out=int(getattr(reported, "tokens_out", 0) or 0),
+        cached_tokens_in=int(getattr(reported, "cached_tokens_in", 0) or 0),
+        latency_ms=int(getattr(reported, "latency_ms", 0) or 0),
+        orders_dropped=int(getattr(reported, "orders_dropped", 0) or 0),
+        retries=int(getattr(reported, "retries", 0) or 0),
+    )
 
 
 async def _await_orders(awaitable: Awaitable[list[Order]]) -> list[Order]:

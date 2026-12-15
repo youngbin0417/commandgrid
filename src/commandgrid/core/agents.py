@@ -48,7 +48,12 @@ class AgentQuota(BaseModel):
 
 
 class BudgetUsage(BaseModel):
-    """진영별 소비 기록. 상한이 없어도 항상 남긴다(§1.4 manifest·metrics)."""
+    """진영별 소비 기록. 상한이 없어도 항상 남긴다(§1.4 manifest·metrics).
+
+    `cached_tokens_in`은 prompt caching이 맞힌 입력 토큰, `latency_ms_total`은 모델 호출에
+    쓴 누적 시간, `orders_dropped`는 스키마 위반으로 **엔진에 도달하지 못한** 명령 수다.
+    셋 다 세어 두어야 `order_validity`와 캐시 히트율을 모의 성공 없이 계산할 수 있다(§6.3).
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -56,16 +61,34 @@ class BudgetUsage(BaseModel):
     calls: int = Field(default=0, ge=0)
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
+    cached_tokens_in: int = Field(default=0, ge=0)
     cost_usd_milli: int = Field(default=0, ge=0)
+    latency_ms_total: int = Field(default=0, ge=0)
+    orders_dropped: int = Field(default=0, ge=0)
+    retries: int = Field(default=0, ge=0)
     exhausted_reasons: tuple[str, ...] = ()
 
-    def add(self, *, tokens_in: int = 0, tokens_out: int = 0, cost_milli: int = 0) -> BudgetUsage:
+    def add(
+        self,
+        *,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        cost_milli: int = 0,
+        cached_tokens_in: int = 0,
+        latency_ms: int = 0,
+        orders_dropped: int = 0,
+        retries: int = 0,
+    ) -> BudgetUsage:
         return self.model_copy(
             update={
                 "calls": self.calls + 1,
                 "tokens_in": self.tokens_in + tokens_in,
                 "tokens_out": self.tokens_out + tokens_out,
+                "cached_tokens_in": self.cached_tokens_in + cached_tokens_in,
                 "cost_usd_milli": self.cost_usd_milli + cost_milli,
+                "latency_ms_total": self.latency_ms_total + latency_ms,
+                "orders_dropped": self.orders_dropped + orders_dropped,
+                "retries": self.retries + retries,
             }
         )
 

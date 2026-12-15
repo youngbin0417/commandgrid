@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 import uuid
@@ -42,7 +43,16 @@ from ..core.ids import PROTOCOL_VERSION, Side
 from ..core.snapshot import Role
 from ..core.world import WorldState
 from ..harness.clock import MAX_SPEED
-from ..harness.runner import SCENARIOS, MatchConfig, MatchRunner, MatchStateError
+from ..harness.runner import (
+    LLM_PROVIDERS,
+    PROVIDER_ENV,
+    SCENARIOS,
+    MatchConfig,
+    MatchConfigError,
+    MatchRunner,
+    MatchStateError,
+    apply_agent_selectors,
+)
 from . import human_api, map_api, replay_api, static, ws
 
 MatchStatus = Literal["created", "running", "paused", "finished", "stopped"]
@@ -51,9 +61,14 @@ WS_NOT_FOUND: int = 4404
 
 
 class MatchRequest(MatchConfig):
-    """`POST /matches` 본문 — `MatchConfig` + 자동 시작 여부."""
+    """`POST /matches` 본문 — `MatchConfig` + 자동 시작 여부 + 어댑터 선택자.
+
+    `blue_agent`/`red_agent`는 편의 필드다. `[side.blue]`처럼 상세 설정을 직접 넣어도 된다.
+    """
 
     auto_start: bool = True
+    blue_agent: str | None = None
+    red_agent: str | None = None
 
 
 class SpeedRequest(BaseModel):
@@ -174,7 +189,7 @@ class MatchRegistry:
     def runs_root(self) -> Path:
         return self._runs_root
 
-    def create(self, request: MatchRequest) -> MatchRuntime:
+    def create(self, request: MatchConfig) -> MatchRuntime:
         match_id = request.match_id or f"m-{uuid.uuid4().hex[:10]}"
         config = request.model_copy(update={"match_id": match_id})
         runtime = MatchRuntime(config, runs_root=self._runs_root)
@@ -261,13 +276,28 @@ def create_app(
                 "auto_start": True,
             },
             "speed_range": {"min": 0.0, "max": MAX_SPEED, "accelerated": 0.0},
+            "agents": {
+                "adapters": ["rulebot", "llm"],
+                "selectors": ["rulebot", *[f"{name}:MODEL" for name in LLM_PROVIDERS]],
+                #: 키가 아니라 "환경변수가 채워졌는지"만 알린다. 값은 절대 내보내지 않는다(N-13).
+                "provider_ready": {
+                    name: bool(os.environ.get(base_env) and os.environ.get(key_env))
+                    for name, (base_env, key_env) in PROVIDER_ENV.items()
+                },
+            },
             "web_ui": served_web,
         }
 
     @app.post("/matches", status_code=201)
     def create_match(request: MatchRequest) -> dict[str, Any]:
         try:
-            runtime = registry.create(request)
+            config = apply_agent_selectors(request, blue=request.blue_agent, red=request.red_agent)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            runtime = registry.create(config)
+        except MatchConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if request.auto_start:

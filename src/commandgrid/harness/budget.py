@@ -15,15 +15,25 @@ SIDES: tuple[Side, ...] = ("BLUE", "RED")
 
 @dataclass(frozen=True)
 class PriceCard:
-    """1,000토큰당 단가(1/1000 USD). 모델 이름은 설정에만 있고 코드에는 없다(D-4)."""
+    """1,000토큰당 단가(1/1000 USD). 모델 이름은 설정에만 있고 코드에는 없다(D-4).
+
+    `usd_milli_per_1k_in_cached`가 있으면 prompt caching으로 맞힌 입력 토큰에 그 단가를 쓴다.
+    None이면 캐시 할인이 없는 제공자로 보고 전부 일반 입력 단가로 계산한다.
+    """
 
     usd_milli_per_1k_in: int = 0
     usd_milli_per_1k_out: int = 0
+    usd_milli_per_1k_in_cached: int | None = None
 
-    def cost_milli(self, *, tokens_in: int, tokens_out: int) -> int:
-        return (
-            tokens_in * self.usd_milli_per_1k_in + tokens_out * self.usd_milli_per_1k_out
-        ) // 1000
+    def cost_milli(self, *, tokens_in: int, tokens_out: int, cached_tokens_in: int = 0) -> int:
+        cached = min(max(0, cached_tokens_in), tokens_in)
+        if self.usd_milli_per_1k_in_cached is None or cached == 0:
+            input_milli = tokens_in * self.usd_milli_per_1k_in
+        else:
+            input_milli = (tokens_in - cached) * self.usd_milli_per_1k_in + (
+                cached * self.usd_milli_per_1k_in_cached
+            )
+        return (input_milli + tokens_out * self.usd_milli_per_1k_out) // 1000
 
 
 class BudgetTracker:
@@ -58,12 +68,28 @@ class BudgetTracker:
             self._mark_exhausted(side, reason)
         return reason
 
-    def charge(self, side: Side, *, tokens_in: int = 0, tokens_out: int = 0) -> BudgetUsage:
+    def charge(
+        self,
+        side: Side,
+        *,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        cached_tokens_in: int = 0,
+        latency_ms: int = 0,
+        orders_dropped: int = 0,
+        retries: int = 0,
+    ) -> BudgetUsage:
         """호출 1회를 계상한다. 상한이 없어도 기록은 남긴다."""
         usage = self._usage[side].add(
             tokens_in=tokens_in,
             tokens_out=tokens_out,
-            cost_milli=self._price.cost_milli(tokens_in=tokens_in, tokens_out=tokens_out),
+            cached_tokens_in=cached_tokens_in,
+            cost_milli=self._price.cost_milli(
+                tokens_in=tokens_in, tokens_out=tokens_out, cached_tokens_in=cached_tokens_in
+            ),
+            latency_ms=latency_ms,
+            orders_dropped=orders_dropped,
+            retries=retries,
         )
         self._usage[side] = usage
         return usage
