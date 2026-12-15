@@ -1,6 +1,6 @@
 # Evals 리포트 - t0-smoke
 
-> 증거 등급 **`[T0]`** · 프로토콜 v1 · 생성 2026-12-15T09:41:23+00:00 · 커밋 `6e1dd04cd38e0efaf8a3db0f1ac9f867360b7bca`
+> 증거 등급 **`[T0]`** · 프로토콜 v1 · 생성 2026-12-15T23:42:51+00:00 · 커밋 `9104546fa8f468518dd7b908c2b3c4ac2bf29823`
 
 ## 1. 요약
 
@@ -16,7 +16,7 @@
 | 실 모델 호출 | 아니오 |
 | 예산 상한 / 지출 | - / 0.0000 USD |
 | 매치 수 (실제 실행) | 20 |
-| 벽시계 | 156.1 초 |
+| 벽시계 | 83.6 초 |
 
 ### 표준 비교표
 
@@ -34,10 +34,10 @@
 
 | 지표 | 값 | 정의 |
 |---|---|---|
-| 평균 종료 틱 | 4521.6 (min 4289, max 4868) | 매치가 끝난 틱 |
-| `order_validity` | 0.649 (min 0.611) | 수락 / 발행 |
+| 평균 종료 틱 | 5133.4 (min 4290, max 6421) | 매치가 끝난 틱 |
+| `order_validity` | 0.637 (min 0.549) | 수락 / 발행 |
 | `msr_uptime` BLUE / RED | 1.000 / 1.000 | 보급선 유지 틱 비율 |
-| `comms_severing_events` | 204.6/매치 (합계 2046) | 두절 이벤트 수 |
+| `comms_severing_events` | 116.4/매치 (합계 1164) | 두절 이벤트 수 |
 | `comms_resilience` | - | 미측정(이벤트에 부대 ID 없음) |
 | `friendly_fire_rate` | - | 미측정(엔진에 오사 피해 경로 없음) |
 | 인간 명령 / `override_alignment` | 0 / - | 지원이 100틱 내 온 개입 비율 |
@@ -51,33 +51,33 @@
 
 | 매치 | 시드 | A 좌석 | 승자 | 틱 | `order_validity` | 토큰 in | 비용 |
 |---|---|---|---|---|---|---|---|
-| `m-07-rb-vs-rb-b` | 7 | BLUE | rulebot | 4,292 | 0.674 | 0 | 0.0000 |
-| `m-07-rb-vs-rb-r` | 7 | RED | rulebot | 4,292 | 0.674 | 0 | 0.0000 |
-| `m-08-rb-vs-rb-b` | 8 | BLUE | rulebot | 4,868 | 0.611 | 0 | 0.0000 |
-| `m-08-rb-vs-rb-r` | 8 | RED | rulebot | 4,868 | 0.611 | 0 | 0.0000 |
-| `m-09-rb-vs-rb-b` | 9 | BLUE | rulebot | 4,294 | 0.674 | 0 | 0.0000 |
-| `m-09-rb-vs-rb-r` | 9 | RED | rulebot | 4,294 | 0.674 | 0 | 0.0000 |
-| `m-10-rb-vs-rb-b` | 10 | BLUE | rulebot | 4,865 | 0.612 | 0 | 0.0000 |
-| `m-10-rb-vs-rb-r` | 10 | RED | rulebot | 4,865 | 0.612 | 0 | 0.0000 |
-| `m-11-rb-vs-rb-b` | 11 | BLUE | rulebot | 4,289 | 0.677 | 0 | 0.0000 |
-| `m-11-rb-vs-rb-r` | 11 | RED | rulebot | 4,289 | 0.677 | 0 | 0.0000 |
+| `m-07-rb-vs-rb-b` | 7 | BLUE | rulebot | 4,293 | 0.685 | 0 | 0.0000 |
+| `m-07-rb-vs-rb-r` | 7 | RED | rulebot | 4,293 | 0.685 | 0 | 0.0000 |
+| `m-08-rb-vs-rb-b` | 8 | BLUE | rulebot | 6,421 | 0.582 | 0 | 0.0000 |
+| `m-08-rb-vs-rb-r` | 8 | RED | rulebot | 6,421 | 0.582 | 0 | 0.0000 |
+| `m-09-rb-vs-rb-b` | 9 | BLUE | rulebot | 4,291 | 0.685 | 0 | 0.0000 |
+| `m-09-rb-vs-rb-r` | 9 | RED | rulebot | 4,291 | 0.685 | 0 | 0.0000 |
+| `m-10-rb-vs-rb-b` | 10 | BLUE | rulebot | 6,372 | 0.549 | 0 | 0.0000 |
+| `m-10-rb-vs-rb-r` | 10 | RED | rulebot | 6,372 | 0.549 | 0 | 0.0000 |
+| `m-11-rb-vs-rb-b` | 11 | BLUE | rulebot | 4,290 | 0.684 | 0 | 0.0000 |
+| `m-11-rb-vs-rb-r` | 11 | RED | rulebot | 4,290 | 0.684 | 0 | 0.0000 |
 
 ### `rb-vs-rb-human` - `rulebot` vs `rulebot`
 
 - n = 10 · 시드 7-11 · 스왑 예 · 인간 트랙 scripted
-- 승: A 3 · B 3 · 무 4 · 좌석 BLUE 6 / RED 0
-- **자기 대전** — A/B 승률 비교는 무의미하다. 좌석 BLUE 승률 0.80가 이 표의 값어치다(지형·선공 편향).
+- 승: A 5 · B 5 · 무 0 · 좌석 BLUE 10 / RED 0
+- **자기 대전** — A/B 승률 비교는 무의미하다. 좌석 BLUE 승률 1.00가 이 표의 값어치다(지형·선공 편향).
 
 | 지표 | 값 | 정의 |
 |---|---|---|
-| 평균 종료 틱 | 13682.2 (min 4801, max 27000) | 매치가 끝난 틱 |
-| `order_validity` | 0.506 (min 0.274) | 수락 / 발행 |
+| 평균 종료 틱 | 5181.0 (min 4677, max 6332) | 매치가 끝난 틱 |
+| `order_validity` | 0.635 (min 0.560) | 수락 / 발행 |
 | `msr_uptime` BLUE / RED | 1.000 / 1.000 | 보급선 유지 틱 비율 |
-| `comms_severing_events` | 181.8/매치 (합계 1818) | 두절 이벤트 수 |
+| `comms_severing_events` | 126.0/매치 (합계 1260) | 두절 이벤트 수 |
 | `comms_resilience` | - | 미측정(이벤트에 부대 ID 없음) |
 | `friendly_fire_rate` | - | 미측정(엔진에 오사 피해 경로 없음) |
 | 인간 명령 / `override_alignment` | 20 / 1.000 | 지원이 100틱 내 온 개입 비율 |
-| `override_support_latency` p50 | 3000.0 ms | 개입→지원 명령(매치별 p50의 평균) |
+| `override_support_latency` p50 | 4500.0 ms | 개입→지원 명령(매치별 p50의 평균) |
 | `decision_latency_p95` | - ms | 관측→명령 도착 p95(진영 중 최악) |
 | `model_latency_ms_avg` | - ms | 호출당 평균 |
 | 토큰 in / out | 0 / 0 | 진영 합계 |
@@ -87,16 +87,16 @@
 
 | 매치 | 시드 | A 좌석 | 승자 | 틱 | `order_validity` | 토큰 in | 비용 |
 |---|---|---|---|---|---|---|---|
-| `m-07-rb-vs-rb-human-b` | 7 | BLUE | rulebot | 4,801 | 0.645 | 0 | 0.0000 |
-| `m-07-rb-vs-rb-human-r` | 7 | RED | rulebot | 4,801 | 0.645 | 0 | 0.0000 |
-| `m-08-rb-vs-rb-human-b` | 8 | BLUE | 무승부 | 27,000 | 0.321 | 0 | 0.0000 |
-| `m-08-rb-vs-rb-human-r` | 8 | RED | 무승부 | 27,000 | 0.321 | 0 | 0.0000 |
-| `m-09-rb-vs-rb-human-b` | 9 | BLUE | rulebot | 4,803 | 0.645 | 0 | 0.0000 |
-| `m-09-rb-vs-rb-human-r` | 9 | RED | rulebot | 4,803 | 0.645 | 0 | 0.0000 |
-| `m-10-rb-vs-rb-human-b` | 10 | BLUE | 무승부 | 27,000 | 0.274 | 0 | 0.0000 |
-| `m-10-rb-vs-rb-human-r` | 10 | RED | 무승부 | 27,000 | 0.274 | 0 | 0.0000 |
-| `m-11-rb-vs-rb-human-b` | 11 | BLUE | rulebot | 4,807 | 0.645 | 0 | 0.0000 |
-| `m-11-rb-vs-rb-human-r` | 11 | RED | rulebot | 4,807 | 0.645 | 0 | 0.0000 |
+| `m-07-rb-vs-rb-human-b` | 7 | BLUE | rulebot | 4,688 | 0.661 | 0 | 0.0000 |
+| `m-07-rb-vs-rb-human-r` | 7 | RED | rulebot | 4,688 | 0.661 | 0 | 0.0000 |
+| `m-08-rb-vs-rb-human-b` | 8 | BLUE | rulebot | 5,517 | 0.633 | 0 | 0.0000 |
+| `m-08-rb-vs-rb-human-r` | 8 | RED | rulebot | 5,517 | 0.633 | 0 | 0.0000 |
+| `m-09-rb-vs-rb-human-b` | 9 | BLUE | rulebot | 4,677 | 0.661 | 0 | 0.0000 |
+| `m-09-rb-vs-rb-human-r` | 9 | RED | rulebot | 4,677 | 0.661 | 0 | 0.0000 |
+| `m-10-rb-vs-rb-human-b` | 10 | BLUE | rulebot | 6,332 | 0.560 | 0 | 0.0000 |
+| `m-10-rb-vs-rb-human-r` | 10 | RED | rulebot | 6,332 | 0.560 | 0 | 0.0000 |
+| `m-11-rb-vs-rb-human-b` | 11 | BLUE | rulebot | 4,691 | 0.661 | 0 | 0.0000 |
+| `m-11-rb-vs-rb-human-r` | 11 | RED | rulebot | 4,691 | 0.661 | 0 | 0.0000 |
 
 인간 트랙(대역):
 
@@ -123,9 +123,9 @@
 
 ## 3. 장면
 
-- `m-07-rb-vs-rb-b` 틱 4291 · `OBJECTIVE_CHANGED` · match ended 5:0 (annihilation) → `uv run cg replay serve runs/m-07-rb-vs-rb-b`
-- `m-07-rb-vs-rb-human-b` 틱 4800 · `OBJECTIVE_CHANGED` · match ended 5:0 (annihilation) → `uv run cg replay serve runs/m-07-rb-vs-rb-human-b`
-- `m-07-rb-vs-rb-human-r` 틱 4800 · `OBJECTIVE_CHANGED` · match ended 5:0 (annihilation) → `uv run cg replay serve runs/m-07-rb-vs-rb-human-r`
+- `m-07-rb-vs-rb-b` 틱 4292 · `OBJECTIVE_CHANGED` · match ended 0:0 (annihilation) → `uv run cg replay serve runs/m-07-rb-vs-rb-b`
+- `m-07-rb-vs-rb-human-b` 틱 4687 · `OBJECTIVE_CHANGED` · match ended 5:0 (annihilation) → `uv run cg replay serve runs/m-07-rb-vs-rb-human-b`
+- `m-07-rb-vs-rb-human-r` 틱 4687 · `OBJECTIVE_CHANGED` · match ended 5:0 (annihilation) → `uv run cg replay serve runs/m-07-rb-vs-rb-human-r`
 
 ## 4. 한계
 
