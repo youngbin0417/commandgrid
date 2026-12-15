@@ -54,6 +54,7 @@ from ..harness.runner import (
     base_url_env_names,
     model_env_names,
 )
+from ..harness.seat import SEAT_MODES
 from . import human_api, map_api, replay_api, static, ws
 
 MatchStatus = Literal["created", "running", "paused", "finished", "stopped"]
@@ -274,8 +275,10 @@ def create_app(
                 "speed": defaults.speed,
                 "pacing_ms": defaults.pacing_ms,
                 "record": defaults.record,
+                "seat_mode": defaults.seat_mode,
                 "auto_start": True,
             },
+            "seat_modes": list(SEAT_MODES),
             "speed_range": {"min": 0.0, "max": MAX_SPEED, "accelerated": 0.0},
             "agents": {
                 "adapters": ["rulebot", "llm"],

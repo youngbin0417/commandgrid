@@ -32,6 +32,7 @@ from ..core.ids import PROTOCOL_VERSION, Side
 from ..core.snapshot import Role, build_snapshot
 from ..harness.artifacts import ArtifactStore
 from ..harness.replay import ReplayPlayer
+from ..harness.seat import c2_seat
 from . import map_api, replay_api, static, ws
 
 #: 재생 배속 허용 범위. 라이브 매치는 8배속까지이고, 리플레이는 느린 쪽도 허용한다.
@@ -97,6 +98,10 @@ def create_replay_app(
 ) -> FastAPI:
     """저장된 런 하나를 서빙하는 앱. `store`는 `runs/{id}`를 가리킨다."""
     player = ReplayPlayer(store)
+    #: 그 교전의 좌석 모드(N-27). 라이브와 같은 좌석 스펙으로 관측을 보여 주려 매니페스트를 읽는다.
+    seat_mode = (
+        store.read_json("manifest.json").get("seat_mode") if store.exists("manifest.json") else None
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -145,7 +150,10 @@ def create_replay_app(
         formation_id: str | None = None,
     ) -> dict[str, Any]:
         """그 틱에 지휘관이 본 것 — 사령관 의도·허용 명령(웹 사이드 패널)."""
-        snapshot = build_snapshot(player.world_at(tick), side, role, formation_id=formation_id)
+        world = player.world_at(tick)
+        if seat_mode == "c2" and role == "COMMANDER":
+            return c2_seat(side).snapshot(world).model_dump(mode="json")
+        snapshot = build_snapshot(world, side, role, formation_id=formation_id)
         return snapshot.model_dump(mode="json")
 
     @app.get("/replay/events")

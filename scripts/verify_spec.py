@@ -56,6 +56,8 @@ RUNTIME_MODULES = frozenset(
         "commandgrid/harness/router.py",
         "commandgrid/harness/runner.py",
         "commandgrid/harness/scheduler.py",
+        "commandgrid/harness/seat.py",
+        "commandgrid/harness/fallback.py",
         "commandgrid/evals/matrix.py",
         "commandgrid/evals/gate.py",
         "commandgrid/evals/metrics.py",

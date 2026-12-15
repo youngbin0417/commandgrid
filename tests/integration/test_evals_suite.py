@@ -32,12 +32,12 @@ def stub() -> Iterator[StubOpenAI]:
 
 
 def _reply_for_request(request: dict[str, Any]) -> dict[str, Any]:
-    """부대장 관측이면 자기 첫 부대에 `hold`, 그 외에는 빈 배열."""
+    """관측을 받은 좌석이면 자기 첫 유닛에 `hold` — 좌석 모드와 무관하게 같은 규칙이다."""
     try:
         payload = json.loads(request["messages"][1]["content"])
     except (KeyError, IndexError, json.JSONDecodeError):
         return chat_completion('{"orders": []}')
-    if payload.get("role") != "BATTALION" or not payload.get("own_units"):
+    if not payload.get("own_units"):
         return chat_completion('{"orders": []}')
     unit_id = payload["own_units"][0]["unit_id"]
     return chat_completion(json.dumps({"orders": [{"kind": "hold", "unit_id": unit_id}]}))
@@ -178,12 +178,10 @@ def test_swap_really_puts_a_on_both_seats(stub: StubOpenAI, tmp_path: Path) -> N
         manifest = json.loads(
             (tmp_path / "runs" / row.match_id / "manifest.json").read_text(encoding="utf-8")
         )
-        kinds[row.match_id] = {
-            agent["side"]: agent["kind"]
-            for agent in manifest["agents"]
-            if agent["role"] == "BATTALION"
-        }
+        # 기본 좌석(c2)은 진영당 1개이므로 진영→어댑터 종류가 그대로 읽힌다(N-27).
+        kinds[row.match_id] = {agent["side"]: agent["kind"] for agent in manifest["agents"]}
     blue_seat, red_seat = result.rows[0].match_id, result.rows[1].match_id
+    assert set(kinds[blue_seat]) == {"BLUE", "RED"}, "기본 좌석은 진영당 1개다"
     assert kinds[blue_seat]["BLUE"] == "LLM" and kinds[blue_seat]["RED"] == "RULE_BOT"
     assert kinds[red_seat]["BLUE"] == "RULE_BOT" and kinds[red_seat]["RED"] == "LLM"
 

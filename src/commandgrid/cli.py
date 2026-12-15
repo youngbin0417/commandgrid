@@ -22,14 +22,17 @@ from .harness.artifacts import ArtifactStore, render_report
 from .harness.replay import verify_replay
 from .harness.runner import (
     BLUE,
+    DEFAULT_BATTALION,
     RED,
     SCENE_KINDS,
     MatchConfig,
     MatchConfigError,
     MatchRunner,
+    agent_spec_for,
     apply_agent_selectors,
     merge_agent_spec,
 )
+from .harness.seat import seats_for
 from .server.app import create_app
 from .server.replay_app import create_replay_app
 from .server.static import web_dist_path
@@ -69,6 +72,7 @@ def _apply_agent_options(
     red_commander: str | None,
     red_battalion: str | None,
     scheduler_mode: str | None,
+    seat_mode: str | None = None,
 ) -> MatchConfig:
     """CLI 선택자를 설정에 입힌다. 선택자가 잘못되면 `BadParameter`로 바꾸지 않고 그대로 올린다."""
     updated = apply_agent_selectors(config, blue=blue, red=red)
@@ -94,7 +98,19 @@ def _apply_agent_options(
     updates: dict[str, Any] = {"sides": sides}
     if scheduler_mode is not None:
         updates["scheduler_mode"] = scheduler_mode
+    if seat_mode is not None:
+        updates["seat_mode"] = seat_mode
     return updated.model_copy(update=updates)
+
+
+def _seat_labels(config: MatchConfig, side: Side) -> str:
+    """진영 하나의 좌석을 한 줄로 — 좌석이 하나뿐이라는 사실이 출력에 드러난다(N-27)."""
+    seats = seats_for(side, config.seat_mode, formation_id=None)
+    labels = []
+    for seat in seats:
+        spec = agent_spec_for(config.sides[side], seat)
+        labels.append(f"{seat.seat_id}({_agent_label(spec)}, {seat.cadence_ticks}틱)")
+    return ", ".join(labels)
 
 
 def _agent_label(spec: Any) -> str:
@@ -121,6 +137,13 @@ def match_new(
         typer.Option("--blue-agent", help="BLUE 어댑터 선택자(rulebot | llm[:MODEL][@BASE_URL])"),
     ] = None,
     red_agent: Annotated[str | None, typer.Option("--red-agent", help="RED 어댑터 선택자")] = None,
+    seat_mode: Annotated[
+        str | None,
+        typer.Option(
+            "--seat-mode",
+            help="c2 = 진영당 TOC-C2 1좌석(기본) | legacy = 3좌석 대조군",
+        ),
+    ] = None,
 ) -> None:
     """설정을 검증하고 매치를 만들기만 한다(실행하지 않는다)."""
     cfg = _apply_agent_options(
@@ -132,6 +155,7 @@ def match_new(
         red_commander=None,
         red_battalion=None,
         scheduler_mode=None,
+        seat_mode=seat_mode,
     )
     world = cfg.to_world()
     typer.echo(f"match_id            {world.match_id}")
@@ -144,11 +168,14 @@ def match_new(
     typer.echo(f"objectives          {', '.join(o.objective_id for o in world.objectives)}")
     typer.echo(f"static_context_id   {world.static_context_id()}")
     typer.echo(f"initial_state_hash  {world.state_hash()}")
+    typer.echo(f"seat_mode           {cfg.seat_mode}")
     for side in (BLUE, RED):
-        side_spec = cfg.sides[side]
+        typer.echo(f"seats {side:<12} {_seat_labels(cfg, side)}")
+    if cfg.seat_mode == "c2" and any(
+        cfg.sides[side].battalion != DEFAULT_BATTALION for side in (BLUE, RED)
+    ):
         typer.echo(
-            f"agent {side:<11} commander={_agent_label(side_spec.commander)} "
-            f"battalion={_agent_label(side_spec.battalion)}"
+            "  (c2 좌석 모드: [side.*].battalion 설정은 쓰지 않는다 — 대조군은 --seat-mode legacy)"
         )
 
 
@@ -198,6 +225,13 @@ def match_run(
             "--scheduler-mode", help="inline | threaded (LLM이 있으면 threaded가 강제된다)"
         ),
     ] = None,
+    seat_mode: Annotated[
+        str | None,
+        typer.Option(
+            "--seat-mode",
+            help="c2 = 진영당 TOC-C2 1좌석(기본) | legacy = 3좌석 대조군",
+        ),
+    ] = None,
 ) -> None:
     """헤드리스로 매치를 돌리고 `runs/{match_id}/`에 아티팩트를 남긴다."""
     cfg = _apply_agent_options(
@@ -209,6 +243,7 @@ def match_run(
         red_commander=red_commander_agent,
         red_battalion=red_battalion_agent,
         scheduler_mode=scheduler_mode,
+        seat_mode=seat_mode,
     )
     overrides: dict[str, Any] = {}
     if seed is not None:

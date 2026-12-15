@@ -5,12 +5,36 @@ from __future__ import annotations
 from .artifacts import ArtifactStore, render_report
 from .budget import BudgetTracker, PriceCard
 from .clock import TickClock
+from .fallback import FALLBACK_STREAK_THRESHOLD, fallback_orders
 from .replay import ReplayVerification, verify_replay
 from .router import DeliveryQueue, OrderRouter
 from .runner import MatchConfig, MatchResult, MatchRunner, MatchStateError
 from .scheduler import AgentScheduler, AgentSlot, Decision
+from .seat import (
+    C2_CADENCE_TICKS,
+    C2_DEADLINE_MS,
+    C2_MAX_ORDERS,
+    C2_ORDERS,
+    C2_SEAT_NAME,
+    C2_VALID_TICKS,
+    DEFAULT_SEAT_MODE,
+    SeatMode,
+    SeatSpec,
+    c2_seat,
+    legacy_seats,
+    scheduled_calls,
+    seats_for,
+)
 
 __all__ = [
+    "C2_CADENCE_TICKS",
+    "C2_DEADLINE_MS",
+    "C2_MAX_ORDERS",
+    "C2_ORDERS",
+    "C2_SEAT_NAME",
+    "C2_VALID_TICKS",
+    "DEFAULT_SEAT_MODE",
+    "FALLBACK_STREAK_THRESHOLD",
     "AgentScheduler",
     "AgentSlot",
     "ArtifactStore",
@@ -24,7 +48,14 @@ __all__ = [
     "OrderRouter",
     "PriceCard",
     "ReplayVerification",
+    "SeatMode",
+    "SeatSpec",
     "TickClock",
+    "c2_seat",
+    "fallback_orders",
+    "legacy_seats",
     "render_report",
+    "scheduled_calls",
+    "seats_for",
     "verify_replay",
 ]

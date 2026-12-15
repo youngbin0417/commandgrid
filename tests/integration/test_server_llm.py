@@ -27,7 +27,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 def _reply_for_request(request: dict[str, Any]) -> dict[str, Any]:
     payload = json.loads(request["messages"][1]["content"])
     units = payload.get("own_units") or []
-    if payload.get("role") != "BATTALION" or not units:
+    if not units:
         return chat_completion('{"orders": []}')
     unit_id = units[0]["unit_id"]
     return chat_completion(
