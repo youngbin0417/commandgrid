@@ -3359,6 +3359,7 @@ OpenRouter·사내 vLLM·Ollama를 **같은 코드**로 부른다(D-4). 새 모�
 | 사용량 | `prompt_tokens`·`completion_tokens`·`prompt_tokens_details.cached_tokens`를 `CallUsage`로 넘긴다 |
 | 예산 | `BudgetUsage`에 토큰·캐시 토큰·비용·지연·폐기·재시도를 기록한다(D-7) |
 | 비밀 | 키는 생성자로만 받고, `AgentDescriptor.endpoint_host`에는 **호스트만** 남긴다(N-13) |
+| 언어 | 프롬프트·규칙·사고는 **영어**, 스냅샷의 지명·고유명사는 **한국어 그대로** 둔다(D-8, 부록 C) |
 
 **압축 스키마**: Order 판별 유니온의 JSON Schema는 17 KB(≈4.4k 토큰)로 §3.7 예산을 넘는다.
 그래서 모델이 실제로 채우는 필드만 적은 `ORDER_SCHEMA_HINT`(≈200 토큰)를 프롬프트에 넣고,
