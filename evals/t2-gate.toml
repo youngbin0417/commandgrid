@@ -1,0 +1,39 @@
+# `[T2]` 실측 게이트 — 실 모델 1종 vs 룰봇, 아주 짧게(예산 아주 작게).
+#
+# 이 파일에는 **모델 이름·엔드포인트·키가 없다**. `llm`은 "OpenAI 호환 엔드포인트"라는 뜻이고,
+# 값은 환경변수가 고른다(D-4): `CG_LLM_BASE_URL`, `CG_LLM_API_KEY`, `CG_LLM_MODEL`
+# (또는 진영별 `CG_BLUE_LLM_*`).
+#
+# 실행 (실측은 플래그 + 상한이 없으면 코드가 거부한다 — AGENTS §6.5):
+#   set -a && . ./.env && set +a
+#   CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
+#     --out runs/evals/t2 --runs-dir runs/evals/t2/runs
+#
+# 60~100틱은 **게이트 동작 확인용**이다. 45분 경기의 승률 주장이 아니다(리포트 4절에 적힌다).
+[suite]
+id = "t2-gate"
+scenario = "sc-east-coast-01"
+seeds = "7-8"           # n = 2 시드 × 2 좌석 = 4판
+ticks = 80
+beachhead_ticks = 40
+swap = true
+record = true
+speed = 1               # LLM은 실시간 배속이어야 데드라인이 벽시계에 존재한다
+# 부대장 스냅샷은 10틱 동안만 유효하다(§4.9). 페이싱 400 ms면 실제 응답 시간 4초다.
+pacing_ms = 400
+timeout_ms = 4000
+real = true
+evidence = "T2"
+
+[budget]
+max_usd = 0.08
+#: 단가는 1/1000 USD 정수다. `cost_usd_milli`가 정수 밀리달러라 싼 모델은 **상한 단가**를 쓴다
+#: (여기서는 1 milli/1k ≈ $1/M). 실제 지출은 이 값 이하이고, 토큰 수는 리포트에 그대로 남는다.
+price_usd_milli_per_1k_in = 1
+price_usd_milli_per_1k_out = 1
+max_calls_per_side = 40
+
+[[matchup]]
+name = "llm-vs-rulebot"
+blue = "llm"
+red = "rulebot"

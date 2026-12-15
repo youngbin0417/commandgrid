@@ -95,8 +95,10 @@
       <form method="dialog" id="new-match-form">
         <h2>새 매치</h2>
         <label>시나리오 <select id="new-scenario"></select></label>
-        <label>BLUE 어댑터 <input id="new-blue-agent" list="agent-selectors" value="rulebot" /></label>
-        <label>RED 어댑터 <input id="new-red-agent" list="agent-selectors" value="rulebot" /></label>
+        <label>BLUE 어댑터 <input id="new-blue-agent" list="agent-selectors" value="rulebot"
+            placeholder="rulebot | llm:MODEL[@BASE_URL]" /></label>
+        <label>RED 어댑터 <input id="new-red-agent" list="agent-selectors" value="rulebot"
+            placeholder="rulebot | llm:MODEL[@BASE_URL]" /></label>
         <datalist id="agent-selectors"></datalist>
         <label>시드 <input id="new-seed" type="number" min="0" step="1" value="7" /></label>
         <label>제한 틱 <input id="new-ticks" type="number" min="1" step="100" value="27000" /></label>

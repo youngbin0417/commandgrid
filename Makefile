@@ -29,4 +29,11 @@ web-dev: ## Vite 개발 서버(프록시: match serve 8080 / replay serve 8081)
 evals: ## P1-8 밸런스 게이트 (룰봇 n=20)
 	uv run python scripts/run_balance_gate.py 20 27000
 
-.PHONY: check lint typecheck test spec-check web web-dev evals
+evals-t0: ## Phase 3 Evals T0 스위트 (룰봇 + 스크립트 인간, LLM 없음) → evals/report.*
+	uv run cg eval run --matrix evals/smoke.toml --out evals --runs-dir runs/evals/t0
+
+evals-t2: ## Phase 3 [T2] 실측 게이트 (CG_ALLOW_REAL=1 + CG_MAX_USD 필요, 비용 발생)
+	CG_ALLOW_REAL=1 CG_MAX_USD=$${CG_MAX_USD:-0.08} uv run cg eval run --matrix evals/t2-gate.toml \
+		--out runs/evals/t2 --runs-dir runs/evals/t2/runs
+
+.PHONY: check lint typecheck test spec-check web web-dev evals evals-t0 evals-t2

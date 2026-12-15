@@ -13,7 +13,7 @@ import re
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +22,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..agents import OpenAICompatibleAdapter, RuleBotAdapter
-from ..agents.llm import DEFAULT_API_KEY_ENV, LLMSettings
+from ..agents.llm import LLMSettings
 from ..core.agents import AgentAdapter, AgentQuota, AsyncAgentAdapter, BudgetUsage
 from ..core.ids import PROTOCOL_VERSION, TICK_MS, Side, UnitId
 from ..core.orders import Order, parse_order, target_unit_id
@@ -44,21 +44,24 @@ SCENARIOS: dict[str, Callable[..., WorldState]] = {
 DEFAULT_CADENCES: dict[Role, int] = {"COMMANDER": 150, "BATTALION": 30, "SORTIE": 50}
 #: SPEC §3.6 응답 데드라인(ms). 설정이 없을 때 LLM 타임아웃 기본값이다.
 DEFAULT_DEADLINES_MS: dict[Role, int] = {"COMMANDER": 4000, "BATTALION": 1500, "SORTIE": 1500}
-#: 제공자 선택자(`deepseek:model`)가 읽을 환경변수 **이름**만 둔다. URL·키는 코드에 없다(N-13).
-PROVIDER_ENV: dict[str, tuple[str, str]] = {
-    "openai": ("OPENAI_BASE_URL", "OPENAI_API_KEY"),
-    "deepseek": ("CG_DEEPSEEK_BASE_URL", "CG_DEEPSEEK_API_KEY"),
-    "muse": ("CG_MUSE_BASE_URL", "CG_MUSE_API_KEY"),
-    "openrouter": ("CG_OPENROUTER_BASE_URL", "CG_OPENROUTER_API_KEY"),
-    "vllm": ("CG_VLLM_BASE_URL", "CG_VLLM_API_KEY"),
-    "ollama": ("CG_OLLAMA_BASE_URL", "CG_OLLAMA_API_KEY"),
-}
-LLM_PROVIDERS: tuple[str, ...] = tuple(sorted(PROVIDER_ENV))
+#: 모델 엔드포인트를 읽을 환경변수의 **이름**만 둔다. URL·키·제공자 이름은 코드에 없다
+#: (D-4, N-13). 선택자는 `rulebot` 또는 `llm[:MODEL][@BASE_URL]` 하나뿐이다 — 제공자별 분기는
+#: 없다. OpenAI 호환이면 무엇이든 같은 코드로 부른다.
+DEFAULT_BASE_URL_ENV: str = "CG_LLM_BASE_URL"
+DEFAULT_API_KEY_ENV: str = "CG_LLM_API_KEY"
+DEFAULT_MODEL_ENV: str = "CG_LLM_MODEL"
+#: OpenAI SDK가 이미 읽는 이름들 — 있으면 마지막 폴백으로 쓴다.
+FALLBACK_BASE_URL_ENVS: tuple[str, ...] = ("OPENAI_BASE_URL",)
+FALLBACK_API_KEY_ENVS: tuple[str, ...] = ("OPENAI_API_KEY",)
+#: 진영별 분리 이름. `CG_BLUE_LLM_BASE_URL`처럼 진영 접두사가 붙는다.
+SIDE_ENV_TEMPLATE: str = "CG_{side}_LLM_{kind}"
 BLUE: Side = "BLUE"
 RED: Side = "RED"
 #: 인간 명령 자동 만료(H-6): 30초 = 300틱.
 HUMAN_ORDER_TICKS: int = 300
 SCENE_LIMIT: int = 6
+#: 틱이 끝난 뒤 호출되는 훅. Evals의 인간 트랙(스크립트 파일럿)이 같은 경로로 개입한다.
+TickHook = Callable[["MatchRunner"], None]
 SCENE_KINDS = frozenset(
     {
         "LOSS",
@@ -92,7 +95,7 @@ class AgentSpec(BaseModel):
 
     adapter: Literal["rulebot", "llm"] = "rulebot"
     model: str | None = None
-    #: 엔드포인트를 직접 줄 때(로컬 vLLM·Ollama). 매니페스트에는 호스트만 남는다.
+    #: 엔드포인트를 직접 줄 때(로컬 서버). 매니페스트에는 호스트만 남는다.
     base_url: str | None = None
     #: 엔드포인트를 환경변수에서 읽을 때. **이름만** 담는다.
     base_url_env: str | None = None
@@ -236,6 +239,20 @@ def default_match_id(scenario: str, seed: int) -> str:
     return f"m-s{seed}-{scenario.removeprefix('sc-')}"
 
 
+def percentile(values: Sequence[int | float], q: float) -> float:
+    """백분위(선형 보간). 값이 없으면 0.0 — 호출자가 빈 표본을 따로 다룬다."""
+    if not values:
+        return 0.0
+    ordered = sorted(float(value) for value in values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * min(100.0, max(0.0, q)) / 100.0
+    low = int(position)
+    high = min(low + 1, len(ordered) - 1)
+    fraction = position - low
+    return ordered[low] + (ordered[high] - ordered[low]) * fraction
+
+
 def _uses_llm(config: MatchConfig) -> bool:
     return any(
         spec.commander.adapter == "llm" or spec.battalion.adapter == "llm"
@@ -264,23 +281,20 @@ def build_agent(side: Side, spec: AgentSpec, *, role: Role) -> AgentAdapter | As
     """설정 → 어댑터. `rulebot`은 0토큰, `llm`은 OpenAI 호환 엔드포인트다(D-4)."""
     if spec.adapter == "rulebot":
         return RuleBotAdapter(side, agent_id=f"rulebot-{side.lower()}-{role.lower()}")
-    base_url = _llm_base_url(spec)
+    base_url = _llm_base_url(spec, side=side)
+    model = _llm_model(spec, side=side)
     return OpenAICompatibleAdapter(
-        _llm_settings(spec, role=role, base_url=base_url),
+        _llm_settings(spec, role=role, base_url=base_url, model=model),
         side=side,
         role=role,
-        api_key=_llm_api_key(spec, base_url=base_url),
-        agent_id=_agent_id(side, role, spec.model or "model"),
+        api_key=_llm_api_key(spec, base_url=base_url, side=side),
+        agent_id=_agent_id(side, role, model),
     )
 
 
-def _llm_settings(spec: AgentSpec, *, role: Role, base_url: str | None) -> LLMSettings:
-    if not spec.model:
-        raise MatchConfigError(
-            "adapter 'llm' needs a model name (for example model = \"gpt-4o-mini\")"
-        )
+def _llm_settings(spec: AgentSpec, *, role: Role, base_url: str | None, model: str) -> LLMSettings:
     return LLMSettings(
-        model=spec.model,
+        model=model,
         base_url=base_url,
         temperature=0.2 if spec.temperature is None else spec.temperature,
         max_output_tokens=700 if spec.max_output_tokens is None else spec.max_output_tokens,
@@ -291,11 +305,37 @@ def _llm_settings(spec: AgentSpec, *, role: Role, base_url: str | None) -> LLMSe
     )
 
 
-def _llm_base_url(spec: AgentSpec) -> str | None:
-    """명시 URL > 지정한 환경변수 > 기본 환경변수 순. 없으면 SDK 기본 엔드포인트를 쓴다.
+def side_env_names(side: Side, kind: str) -> str:
+    """진영별 환경변수 이름. `kind`는 `BASE_URL` | `API_KEY` | `MODEL`."""
+    return SIDE_ENV_TEMPLATE.format(side=side.upper(), kind=kind)
 
-    `base_url_env`를 지정했는데 그 변수가 비었으면 **설정 오류**다 — 조용히 다른 엔드포인트로
-    보내면 401만 쌓이고 원인은 안 보인다.
+
+def base_url_env_names(side: Side) -> tuple[str, ...]:
+    """엔드포인트를 찾을 환경변수 이름을 우선순위대로. 값이 아니라 **이름**이다."""
+    return (side_env_names(side, "BASE_URL"), DEFAULT_BASE_URL_ENV, *FALLBACK_BASE_URL_ENVS)
+
+
+def api_key_env_names(side: Side) -> tuple[str, ...]:
+    return (side_env_names(side, "API_KEY"), DEFAULT_API_KEY_ENV, *FALLBACK_API_KEY_ENVS)
+
+
+def model_env_names(side: Side) -> tuple[str, ...]:
+    return (side_env_names(side, "MODEL"), DEFAULT_MODEL_ENV)
+
+
+def _first_env(names: tuple[str, ...]) -> tuple[str, str] | None:
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return name, value
+    return None
+
+
+def _llm_base_url(spec: AgentSpec, *, side: Side) -> str | None:
+    """명시 URL > 지정한 환경변수 > 진영별 이름 > 공통 이름 > OpenAI 기본 이름 순.
+
+    `base_url_env`를 지정했는데 그 변수가 비었으면 **설정 오류**다 - 조용히 다른 엔드포인트로
+    보내면 401만 쌓이고 원인은 안 보인다. 없으면 SDK 기본 엔드포인트를 쓴다.
     """
     if spec.base_url:
         return spec.base_url
@@ -307,25 +347,40 @@ def _llm_base_url(spec: AgentSpec) -> str | None:
                 "in the environment (see .env.example)"
             )
         return value
-    return os.environ.get("OPENAI_BASE_URL") or None
+    found = _first_env(base_url_env_names(side))
+    return None if found is None else found[1]
 
 
-def _llm_api_key(spec: AgentSpec, *, base_url: str | None) -> str:
+def _llm_api_key(spec: AgentSpec, *, base_url: str | None, side: Side) -> str:
     """키는 환경변수에서만 읽는다.
 
-    엔드포인트를 직접 지정했으면(로컬 vLLM·Ollama 등) 키가 없어도 된다 — 그런 서버는 보통
-    인증을 쓰지 않는다. 기본 OpenAI 엔드포인트를 쓰는 경우에만 키를 요구하고, 어떤 환경변수
-    이름이 비었는지 알려 준다(값은 절대 기록하지 않는다).
+    엔드포인트를 직접 지정했으면(로컬 서버) 키가 없어도 된다 - 그런 서버는 보통 인증을 쓰지
+    않는다. 기본 엔드포인트를 쓰는 경우에만 키를 요구하고, 어떤 환경변수 **이름**을 채워야
+    하는지 알려 준다(값은 절대 기록하지 않는다).
     """
-    env_name = spec.api_key_env or DEFAULT_API_KEY_ENV
-    value = os.environ.get(env_name)
-    if value:
-        return value
+    names = (spec.api_key_env,) if spec.api_key_env else api_key_env_names(side)
+    found = _first_env(names)
+    if found is not None:
+        return found[1]
     if base_url is not None:
         return "local-endpoint"
     raise MatchConfigError(
-        f"missing API key for the llm adapter: set {env_name} in the environment "
-        "(see .env.example; values are never written to config or artifacts)"
+        "missing API key for the llm adapter: set one of "
+        f"{', '.join(names)} in the environment (see .env.example; "
+        "values are never written to config or artifacts)"
+    )
+
+
+def _llm_model(spec: AgentSpec, *, side: Side) -> str:
+    """모델 이름은 선택자 > 설정 > 진영별 환경변수 > 공통 환경변수 순."""
+    if spec.model:
+        return spec.model
+    found = _first_env(model_env_names(side))
+    if found is not None:
+        return found[1]
+    raise MatchConfigError(
+        "adapter 'llm' needs a model: pass `llm:MODEL`, set model in the config, or set "
+        f"one of {', '.join(model_env_names(side))} in the environment"
     )
 
 
@@ -336,13 +391,13 @@ def _agent_id(side: Side, role: Role, model: str) -> str:
 
 
 def parse_agent_selector(text: str) -> AgentSpec:
-    """CLI·API 선택자 → `AgentSpec`.
+    """CLI·API 선택자 → `AgentSpec`. **제공자 이름은 받지 않는다**(D-4).
 
     - `rulebot` → 룰봇
-    - `PROVIDER:MODEL` → LLM. 제공자 이름은 환경변수 접두사를 고를 뿐, URL은 코드에 없다
-      (`deepseek:deepseek-chat` → `CG_DEEPSEEK_BASE_URL`·`CG_DEEPSEEK_API_KEY`)
-    - `PROVIDER:MODEL@BASE_URL` → 엔드포인트를 직접 준다(`ollama:qwen3:8b@...`처럼 모델에 `:`가
-      있어도 동작하도록 **첫** `:`만 제공자 구분자로 본다)
+    - `llm` → LLM. 모델·엔드포인트·키는 환경변수에서 온다(`CG_LLM_MODEL`,
+      `CG_LLM_BASE_URL`, `CG_LLM_API_KEY`, 진영별 `CG_BLUE_LLM_*`/`CG_RED_LLM_*`)
+    - `llm:MODEL` → 모델만 직접 고른다(엔드포인트는 위와 같다)
+    - `llm:MODEL@BASE_URL` → 엔드포인트까지 직접 준다(모델에 `:`가 있어도 되도록 첫 `:`만 본다)
     """
     raw = text.strip()
     if not raw:
@@ -350,22 +405,18 @@ def parse_agent_selector(text: str) -> AgentSpec:
     if raw == "rulebot":
         return AgentSpec(adapter="rulebot")
     selector, _, base_url = raw.partition("@")
-    provider, sep, model = selector.partition(":")
-    if not sep or not provider.strip() or not model.strip():
+    head, sep, model = selector.partition(":")
+    if head.strip().lower() != "llm":
         raise ValueError(
-            f"bad agent selector {text!r}: use 'rulebot', 'PROVIDER:MODEL' "
-            "or 'PROVIDER:MODEL@BASE_URL'"
+            f"bad agent selector {text!r}: use 'rulebot', 'llm', 'llm:MODEL' "
+            "or 'llm:MODEL@BASE_URL' (no provider names — the endpoint is configuration)"
         )
-    base_env, key_env = PROVIDER_ENV.get(
-        provider.lower(),
-        (f"CG_{provider.upper()}_BASE_URL", f"CG_{provider.upper()}_API_KEY"),
-    )
+    if sep and not model.strip():
+        raise ValueError(f"bad agent selector {text!r}: 'llm:' needs a model after the colon")
     return AgentSpec(
         adapter="llm",
-        model=model.strip(),
+        model=model.strip() or None,
         base_url=base_url.strip() or None,
-        base_url_env=None if base_url.strip() else base_env,
-        api_key_env=None if base_url.strip() else key_env,
     )
 
 
@@ -378,7 +429,6 @@ def merge_agent_spec(current: AgentSpec, selector: str) -> AgentSpec:
     updates["cadence_ticks"] = current.cadence_ticks
     if parsed.base_url is not None:
         updates["base_url_env"] = None
-        updates["api_key_env"] = None
     return current.model_copy(update=updates)
 
 
@@ -492,6 +542,7 @@ class MatchRunner:
         self._accepted = 0
         self._by_reason: dict[str, int] = {}
         self._decisions: dict[str, int] = {}
+        self._decision_latency: dict[Side, list[int]] = {side: [] for side in SIDES}
         self._human_orders = 0
         self._overrides = 0
         self._comms_events = 0
@@ -546,6 +597,7 @@ class MatchRunner:
             )
             for decision in decisions:
                 self._decisions[decision.status] = self._decisions.get(decision.status, 0) + 1
+                self._decision_latency[decision.side].append(decision.latency_ms)
             result = self.router.route(
                 world, decisions=decisions, human_orders=self._human.drain(tick)
             )
@@ -564,8 +616,12 @@ class MatchRunner:
             if world.phase == "ENDED":
                 self.finish()
 
-    def run(self, *, max_ticks: int | None = None) -> MatchResult:
-        """클록에 맞춰 끝까지(또는 `max_ticks`까지) 돈다. 일시정지·종료를 존중한다."""
+    def run(self, *, max_ticks: int | None = None, on_tick: TickHook | None = None) -> MatchResult:
+        """클록에 맞춰 끝까지(또는 `max_ticks`까지) 돈다. 일시정지·종료를 존중한다.
+
+        `on_tick`은 틱 하나를 전진시킨 뒤 불린다. Evals의 스크립트 파일럿이 이 훅으로
+        `submit_human_order`를 부르므로, 인간 개입은 서버가 쓰는 것과 같은 경로를 지난다.
+        """
         self.clock.start()
         while True:
             if self._stop.is_set():
@@ -579,6 +635,8 @@ class MatchRunner:
                 time.sleep(0.01)
                 continue
             self.advance()
+            if on_tick is not None:
+                on_tick(self)
             if self.clock.interval_s() > 0:
                 self.clock.wait_next()
         return self.finish()
@@ -743,6 +801,14 @@ class MatchRunner:
                 "comms_severing_events": self._comms_events,
                 "human": {"orders": self._human_orders, "overrides": self._overrides},
                 "decisions": dict(sorted(self._decisions.items())),
+                "decision_latency_ms": {
+                    side: {
+                        "p50": round(percentile(self._decision_latency[side], 50), 1),
+                        "p95": round(percentile(self._decision_latency[side], 95), 1),
+                        "samples": len(self._decision_latency[side]),
+                    }
+                    for side in SIDES
+                },
                 "llm": {side: _usage_summary(self.tracker.usage(side)) for side in SIDES},
                 "budget": [usage.model_dump(mode="json") for usage in self.tracker.snapshot()],
                 "duration_wall_seconds": round(time.monotonic() - self._started_wall, 3),

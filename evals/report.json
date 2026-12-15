@@ -1,0 +1,1914 @@
+{
+  "budget": {
+    "limit_usd": null,
+    "note": null,
+    "overrun": false,
+    "remaining_usd": null,
+    "spent_usd": 0.0,
+    "stopped_early": false
+  },
+  "commands": [
+    "uv run cg eval run --matrix evals/smoke.toml --out evals",
+    "uv run cg eval compare --a <A> --b <B> --seeds <n> --ticks <T> --out <dir>"
+  ],
+  "gate": {
+    "allow_real": false,
+    "allow_source": "default",
+    "max_usd": null,
+    "max_usd_milli": null,
+    "max_usd_source": "default",
+    "real": false
+  },
+  "matchups": [
+    {
+      "a_agent": "rulebot",
+      "a_win_rate": 0.5,
+      "a_win_rate_ci": {
+        "high": 0.7634,
+        "low": 0.2366,
+        "method": "wilson",
+        "n": 10,
+        "z": 1.96
+      },
+      "a_wins": 5,
+      "b_agent": "rulebot",
+      "b_wins": 5,
+      "blue_seat_win_rate": 1.0,
+      "cache_hit_ratio": 0.0,
+      "cached_tokens_in": 0,
+      "calls": 0,
+      "comms_severing_events": {
+        "max": 251.0,
+        "mean": 217.6,
+        "min": 167.0,
+        "n": 10,
+        "p50": 251.0,
+        "p95": 251.0,
+        "total": 2176.0
+      },
+      "cost_usd_milli": 0,
+      "decision_latency_ms_p95": 0.0,
+      "decision_timeouts": 0,
+      "draws": 0,
+      "human": "none",
+      "human_orders": 0,
+      "matches": [
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-07-rb-vs-rb-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 744
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 251,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.455,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-07-rb-vs-rb-b",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.676,
+          "orders_accepted": 1552,
+          "orders_dropped": 0,
+          "orders_rejected": 744,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4283
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 7,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4284,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-07-rb-vs-rb-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 744
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 251,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.456,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-07-rb-vs-rb-r",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.676,
+          "orders_accepted": 1552,
+          "orders_dropped": 0,
+          "orders_rejected": 744,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4283
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 7,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4284,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-08-rb-vs-rb-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 1788
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 168,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 6.078,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-08-rb-vs-rb-b",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.5173,
+          "orders_accepted": 1916,
+          "orders_dropped": 0,
+          "orders_rejected": 1788,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 6907
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1052
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 8,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 6908,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-08-rb-vs-rb-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 1788
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 168,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 5.865,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-08-rb-vs-rb-r",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.5173,
+          "orders_accepted": 1916,
+          "orders_dropped": 0,
+          "orders_rejected": 1788,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 6907
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1052
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 8,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 6908,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-09-rb-vs-rb-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 743
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 251,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.397,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-09-rb-vs-rb-b",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6764,
+          "orders_accepted": 1553,
+          "orders_dropped": 0,
+          "orders_rejected": 743,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4286
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1049
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 9,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4287,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-09-rb-vs-rb-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 743
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 251,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.396,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-09-rb-vs-rb-r",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6764,
+          "orders_accepted": 1553,
+          "orders_dropped": 0,
+          "orders_rejected": 743,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4286
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1049
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 9,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4287,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-10-rb-vs-rb-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 1786
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 167,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 6.079,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-10-rb-vs-rb-b",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.5178,
+          "orders_accepted": 1918,
+          "orders_dropped": 0,
+          "orders_rejected": 1786,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 6900
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1054
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 10,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 6901,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-10-rb-vs-rb-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 1786
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 167,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 5.979,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-10-rb-vs-rb-r",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.5178,
+          "orders_accepted": 1918,
+          "orders_dropped": 0,
+          "orders_rejected": 1786,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 6900
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1054
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 10,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 6901,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-11-rb-vs-rb-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 743
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 251,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.323,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-11-rb-vs-rb-b",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6764,
+          "orders_accepted": 1553,
+          "orders_dropped": 0,
+          "orders_rejected": 743,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4280
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 11,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4281,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-11-rb-vs-rb-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 743
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 251,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.25,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 0,
+            "aligned": 0,
+            "orders": 0,
+            "override_alignment": null,
+            "rejected": 0,
+            "support_latency_ms_p50": null,
+            "support_latency_ms_p95": null,
+            "support_latency_ticks_p50": null,
+            "support_latency_ticks_p95": null
+          },
+          "human_script": [],
+          "llm": {},
+          "match_id": "m-11-rb-vs-rb-r",
+          "matchup": "rb-vs-rb",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6764,
+          "orders_accepted": 1553,
+          "orders_dropped": 0,
+          "orders_rejected": 743,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4280
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 11,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4281,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        }
+      ],
+      "model_latency_ms_avg": 0.0,
+      "msr_uptime": {
+        "BLUE": {
+          "max": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "n": 10,
+          "p50": 1.0,
+          "p95": 1.0,
+          "total": 10.0
+        },
+        "RED": {
+          "max": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "n": 10,
+          "p50": 1.0,
+          "p95": 1.0,
+          "total": 10.0
+        }
+      },
+      "n": 10,
+      "name": "rb-vs-rb",
+      "order_validity": {
+        "max": 0.6764,
+        "mean": 0.6128,
+        "min": 0.5173,
+        "n": 10,
+        "p50": 0.676,
+        "p95": 0.6764,
+        "total": 6.1278
+      },
+      "orders_dropped": 0,
+      "override_alignment": {
+        "max": null,
+        "mean": null,
+        "min": null,
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "total": null
+      },
+      "override_support_latency_ms": {
+        "max": null,
+        "mean": null,
+        "min": null,
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "total": null
+      },
+      "retries": 0,
+      "seat_wins": {
+        "BLUE": 10,
+        "RED": 0
+      },
+      "seeds": [
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "self_play": true,
+      "stopped_by_budget": false,
+      "swap": true,
+      "ticks": {
+        "max": 6908.0,
+        "mean": 5332.2,
+        "min": 4281.0,
+        "n": 10,
+        "p50": 4287.0,
+        "p95": 6908.0,
+        "total": 53322.0
+      },
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "wins": {
+        "rulebot": 10
+      }
+    },
+    {
+      "a_agent": "rulebot",
+      "a_win_rate": 0.5,
+      "a_win_rate_ci": {
+        "high": 0.7634,
+        "low": 0.2366,
+        "method": "wilson",
+        "n": 10,
+        "z": 1.96
+      },
+      "a_wins": 5,
+      "b_agent": "rulebot",
+      "b_wins": 5,
+      "blue_seat_win_rate": 0.6,
+      "cache_hit_ratio": 0.0,
+      "cached_tokens_in": 0,
+      "calls": 0,
+      "comms_severing_events": {
+        "max": 249.0,
+        "mean": 225.8,
+        "min": 175.0,
+        "n": 10,
+        "p50": 249.0,
+        "p95": 249.0,
+        "total": 2258.0
+      },
+      "cost_usd_milli": 0,
+      "decision_latency_ms_p95": 0.0,
+      "decision_timeouts": 0,
+      "draws": 0,
+      "human": "scripted",
+      "human_orders": 20,
+      "matches": [
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-07-rb-vs-rb-human-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 895
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 249,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.761,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-07-rb-vs-rb-human-b",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6518,
+          "orders_accepted": 1675,
+          "orders_dropped": 0,
+          "orders_rejected": 895,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4798
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 7,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4799,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-07-rb-vs-rb-human-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 895
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 249,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.799,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-07-rb-vs-rb-human-r",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6518,
+          "orders_accepted": 1675,
+          "orders_dropped": 0,
+          "orders_rejected": 895,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4798
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 7,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4799,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-08-rb-vs-rb-human-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 11759
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 207,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 20.822,
+          "end_reason": "score",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-08-rb-vs-rb-human-b",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.184,
+          "orders_accepted": 2651,
+          "orders_dropped": 0,
+          "orders_rejected": 11759,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 0:91350 (score)",
+              "tick": 26999
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1052
+            }
+          ],
+          "score": {
+            "BLUE": 0,
+            "RED": 91350
+          },
+          "seed": 8,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 27000,
+          "winner_agent": "rulebot",
+          "winner_side": "RED"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-08-rb-vs-rb-human-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 11759
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 207,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 20.931,
+          "end_reason": "score",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-08-rb-vs-rb-human-r",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.184,
+          "orders_accepted": 2651,
+          "orders_dropped": 0,
+          "orders_rejected": 11759,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 0:91350 (score)",
+              "tick": 26999
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1052
+            }
+          ],
+          "score": {
+            "BLUE": 0,
+            "RED": 91350
+          },
+          "seed": 8,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 27000,
+          "winner_agent": "rulebot",
+          "winner_side": "RED"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-09-rb-vs-rb-human-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 894
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 249,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.881,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-09-rb-vs-rb-human-b",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6521,
+          "orders_accepted": 1676,
+          "orders_dropped": 0,
+          "orders_rejected": 894,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4798
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1049
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 9,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4799,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-09-rb-vs-rb-human-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 894
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 249,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.613,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-09-rb-vs-rb-human-r",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6521,
+          "orders_accepted": 1676,
+          "orders_dropped": 0,
+          "orders_rejected": 894,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4798
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1049
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 9,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4799,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-10-rb-vs-rb-human-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 2676
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 175,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 7.55,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-10-rb-vs-rb-human-b",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.4362,
+          "orders_accepted": 2070,
+          "orders_dropped": 0,
+          "orders_rejected": 2676,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 0:5 (annihilation)",
+              "tick": 8850
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1054
+            }
+          ],
+          "score": {
+            "BLUE": 0,
+            "RED": 5
+          },
+          "seed": 10,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 8851,
+          "winner_agent": "rulebot",
+          "winner_side": "RED"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-10-rb-vs-rb-human-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 2676
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 175,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 7.167,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-10-rb-vs-rb-human-r",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.4362,
+          "orders_accepted": 2070,
+          "orders_dropped": 0,
+          "orders_rejected": 2676,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 0:5 (annihilation)",
+              "tick": 8850
+            },
+            {
+              "kind": "PHASE_CHANGED",
+              "summary": "beachhead → inland",
+              "tick": 5999
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1054
+            }
+          ],
+          "score": {
+            "BLUE": 0,
+            "RED": 5
+          },
+          "seed": 10,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 8851,
+          "winner_agent": "rulebot",
+          "winner_side": "RED"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "BLUE",
+          "artifacts": "runs/evals/t0/m-11-rb-vs-rb-human-b",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 895
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 249,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.603,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-11-rb-vs-rb-human-b",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6518,
+          "orders_accepted": 1675,
+          "orders_dropped": 0,
+          "orders_rejected": 895,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4798
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 11,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4799,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        },
+        {
+          "a_agent": "rulebot",
+          "a_side": "RED",
+          "artifacts": "runs/evals/t0/m-11-rb-vs-rb-human-r",
+          "b_agent": "rulebot",
+          "by_reason": {
+            "NOT_COMBAT_EFFECTIVE": 895
+          },
+          "comms_resilience": null,
+          "comms_severing_events": 249,
+          "cost_usd_milli": 0,
+          "decision_timeouts": 0,
+          "duration_wall_seconds": 4.617,
+          "end_reason": "annihilation",
+          "friendly_fire_rate": null,
+          "human": {
+            "accepted": 2,
+            "aligned": 2,
+            "orders": 2,
+            "override_alignment": 1.0,
+            "rejected": 0,
+            "support_latency_ms_p50": 3000.0,
+            "support_latency_ms_p95": 3000.0,
+            "support_latency_ticks_p50": 30.0,
+            "support_latency_ticks_p95": 30.0
+          },
+          "human_script": [
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 60,
+              "unit_id": "BLU-INF-101"
+            },
+            {
+              "reason": "OK",
+              "status": "ACCEPT",
+              "tick": 900,
+              "unit_id": "BLU-INF-101"
+            }
+          ],
+          "llm": {},
+          "match_id": "m-11-rb-vs-rb-human-r",
+          "matchup": "rb-vs-rb-human",
+          "msr_uptime": {
+            "BLUE": 1.0,
+            "RED": 1.0
+          },
+          "order_validity": 0.6518,
+          "orders_accepted": 1675,
+          "orders_dropped": 0,
+          "orders_rejected": 895,
+          "scenes": [
+            {
+              "kind": "OBJECTIVE_CHANGED",
+              "summary": "match ended 5:0 (annihilation)",
+              "tick": 4798
+            },
+            {
+              "kind": "LOSS",
+              "summary": "BLU-REC-101 destroyed",
+              "tick": 1048
+            },
+            {
+              "kind": "LOSS",
+              "summary": "RED-ARM-201 destroyed",
+              "tick": 1126
+            }
+          ],
+          "score": {
+            "BLUE": 5,
+            "RED": 0
+          },
+          "seed": 11,
+          "stopped": false,
+          "tactical_efficiency": {
+            "BLUE": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            },
+            "RED": {
+              "score_per_1k_tokens": null,
+              "score_per_model_second": null
+            }
+          },
+          "ticks": 4799,
+          "winner_agent": "rulebot",
+          "winner_side": "BLUE"
+        }
+      ],
+      "model_latency_ms_avg": 0.0,
+      "msr_uptime": {
+        "BLUE": {
+          "max": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "n": 10,
+          "p50": 1.0,
+          "p95": 1.0,
+          "total": 10.0
+        },
+        "RED": {
+          "max": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "n": 10,
+          "p50": 1.0,
+          "p95": 1.0,
+          "total": 10.0
+        }
+      },
+      "n": 10,
+      "name": "rb-vs-rb-human",
+      "order_validity": {
+        "max": 0.6521,
+        "mean": 0.5152,
+        "min": 0.184,
+        "n": 10,
+        "p50": 0.6518,
+        "p95": 0.6521,
+        "total": 5.1518
+      },
+      "orders_dropped": 0,
+      "override_alignment": {
+        "max": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "n": 10,
+        "p50": 1.0,
+        "p95": 1.0,
+        "total": 10.0
+      },
+      "override_support_latency_ms": {
+        "max": 3000.0,
+        "mean": 3000.0,
+        "min": 3000.0,
+        "n": 10,
+        "p50": 3000.0,
+        "p95": 3000.0,
+        "total": 30000.0
+      },
+      "retries": 0,
+      "seat_wins": {
+        "BLUE": 6,
+        "RED": 4
+      },
+      "seeds": [
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "self_play": true,
+      "stopped_by_budget": false,
+      "swap": true,
+      "ticks": {
+        "max": 27000.0,
+        "mean": 10049.6,
+        "min": 4799.0,
+        "n": 10,
+        "p50": 4799.0,
+        "p95": 27000.0,
+        "total": 100496.0
+      },
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "wins": {
+        "rulebot": 10
+      }
+    }
+  ],
+  "meta": {
+    "beachhead_ticks": null,
+    "commit": "f14811279e780c7ef7753a6aa16dece09dca1c9d",
+    "created_at": "2026-12-15T06:44:27+00:00",
+    "duration_wall_seconds": 135.48,
+    "evidence": "T0",
+    "human_track": "none+scripted",
+    "pacing_ms": 100,
+    "protocol_version": 1,
+    "real": false,
+    "recorded": true,
+    "scenario": "sc-east-coast-01",
+    "seeds": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "speed": 0.0,
+    "suite_id": "t0-smoke",
+    "swap": true,
+    "ticks": 27000
+  },
+  "notes": [
+    "`comms_resilience` is null (not measured): COMMS_SEVERED events carry no unit id, so a severed segment cannot be counted per unit. `comms_severing_events` is reported instead.",
+    "`friendly_fire_rate` is null (not measured): the engine has no friendly-fire damage path. 0% would describe the model's absence, not safety.",
+    "자기 대전(같은 에이전트 vs 자기 자신)은 표준 비교표에서 뺐다 — 승률 0.5는 측정값이 아니라 좌석 정의다. 대신 매치업 절의 **좌석 승률**을 읽는다(좌석 편향 기준선)."
+  ],
+  "standings": []
+}

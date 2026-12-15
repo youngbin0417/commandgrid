@@ -47,7 +47,7 @@ def test_api_creates_match_with_llm_selector(client: TestClient, openai_stub: St
             "pacing_ms": 10,
             "record": False,
             "auto_start": True,
-            "blue_agent": f"stub:my-model@{openai_stub.url}",
+            "blue_agent": f"llm:my-model@{openai_stub.url}",
         },
     )
     assert response.status_code == 201, response.text

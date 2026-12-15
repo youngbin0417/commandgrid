@@ -1,0 +1,26 @@
+# T0 스위트 — 룰봇만. LLM 호출 0회, 결정론적. `make evals-t0`
+#
+# 목적: §8.2 지표·리포트·인간 트랙이 **구조적으로** 도는지 증명한다. 승률은 모델 성능이 아니라
+# 룰봇 대 룰봇의 좌석 편향 기준선이다(AGENTS §6.1, N-15). 실측(`[T2]`)은 `evals/t2-gate.toml`.
+[suite]
+id = "t0-smoke"
+scenario = "sc-east-coast-01"
+seeds = "7-11"          # n = 5, 진영 스왑 → 매치업당 10판
+ticks = 27000           # 표준 경기 길이(밸런스 게이트와 같은 상한)
+swap = true
+record = true           # §8.1: 모든 매치의 manifest·metrics·replay
+speed = 0               # 룰봇만 있으므로 가속
+evidence = "T0"
+
+[[matchup]]
+name = "rb-vs-rb"
+blue = "rulebot"
+red = "rulebot"
+
+[[matchup]]
+name = "rb-vs-rb-human"
+blue = "rulebot"
+red = "rulebot"
+human = "scripted"      # 결정론적 인간 대역(실사람 아님). H-1~H-6 경로를 그대로 지난다.
+human_side = "BLUE"
+human_at_ticks = [60, 900]
