@@ -190,7 +190,24 @@ runs/m-2026-12-15T11-30-00-blue-vs-rulebot/
 
 항공은 병과가 아니라 **소티(Sortie)** 다(§2.5).
 
-**재밍 사거리**: EW 부대는 자기 위치에서 **6 sector(3 km)** 안의 섹터에만 재밍을 건다(`JAM_RANGE`). 재머의 영향 반경(3)과는 별개다 — 사거리는 "어디에 걸 수 있나", 반경은 "얼마나 퍼지나"다.
+**수치의 출처는 카탈로그다.** 위 표의 직접사거리·관측·전투력·기동은 `src/commandgrid/data/ontology.json`
+(`OntologyCatalog`)에 있다. 엔진은 병종 이름으로 분기하지 않고 **능력(Capability)** 으로 판정한다(§4.13).
+
+| 능력 | 영역 | 허용 명령 | 쓰는 병과 |
+|---|---|---|---|
+| `DIRECT_FIRE` | LAND | `attack` | 보병·기갑·수색·방공·공병·해병 |
+| `INDIRECT_FIRE` | LAND | `support_fire` | 포병 |
+| `AIR_DEFENSE` | AIR | — (수동 교전) | 방공 |
+| `JAMMING` | COMMS | `jam` | 전자전 |
+| `RECON_RELAY` | COMMS | — (국지 중계) | 수색 |
+| `RECONNAISSANCE` | LAND | `recon` | 수색 |
+| `MSR_REPAIR` | SUPPLY | — (보급로 복구 가속) | 공병 |
+| `SPOTTER` | LAND | — (함포 `spotter_id` 자격) | 보병·기갑·수색·방공·공병·전자전·해병 |
+| `RESUPPLY` | SUPPLY | `resupply` | 보급 |
+
+**재밍 사거리**: EW 부대는 자기 위치에서 **6 sector(3 km)** 안의 섹터에만 재밍을 건다
+(`WPN-JAMMER.range_sectors`). 재머의 영향 반경(3)과는 별개다 — 사거리는 "어디에 걸 수 있나",
+반경은 "얼마나 퍼지나"다. 둘 다 카탈로그에 있다.
 
 ### 2.4 전투 해석
 
@@ -283,6 +300,21 @@ damage = rounds × 40                              // 표적 sector 반경 1
 | Phase 1 범위 | **구현 대상** | Phase 2 (동일 엔진, 시나리오 데이터만 추가) |
 
 `sc-inland-crossing-01`은 엔진 기능을 하나도 추가하지 않는다. **시나리오 데이터만으로 성립해야** 엔진이 범용이라는 증거가 된다(§7.5 계약 테스트).
+
+**구현된 두 번째 전장 (PR #6)**: `sc-ridge-defense-01` 「산악 능선 방어전」. 위 표의 ②를 구현하기
+전에, 방향을 뒤집은 전장 하나로 과적합을 먼저 깬다.
+
+| | `sc-ridge-defense-01` 산악 능선 방어전 |
+|---|---|
+| 진영 | BLUE 방어(주 능선) / RED 공격(계곡 → 협로 돌파) |
+| 국면 | 단일(`INLAND`). 상륙·함포·해병 없음 |
+| 지형 병목 | 서쪽 계곡 → 전방 능선(`OBJ-RG-01`) → 협로 → 주 능선 통과점(`OBJ-RG-02`) |
+| 승리 | `OBJ-RG-02` 60초 연속 유지 또는 제한 시간 종료 시 점수 |
+| 카탈로그 | `sc-east-coast-01`과 **같은** `OntologyCatalog`(같은 지문) |
+| 계수 | `TUNED`에서 공격군 진영만 `RED`로 바꾼 사본 |
+
+두 시나리오가 같은 카탈로그를 쓴다는 사실이 "엔진이 한 전장에 묶이지 않았다"의 증거다
+(`tests/integration/test_second_scenario.py`).
 
 ### 2.8 승리 조건과 점수
 
@@ -422,8 +454,8 @@ class AgentAdapter(Protocol):
 
 ```text
 ┌───────────────────────────── 정적 prefix (경기 내 불변) ─────────────────────────────┐
-│ 시스템 규칙 · 시나리오 브리핑 · 지형 요약 · Order 스키마 · 출력 규약 · few-shot 1개   │
-│ static_context_id = blake2b(protocol_version|scenario_id|terrain_hash)              │
+│ 시스템 규칙 · 시나리오 브리핑 · 지형 요약 · 온톨로지 요약 · Order 스키마 · few-shot  │
+│ static_context_id = blake2b(protocol|scenario|terrain_hash|catalog_hash)            │
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ┌───────────────────────────── 동적 suffix (관측마다) ────────────────────────────────┐
 │ FogOfWarSnapshot.payload() — 압축 JSON (1.3~1.6k 토큰)                              │
@@ -439,8 +471,15 @@ class AgentAdapter(Protocol):
 | 적 `rationale`·적 의도는 절대 넣지 않는다 | 정보 비대칭·프롬프트 주입 차단 |
 
 목표: 캐싱 지원 제공자에서 **prefix 히트율 ≥ 90%**, 관측당 입력 ≤ 2,500 토큰(실측 1,322 / 접촉 9건 시 1,605).
-Phase 2 구현(`agents/llm.py`)의 정적 prefix는 약 640 토큰, 동적 suffix는 스냅샷 그대로다. prefix
-캐시 키는 `(static_context_id, side, role)`뿐이라 틱이 바뀌어도 같은 바이트가 나간다(`[T0]`).
+Phase 2 구현(`agents/llm.py`)의 정적 prefix는 약 640 토큰(PR #6 이전), 동적 suffix는 스냅샷 그대로다.
+prefix 캐시 키는 `(static_context_id, side, role)`뿐이라 틱이 바뀌어도 같은 바이트가 나간다(`[T0]`).
+
+PR #6에서 prefix에 **온톨로지 요약 섹션**이 들어갔다(카탈로그 지문 12자, 병종별 능력·사거리,
+무기 상성, 지형 보정, MSR 복구 규칙, 함포 사거리). prefix는 3,229자 → **4,530자(약 1,132 토큰)**
+가 됐고, 관측당 입력은 스냅샷 1,322 + prefix 1,132 ≈ **2,450 토큰**으로 예산(2,500) 안이다. 카탈로그는
+경기 내 불변이고 `static_context_id`가 지문을 포함하므로, 같은 매치 안에서 prefix 바이트는 그대로다
+(`[T0]`). 요약은 `OntologyCatalog.brief()`가 만들며 순수 함수다 — 중괄호가 없어 프롬프트 조립이
+깨지지 않는다.
 
 
 ---
@@ -675,7 +714,9 @@ def ridge_shadow(observer: Sector, target: Sector, terrain: TerrainMap) -> bool:
 - `Unit`은 **중대·포대급**이다. 대대 단위 지휘는 `Formation`이 담당한다.
 - `strength/morale/ammo/fuel/suppression`은 모두 0~1000 정수다. 퍼센트가 아니라 **천분율**이다.
 - `control`은 `AI`/`HUMAN`. `HUMAN`인 동안 AI는 그 부대에 명령할 수 없다(§6.4).
-- `unit_power`는 순수 함수다. 전투력 계산에 세계 상태가 필요 없다 — 테스트가 쉽고 결정적이다.
+- `unit_power`·`march_speed`·`sight_reach`는 **카탈로그를 인자로 받는 순수 함수**다. 전투력·기동·
+  관측 수치의 출처는 `OntologyCatalog`이고(§4.13), 세계 상태 전체가 필요하지 않다 — 테스트가 쉽고
+  결정적이다.
 
 ```python
 # file: src/commandgrid/core/units.py
@@ -686,19 +727,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .ids import CommsState, FormationId, Milli, OrderId, Sector, Side, Tick, UnitId
+from .ontology import OntologyCatalog, UnitKind, unit_power_of
 from .terrain import TerrainMap, ridge_shadow
 
-UnitKind = Literal[
-    "INFANTRY",
-    "ARMOR",
-    "ARTILLERY",
-    "RECON",
-    "SAM",
-    "ENGINEER",
-    "SUPPLY",
-    "EW",
-    "MARINE",
-]
 Posture = Literal["IDLE", "MOVING", "DEFENDING", "SUPPORTING", "WITHDRAWING", "SUPPRESSED"]
 Task = Literal[
     "HOLD",
@@ -712,70 +743,6 @@ Task = Literal[
     "JAM",
 ]
 Control = Literal["AI", "HUMAN"]
-
-#: 100틱(=10초)당 이동 가능 sector 수 * 1000. 지형 배율을 곱해 쓴다.
-SPEED_PER_100_TICKS_MILLI: dict[UnitKind, int] = {
-    "INFANTRY": 500,  # 1 sector / 20 s
-    "ARMOR": 1250,  # 1 sector / 8 s
-    "ARTILLERY": 400,  # 1 sector / 25 s
-    "RECON": 1500,  # 1 sector / 6.7 s
-    "SAM": 700,
-    "ENGINEER": 400,
-    "SUPPLY": 900,
-    "EW": 700,
-    "MARINE": 600,
-}
-
-#: 교전 시 기본 전투력 (고정소수점). 보급·사기·억제가 여기에 곱해진다.
-BASE_POWER: dict[UnitKind, int] = {
-    "INFANTRY": 700,
-    "ARMOR": 1000,
-    "ARTILLERY": 350,
-    "RECON": 400,
-    "SAM": 250,
-    "ENGINEER": 300,
-    "SUPPLY": 100,
-    "EW": 150,
-    "MARINE": 650,
-}
-
-#: 직접사거리(sector). 0이면 직접 교전을 하지 않는다.
-DIRECT_RANGE: dict[UnitKind, int] = {
-    "INFANTRY": 2,
-    "ARMOR": 3,
-    "ARTILLERY": 0,
-    "RECON": 2,
-    "SAM": 1,
-    "ENGINEER": 1,
-    "SUPPLY": 0,
-    "EW": 0,
-    "MARINE": 2,
-}
-
-#: 야포 지원사거리(sector). 이 밖의 표적에는 SupportFireOrder가 거부된다.
-ARTILLERY_RANGE: int = 8
-
-#: EW 재밍 사거리(sector). EW 부대는 이 거리 안의 섹터에만 재밍을 걸 수 있다.
-#: 재머의 영향 반경(3)과는 별개다 — 사거리는 "어디에 걸 수 있나", 반경은 "얼마나 퍼지나"다.
-JAM_RANGE: int = 6
-
-#: 함포 사거리(sector). 함포는 오프맵 함대의 화력이라 해안선에서 거리를 잰다(§2.6).
-NAVAL_RANGE: int = 8
-#: 함포를 쏘는 해상 출발선의 x. 지도 서쪽 `x < 2`가 해역이다(§2.7 시나리오 ①).
-NAVAL_GUNLINE_X: int = 1
-
-#: 관측 사거리(sector). 지형 LOS 배율이 곱해진다.
-SENSOR_RANGE: dict[UnitKind, int] = {
-    "INFANTRY": 2,
-    "ARMOR": 2,
-    "ARTILLERY": 1,
-    "RECON": 4,
-    "SAM": 4,
-    "ENGINEER": 1,
-    "SUPPLY": 1,
-    "EW": 3,
-    "MARINE": 2,
-}
 
 
 class Unit(BaseModel):
@@ -853,23 +820,30 @@ class HumanLock(BaseModel):
         return self.since_tick <= tick < self.until_tick
 
 
-def naval_in_range(target: Sector) -> bool:
-    """함포 사거리 판정 — 해안선에서 NAVAL_RANGE 이내 섹터만 사격할 수 있다.
+def naval_in_range(target: Sector, catalog: OntologyCatalog) -> bool:
+    """함포 사거리 판정 — 해안선(`naval.gunline_x`)에서 함포 사거리 이내 섹터만 사격할 수 있다.
 
     함포는 상륙 페이즈의 오프맵 함대 화력이므로 지상 부대의 위치가 아니라 해안선에서 거리를
     잰다. 내륙으로 진출한 표적은 사거리 밖이고, 내륙 국면에서는 예산 자체가 0이 된다(§2.6).
+    사거리·출발선은 카탈로그(`WPN-NAVAL-GUN`, `naval.gunline_x`)가 정한다.
     """
-    return target.x <= NAVAL_GUNLINE_X + NAVAL_RANGE
+    return target.x <= catalog.naval.gunline_x + catalog.naval_range()
 
 
-def sight_reach(unit: Unit, terrain: TerrainMap | None = None) -> int:
-    """관측 사거리(sector). 지형을 주면 지형대 LOS 배율을 곱한다."""
+def sight_reach(unit: Unit, catalog: OntologyCatalog, terrain: TerrainMap | None = None) -> int:
+    """관측 사거리(sector). 카탈로그의 병종 관측거리에 지형 LOS 배율을 곱한다."""
+    base = catalog.sensor_range(unit.kind)
     if terrain is None:
-        return SENSOR_RANGE[unit.kind]
-    return max(1, SENSOR_RANGE[unit.kind] * terrain.effect(unit.sector).los // 1000)
+        return base
+    return max(1, base * terrain.effect(unit.sector).los // 1000)
 
 
-def sector_visible(observer: Unit, target: Sector, terrain: TerrainMap | None = None) -> bool:
+def sector_visible(
+    observer: Unit,
+    target: Sector,
+    catalog: OntologyCatalog,
+    terrain: TerrainMap | None = None,
+) -> bool:
     """관측자가 그 섹터를 볼 수 있는가 — 센서 거리와 능선 음영.
 
     `terrain`이 없으면 거리만 본다(최소 컨텍스트). 관측자 판정은 지상 관측(`_visible_by_ground`)과
@@ -877,25 +851,23 @@ def sector_visible(observer: Unit, target: Sector, terrain: TerrainMap | None = 
     """
     if not observer.alive:
         return False
-    if observer.sector.chebyshev(target) > sight_reach(observer, terrain):
+    if observer.sector.chebyshev(target) > sight_reach(observer, catalog, terrain):
         return False
     return terrain is None or not ridge_shadow(observer.sector, target, terrain)
 
 
-def unit_power(unit: Unit) -> int:
-    """전투력 = 편성률 * 기본전투력 * 사기 * (1-억제) - 모두 정수 연산."""
+def unit_power(unit: Unit, catalog: OntologyCatalog) -> int:
+    """전투력 = 편성률 * (카탈로그 기본전투력) * 사기 * (1-억제) - 모두 정수 연산."""
     if not unit.alive:
         return 0
-    morale_factor = 500 + unit.morale // 2  # 500..1000
-    suppression_factor = 1000 - unit.suppression // 2  # 500..1000
-    return (
-        unit.strength * BASE_POWER[unit.kind] * morale_factor * suppression_factor // 1_000_000_000
+    return unit_power_of(
+        unit.strength, unit.morale, unit.suppression, catalog.base_power(unit.kind)
     )
 
 
-def march_speed(unit: Unit, movement_factor: int) -> int:
+def march_speed(unit: Unit, movement_factor: int, catalog: OntologyCatalog) -> int:
     """틱당 이동 진행도(0..1000 단위). 1000을 넘으면 1 sector 전진."""
-    base = SPEED_PER_100_TICKS_MILLI[unit.kind]  # /100틱
+    base = catalog.speed(unit.kind)  # /100틱
     return max(1, base * movement_factor // 1000 // 100)
 ```
 
@@ -1301,10 +1273,10 @@ def sortie_downed(sortie: Sortie) -> Sortie:
 | `move` | 부대장·인간 | 부대 | `to`, `mode`, `dispersion` | 통신 두절, 인간 잠금 |
 | `attack` | 부대장·인간 | 부대 | `target`, `target_unit_id`, `fire` | 통신 두절, 잠금 |
 | `defend` | 부대장·인간 | 부대 | `sector`, `posture`, `fallback` | 통신 두절 |
-| `support_fire` | 부대장·사령관 | 포병 | `target`, `rounds`, `duration_ticks` | **포병 아님, 사거리 초과, 탄약 부족** |
+| `support_fire` | 부대장·사령관 | 포병 | `target`, `rounds`, `duration_ticks` | **`INDIRECT_FIRE` 능력 없음, 사거리 초과, 탄약 부족** |
 | `resupply` | 부대장 | 보급부대 | `receiver_id`, `urgency` | 통신 두절 |
 | `recon` | 부대장 | 수색 | `area`, `radius` | 통신 두절 |
-| `jam` | 부대장 | EW | `target`, `band`, `duration_ticks` | **EW 아님, 재밍 사거리(6) 초과** |
+| `jam` | 부대장 | EW | `target`, `band`, `duration_ticks` | **`JAMMING` 능력 없음, 재밍 사거리(6) 초과** |
 | `withdraw` | 부대장·인간 | 부대 | `to` | 통신 두절 |
 | `hold` | 부대장 | 부대 | — | 통신 두절 |
 | `sortie` | 사령관 | 항공 | `role`, `sector`, `mission` | **가용 기체 없음** |
@@ -1333,13 +1305,16 @@ def sortie_downed(sortie: Sortie) -> Sortie:
 | `COMMS_SEVERED` | 대상 부대 링크 두절 | **예** |
 | `PHASE_NOT_ALLOWED` | 내륙에서 함포, 종료된 매치 | 아니오 |
 | `NO_NAVAL_ROUNDS` / `NO_AIRFRAME` | 예산·기체 소진 | 아니오 |
-| `OUT_OF_RANGE` | 포병 8 · 재밍 6 · 함포 8 사거리 초과 | 아니오 |
-| `NO_OBSERVER` | 지정된 함포 관측자가 표적을 볼 수 없음 | **예** |
-| `WRONG_PLATFORM` | 포병 아닌 부대의 지원사격, EW 아닌 부대의 재밍 | 아니오 |
+| `OUT_OF_RANGE` | 포병 8 · 재밍 6 · 함포 8 사거리 초과(카탈로그 값, 지형 보정 반영) | 아니오 |
+| `NO_OBSERVER` | 지정된 함포 관측자가 표적을 볼 수 없거나 `SPOTTER` 능력이 없음 | **예** |
+| `WRONG_PLATFORM` | `INDIRECT_FIRE` 없는 부대의 지원사격, `JAMMING` 없는 부대의 재밍 | 아니오 |
 | `NOT_COMBAT_EFFECTIVE` | 파괴된 부대, 탄약 부족 | 아니오 |
 | `EXPIRED` | 만료 틱 경과 | 아니오 |
 
 > **재시도 가능(`retryable`)** 은 하네스가 같은 명령을 다음 관측에서 다시 낼 수 있다는 뜻이다. 통신 복구·인간 잠금 해제를 기다리는 것이지, 엔진이 큐에 쌓아 두는 것이 아니다.
+
+`OrderContext`는 판정에 필요한 세계의 최소 투영이며 **`ontology`를 반드시 들고 다닌다**. 엔진은
+`capability_range(ctx, unit, capability)`로 사거리를 얻는다 — 판정(§4.7)과 집행(§5)이 같은 값을 본다.
 
 ```python
 # file: src/commandgrid/core/orders.py
@@ -1351,10 +1326,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from .air import AirPool, SortieRole
 from .ids import FormationId, IntentId, OrderId, Sector, Side, Tick, UnitId
+from .ontology import Capability, OntologyCatalog
 from .terrain import TerrainMap
 from .units import (
-    ARTILLERY_RANGE,
-    JAM_RANGE,
     Formation,
     HumanLock,
     Unit,
@@ -1548,6 +1522,8 @@ class OrderContext(BaseModel):
     air_pool: AirPool | None = None
     #: 관측 판정(능선 음영)에 쓰는 지형. 없으면 거리만 본다(최소 컨텍스트).
     terrain: TerrainMap | None = None
+    #: 사거리·능력 판정의 출처. 병종 이름 대신 카탈로그의 능력을 본다(§4.4 온톨로지).
+    ontology: OntologyCatalog
 
     def unit(self, unit_id: str) -> Unit | None:
         for unit in self.units:
@@ -1580,6 +1556,15 @@ def target_unit_id(order: Order) -> UnitId | None:
     return None
 
 
+def capability_range(ctx: OrderContext, unit: Unit, capability: Capability) -> int:
+    """그 부대가 그 능력으로 닿는 거리(sector). 카탈로그 + 지형 보정(§4.4).
+
+    판정(여기)과 집행(`tick.py`)이 같은 함수를 쓰도록 한 곳에 둔다. 능력이 없으면 0이다.
+    """
+    band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
+    return ctx.ontology.range_for(unit.kind, capability, band)
+
+
 def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
     """명령 수락 판정. 부작용 없음 — 세계를 바꾸지 않는다."""
     if order.side != ctx.side:
@@ -1603,7 +1588,7 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                 reason="NO_NAVAL_ROUNDS",
                 detail=f"left={ctx.naval_rounds.get(ctx.side, 0)}",
             )
-        if not naval_in_range(order.target):
+        if not naval_in_range(order.target, ctx.ontology):
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
@@ -1626,7 +1611,14 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     detail="spotter link down",
                     retryable=True,
                 )
-            if not sector_visible(spotter, order.target, ctx.terrain):
+            if not ctx.ontology.has_capability(spotter.kind, "SPOTTER"):
+                return OrderVerdict(
+                    status="REJECT",
+                    reason="NO_OBSERVER",
+                    detail=f"spotter kind {spotter.kind} has no SPOTTER capability",
+                    retryable=True,
+                )
+            if not sector_visible(spotter, order.target, ctx.ontology, ctx.terrain):
                 return OrderVerdict(
                     status="REJECT",
                     reason="NO_OBSERVER",
@@ -1667,25 +1659,27 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     retryable=True,
                 )
     if isinstance(order, SupportFireOrder):
-        if unit.kind != "ARTILLERY":
+        reach = capability_range(ctx, unit, "INDIRECT_FIRE")
+        if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
-        if unit.sector.chebyshev(order.target) > ARTILLERY_RANGE:
+        if unit.sector.chebyshev(order.target) > reach:
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
-                detail=f"{unit.sector.chebyshev(order.target)} > {ARTILLERY_RANGE}",
+                detail=f"{unit.sector.chebyshev(order.target)} > {reach}",
             )
         if unit.ammo < 50:
             return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="ammo")
     if isinstance(order, JamOrder):
-        if unit.kind != "EW":
+        reach = capability_range(ctx, unit, "JAMMING")
+        if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
         jam_distance = unit.sector.chebyshev(order.target)
-        if jam_distance > JAM_RANGE:
+        if jam_distance > reach:
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
-                detail=f"{jam_distance} > {JAM_RANGE}",
+                detail=f"{jam_distance} > {reach}",
             )
     if unit.comms == "SEVERED":
         return OrderVerdict(
@@ -1784,6 +1778,9 @@ DEFAULT_FALLBACK = (
 - `track_id`는 관측마다 재부여되는 **익명 추적 ID**다(`T-001`). 적 유닛 ID를 노출하지 않는다.
 - 접촉 기억은 900틱(90초) 동안 유지된다. 오래될수록 `uncertainty`가 커지고 `kind_guess`가 사라진다.
 - `payload()`는 `snapshot_id`를 제외한 JSON이다 — 같은 상태면 같은 digest(캐시·중복 판정).
+- `FogOfWarSnapshot.ontology`는 **직렬화하지 않는 필드**(`exclude=True`)다. 어댑터가 정적 prefix의
+  온톨로지 요약을 조립하는 데만 쓰고, 동적 suffix(`payload()`)에는 카탈로그 본문이 들어가지 않는다 —
+  관측마다 토큰이 늘거나 프롬프트 캐시가 깨지지 않게 하기 위해서다(§3.7, §4.13).
 - 실측 크기: **1,322 토큰**(접촉 없음) / **1,605 토큰**(접촉 9건). 예산 2,500 이내.
 
 ```python
@@ -1799,9 +1796,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from .air import AirControl, Sortie, SortieRole, aew_up
 from .ids import CommsState, FormationId, ObjectiveId, Sector, Side, Tick, UnitId
 from .intent import CommanderIntent
+from .ontology import OntologyCatalog, UnitKind
 from .orders import max_orders_for
 from .supply import RouteStatus, SupplyMode
-from .units import Unit, UnitKind, sector_visible
+from .units import Unit, sector_visible
 from .world import ContactRecord, WorldState
 
 Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
@@ -1923,6 +1921,10 @@ class FogOfWarSnapshot(BaseModel):
     human_controlled: tuple[UnitId, ...] = ()
     allowed_orders: tuple[str, ...] = ()
     max_orders: int = Field(default=4, ge=1, le=12)
+    #: 온톨로지 카탈로그. **직렬화하지 않는다**(`exclude=True`). 어댑터는 이 객체로 정적 prefix의
+    #: 온톨로지 요약을 만들고, 동적 suffix(`payload()`)는 그대로 가벼게 유지해 프롬프트 캐시가
+    #: 히트한다(§3.7). 웹·서버 프로토콜에도 나타나지 않는다.
+    ontology: OntologyCatalog | None = Field(default=None, exclude=True)
 
     def payload(self) -> str:
         """프롬프트에 그대로 넣는 압축 JSON. snapshot_id는 빼서 캐시 키를 안정시킨다."""
@@ -1937,7 +1939,7 @@ class FogOfWarSnapshot(BaseModel):
 
 
 def _visible_by_ground(observer: Unit, enemy: Unit, world: WorldState) -> bool:
-    return sector_visible(observer, enemy.sector, world.terrain)
+    return sector_visible(observer, enemy.sector, world.ontology, world.terrain)
 
 
 def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
@@ -2161,6 +2163,7 @@ def build_snapshot(
         human_controlled=locks,
         allowed_orders=_role_orders(role),
         max_orders=max_orders_for(role),
+        ontology=world.ontology,
     )
 ```
 
@@ -2305,7 +2308,11 @@ class AsyncAgentAdapter(Protocol):
 
 - `WorldState`는 **frozen**이다. 틱마다 새 객체를 만든다. 해시·리플레이·관전 스냅샷이 모두 이 불변성에 기댄다.
 - `state_hash`는 상태 전체의 정규화 해시다. 100틱마다 `hashes.json`에 남겨 무결성 체인을 만든다.
-- `static_context_id`는 시나리오·지형·프로토콜만 반영한다 — 프롬프트 캐시 prefix 키.
+- `WorldState.ontology`는 시나리오가 주입하는 불변 `OntologyCatalog`다. 상태에 들어가므로
+  **카탈로그 지문이 `state_hash`에 반영된다** — 사거리·전투력·상성 데이터를 바꾸면 리플레이 해시가
+  바뀐다(의도된 변경은 기준선 갱신 + PR 본문 기록).
+- `static_context_id`는 시나리오·지형·프로토콜·**카탈로그 지문**을 반영한다 — 프롬프트 캐시 prefix 키.
+  카탈로그가 다른 두 매치가 같은 prefix 캐시 항목을 공유하지 않게 하려는 것이다.
 - `contact_memory`는 **관측 측별 기억**이다. 세계의 진실이 아니라 각 진영이 아는 것의 목록이다. 스냅샷은 여기서만 적 정보를 만든다.
 
 ```python
@@ -2323,9 +2330,10 @@ from .balance import BalanceProfile
 from .comms import Jammer
 from .ids import PROTOCOL_VERSION, ObjectiveId, Sector, Side, Tick, UnitId
 from .intent import CommanderIntent
+from .ontology import OntologyCatalog, UnitKind
 from .supply import SupplyRoute
 from .terrain import TerrainMap
-from .units import Formation, HumanLock, Unit, UnitKind
+from .units import Formation, HumanLock, Unit
 
 Phase = Literal["H_HOUR", "INLAND", "ENDED"]
 
@@ -2417,12 +2425,20 @@ class WorldState(BaseModel):
     contact_memory: tuple[ContactRecord, ...] = ()
     naval_rounds: dict[Side, int] = Field(default_factory=_initial_naval_rounds)
     balance: BalanceProfile = Field(default_factory=BalanceProfile)
+    #: 병종·무기·능력·상성·제약 카탈로그. 시나리오가 주입하고, 엔진은 여기서만 수치를 읽는다.
+    #: 상태에 들어가므로 카탈로그가 바뀌면 `state_hash()`가 바뀐다(의도된 변경은 기준선 갱신).
+    ontology: OntologyCatalog
     events: tuple[Event, ...] = ()
     winner: Side | None = None
 
     @property
     def unit_index(self) -> dict[str, Unit]:
         return {u.unit_id: u for u in self.units}
+
+    @property
+    def catalog_hash(self) -> str:
+        """온톨로지 지문. 리플레이·아티팩트가 이 값을 함께 남긴다."""
+        return self.ontology.catalog_hash()
 
     def unit(self, unit_id: str) -> Unit:
         for u in self.units:
@@ -2468,8 +2484,15 @@ class WorldState(BaseModel):
         return hashlib.blake2b(self.canonical_json().encode(), digest_size=12).hexdigest()
 
     def static_context_id(self) -> str:
-        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전만."""
-        blob = f"{PROTOCOL_VERSION}|{self.scenario_id}|{self.terrain.static_hash()}"
+        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전·온톨로지 카탈로그.
+
+        카탈로그가 바뀌면 정적 prefix(온톨로지 요약 포함)도 바뀌므로 키에 넣는다 — 카탈로그가
+        달라진 두 매치가 같은 캐시 항목을 공유하면 안 된다.
+        """
+        blob = (
+            f"{PROTOCOL_VERSION}|{self.scenario_id}|{self.terrain.static_hash()}"
+            f"|{self.catalog_hash}"
+        )
         return hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()
 ```
 
@@ -2574,6 +2597,525 @@ def scale(value: int, factor: int) -> int:
     return value * factor // 1000
 ```
 
+### 4.13 온톨로지 카탈로그 — `core/ontology.py`
+
+**무엇을 데이터로 옮겼나.** 병종(`UnitType`)·무기(`WeaponSystem`)·능력(`Capability`)·영역(`Domain`)과
+그 사이 관계(장비·표적·상성·제약)를 `src/commandgrid/data/ontology.json` 카탈로그로 모았다. 엔진에는
+사거리·전투력·기동·관측·재밍 반경·함포 사거리가 **코드 상수로 남아 있지 않다**.
+
+| 요소 | 모델 | 예 |
+|---|---|---|
+| 개체 | `UnitTypeSpec` / `WeaponSpec` / `CapabilitySpec` | `ARTILLERY`, `WPN-HOWITZER`, `INDIRECT_FIRE` |
+| 관계 | `OntologyRelation` (파생) | `ARTILLERY -EQUIPS-> WPN-HOWITZER`, `WPN-HOWITZER -TARGETS-> LAND` |
+| 보정 | `TerrainModifier` | `RIDGE`에서 `MSR_REPAIR` 효율 60% |
+| 기계장치 | `JammingSpec` / `NavalSpec` / `RepairSpec` | 재머 반경 3·세기 700, 함포 출발선 x=1, 복구 +20/틱 |
+
+**경계**
+
+- 이 모듈은 **파일을 읽지 않는다**(N-4/N-5). 문서를 읽는 것은 `scenarios/ontology.py`(부록 A-1)이고,
+  엔진은 `WorldState.ontology`로 불변 카탈로그를 받는다.
+- `catalog_hash()`(blake2b, 16바이트)가 카탈로그 지문이다. `WorldState`가 카탈로그를 통째로 들고
+  있으므로 상태 해시가 지문을 포함하고, 데이터가 바뀌면 리플레이 해시가 바뀐다.
+- 검증은 모델 생성 시 한 번: 중복 ID, 끊긴 참조(무기·능력), 능력 없는 무기 장비, 병종 커버리지,
+  함포 무기 존재, `DIRECT_FIRE`/`INDIRECT_FIRE`를 주는 병종 존재. 정렬은 카탈로그가 스스로 한다 —
+  같은 데이터를 다른 순서로 적어도 같은 지문이다(N-8).
+- 판정은 병종 이름이 아니라 능력으로 한다: `range_for(ARTILLERY, INDIRECT_FIRE)`가 0이면 "할 수
+  없다"는 뜻이고 `WRONG_PLATFORM`이 된다. 지형 보정은 `range_for(..., terrain=band)`에 곱해진다.
+
+```python
+# file: src/commandgrid/core/ontology.py
+"""온톨로지 카탈로그 — 병종·무기·능력·상성·제약을 **데이터**로 정의하는 계약 계층.
+
+이 모듈이 지키는 것
+
+- **순수성**(N-4/N-5): `core/`는 파일을 읽지 않는다. 카탈로그 문서를 읽는 일은
+  `scenarios/ontology.py`가 하고, 여기에는 값과 **순수 조회 함수**만 있다. `WorldState`는
+  불변 `OntologyCatalog`를 들고 다니며 엔진은 `world.ontology`로만 수치를 얻는다.
+- **결정론**(N-9): `catalog_hash()`가 카탈로그 전체의 지문이다. `WorldState`가 이것을 포함하므로
+  사거리·전투력·상성 데이터가 바뀌면 리플레이 해시가 바뀐다 — 데이터 변경이 조용히 지나가지 않는다.
+- **단일 출처**: 사거리·전투력·기동·관측·재밍 반경·함포 사거리는 코드 상수가 아니라 카탈로그에
+  있다. 조회는 정렬된 튜플 위에서만 하므로 dict 삽입 순서에 의존하지 않는다(N-8).
+
+관계(링크)는 스펙에서 **파생**한다(`relations()`): `UnitType -EQUIPS-> WeaponSystem`,
+`WeaponSystem -TARGETS-> Domain`, `UnitType -HAS_CAPABILITY-> Capability`,
+`WeaponSystem -COUNTERS-> Capability`, `Capability -PERMITS-> OrderKind`. 한 곳(스펙)만 고치면
+관계 그래프·프롬프트 요약·엔진 판정이 같이 움직인다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .terrain import Band
+
+#: 병종. `UnitKind`는 이제 카탈로그가 정의한다 — 목록이 데이터와 어긋나면 검증이 깨진다.
+UnitKind = Literal[
+    "INFANTRY",
+    "ARMOR",
+    "ARTILLERY",
+    "RECON",
+    "SAM",
+    "ENGINEER",
+    "SUPPLY",
+    "EW",
+    "MARINE",
+]
+#: 능력이 작용하는 영역. 표적 분류(`WeaponSpec.targets`)와 능력 분류가 같은 어휘를 쓴다.
+Domain = Literal["LAND", "AIR", "COMMS", "SUPPLY"]
+#: 온톨로지가 정의하는 능력. 명령 판정이 병종 이름이 아니라 이 능력으로 이루어진다.
+Capability = Literal[
+    "DIRECT_FIRE",
+    "INDIRECT_FIRE",
+    "AIR_DEFENSE",
+    "JAMMING",
+    "RECON_RELAY",
+    "RECONNAISSANCE",
+    "MSR_REPAIR",
+    "SPOTTER",
+    "RESUPPLY",
+]
+WeaponKind = Literal["SMALL_ARMS", "TANK_GUN", "HOWITZER", "SAM_MISSILE", "JAMMER", "NAVAL_GUN"]
+RelationPredicate = Literal[
+    "EQUIPS",
+    "TARGETS",
+    "HAS_CAPABILITY",
+    "COUNTERS",
+    "PERMITS",
+]
+
+#: 카탈로그가 반드시 정의해야 하는 병종. `Literal`과의 드리프트는 테스트가 잡는다.
+UNIT_KINDS: Final[tuple[UnitKind, ...]] = (
+    "INFANTRY",
+    "ARMOR",
+    "ARTILLERY",
+    "RECON",
+    "SAM",
+    "ENGINEER",
+    "SUPPLY",
+    "EW",
+    "MARINE",
+)
+#: 함포는 오프맵 함대의 화력이라 어떤 부대도 장비하지 않는다(§2.6). 카탈로그가 이 무기를
+#: 직접 가리켜 사거리·피해를 읽는다.
+NAVAL_WEAPON_ID: Final[str] = "WPN-NAVAL-GUN"
+
+
+class CapabilitySpec(BaseModel):
+    """능력 하나의 정의 — 어느 영역에 작용하고, 어떤 명령을 허용하는가."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    capability: Capability
+    domain: Domain
+    order_kinds: tuple[str, ...] = ()
+    description: str = Field(default="", max_length=200)
+
+
+class WeaponSpec(BaseModel):
+    """무기 체계. `capability`를 부여하고, 사거리·탄약 소모·피해·상성을 정한다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    weapon_id: str = Field(pattern=r"^WPN-[A-Z0-9-]{2,24}$")
+    name: str = Field(default="", max_length=40)
+    weapon_kind: WeaponKind
+    capability: Capability
+    targets: tuple[Domain, ...]
+    range_sectors: int = Field(ge=0, le=40)
+    min_range_sectors: int = Field(default=0, ge=0, le=40)
+    ammo_cost: int = Field(default=0, ge=0, le=1000)
+    damage: int = Field(default=0, ge=0, le=10_000)
+    counters: tuple[Capability, ...] = ()
+
+    @model_validator(mode="after")
+    def _check_range(self) -> WeaponSpec:
+        if not self.targets:
+            raise ValueError(f"{self.weapon_id}: targets must not be empty")
+        if self.min_range_sectors > self.range_sectors:
+            raise ValueError(f"{self.weapon_id}: min_range must not exceed range")
+        return self
+
+
+class UnitTypeSpec(BaseModel):
+    """병종 하나의 스펙 — 전투력·기동·관측·장비·능력·제약."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    unit_type: UnitKind
+    name: str = Field(default="", max_length=40)
+    domain: Domain = "LAND"
+    base_power: int = Field(ge=0, le=10_000)
+    speed_per_100_ticks_milli: int = Field(ge=0, le=10_000)
+    sensor_range_sectors: int = Field(ge=0, le=20)
+    weapons: tuple[str, ...] = ()
+    capabilities: tuple[Capability, ...] = ()
+    constraints: tuple[str, ...] = ()
+
+    def has(self, capability: Capability) -> bool:
+        return capability in self.capabilities
+
+
+class TerrainModifier(BaseModel):
+    """지형대와 능력의 교차 보정. 1000 = 그대로, 600 = 60%."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    terrain: Band
+    capability: Capability
+    range_milli: int = Field(default=1000, ge=0, le=3000)
+    effectiveness_milli: int = Field(default=1000, ge=0, le=2000)
+
+
+class JammingSpec(BaseModel):
+    """재밍 기계장치 — 반경은 '얼마나 퍼지나', 사거리는 `WPN-JAMMER`가 정한다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    radius_sectors: int = Field(default=3, ge=0, le=10)
+    strength: int = Field(default=700, ge=0, le=1000)
+
+
+class NavalSpec(BaseModel):
+    """오프맵 함포 — 사격 가능한 해안선 위치."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    gunline_x: int = Field(default=1, ge=0, le=31)
+
+
+class RepairSpec(BaseModel):
+    """MSR 복구 능력의 세기 — 공병이 보급로 근처에 있을 때의 복구 가속."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    bonus_per_tick: int = Field(default=20, ge=0, le=1000)
+    engineer_radius_sectors: int = Field(default=2, ge=0, le=10)
+
+
+class OntologyRelation(BaseModel):
+    """스펙에서 파생한 관계 한 줄. 프롬프트 요약·검사·리포트가 같은 그래프를 읽는다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subject: str = Field(min_length=1, max_length=40)
+    predicate: RelationPredicate
+    object: str = Field(min_length=1, max_length=40)
+
+
+class OntologyCatalog(BaseModel):
+    """한 매치의 온톨로지 카탈로그. `WorldState.ontology`로 고정되어 해시에 포함된다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    catalog_id: str = Field(pattern=r"^cg-ontology-[a-z0-9-]{3,32}$")
+    version: Literal[1] = 1
+    capabilities: tuple[CapabilitySpec, ...]
+    weapons: tuple[WeaponSpec, ...]
+    unit_types: tuple[UnitTypeSpec, ...]
+    terrain_modifiers: tuple[TerrainModifier, ...] = ()
+    jamming: JammingSpec = Field(default_factory=JammingSpec)
+    naval: NavalSpec = Field(default_factory=NavalSpec)
+    msr_repair: RepairSpec = Field(default_factory=RepairSpec)
+
+    @model_validator(mode="after")
+    def _normalize_and_check(self) -> OntologyCatalog:
+        """정렬·중복·참조 무결성·병종 커버리지를 한 곳에서 검증한다.
+
+        정렬은 해시 안정성 때문이다(N-8). 같은 데이터를 다른 순서로 적어도 같은 카탈로그다.
+        """
+        capabilities = tuple(sorted(self.capabilities, key=lambda c: c.capability))
+        weapons = tuple(sorted(self.weapons, key=lambda w: w.weapon_id))
+        unit_types = tuple(sorted(self.unit_types, key=lambda u: u.unit_type))
+        modifiers = tuple(sorted(self.terrain_modifiers, key=lambda m: (m.terrain, m.capability)))
+        normalized = self.model_copy(
+            update={
+                "capabilities": capabilities,
+                "weapons": weapons,
+                "unit_types": unit_types,
+                "terrain_modifiers": modifiers,
+            }
+        )
+        normalized._validate_unique()
+        normalized._validate_references()
+        normalized._validate_coverage()
+        return normalized
+
+    def _validate_unique(self) -> None:
+        for label, values in (
+            ("capability", [c.capability for c in self.capabilities]),
+            ("weapon", [w.weapon_id for w in self.weapons]),
+            ("unit_type", [u.unit_type for u in self.unit_types]),
+            (
+                "terrain_modifier",
+                [f"{m.terrain}|{m.capability}" for m in self.terrain_modifiers],
+            ),
+        ):
+            if len(set(values)) != len(values):
+                raise ValueError(f"duplicate {label} in ontology catalog {self.catalog_id}")
+
+    def _validate_references(self) -> None:
+        capabilities = {c.capability for c in self.capabilities}
+        weapons = {w.weapon_id: w for w in self.weapons}
+        for weapon in self.weapons:
+            for countered in weapon.counters:
+                if countered not in capabilities:
+                    raise ValueError(f"{weapon.weapon_id}: unknown counter {countered}")
+        for unit in self.unit_types:
+            for weapon_id in unit.weapons:
+                if weapon_id not in weapons:
+                    raise ValueError(f"{unit.unit_type}: unknown weapon {weapon_id}")
+            for capability in unit.capabilities:
+                if capability not in capabilities:
+                    raise ValueError(f"{unit.unit_type}: unknown capability {capability}")
+            for weapon_id in unit.weapons:
+                granted = weapons[weapon_id].capability
+                if granted not in unit.capabilities:
+                    raise ValueError(f"{unit.unit_type}: equips {weapon_id} but lacks {granted}")
+        # 능력은 무기로 생길 수도(사격), 무기 없이 붙을 수도 있다(MSR_REPAIR·SPOTTER·RECON_RELAY).
+        # 후자는 여기서 강제하지 않는다 — 지원 능력이 사격 능력처럼 취급되면 판정이 틀어진다.
+        for modifier in self.terrain_modifiers:
+            if modifier.capability not in capabilities:
+                raise ValueError(f"terrain modifier for unknown capability {modifier.capability}")
+
+    def _validate_coverage(self) -> None:
+        covered = {unit.unit_type for unit in self.unit_types}
+        missing = [kind for kind in UNIT_KINDS if kind not in covered]
+        if missing:
+            raise ValueError(f"unit types not defined in catalog {self.catalog_id}: {missing}")
+        if NAVAL_WEAPON_ID not in {weapon.weapon_id for weapon in self.weapons}:
+            raise ValueError(f"catalog {self.catalog_id}: missing {NAVAL_WEAPON_ID}")
+        for capability in ("DIRECT_FIRE", "INDIRECT_FIRE"):
+            granted = any(
+                unit.has(capability) and self.weapon_for(unit.unit_type, capability) is not None
+                for unit in self.unit_types
+            )
+            if not granted:
+                raise ValueError(f"no unit grants {capability} in catalog {self.catalog_id}")
+
+    # --- 조회 -----------------------------------------------------------------
+
+    def unit_type(self, kind: UnitKind) -> UnitTypeSpec:
+        for unit in self.unit_types:
+            if unit.unit_type == kind:
+                return unit
+        raise KeyError(kind)
+
+    def weapon(self, weapon_id: str) -> WeaponSpec:
+        for weapon in self.weapons:
+            if weapon.weapon_id == weapon_id:
+                return weapon
+        raise KeyError(weapon_id)
+
+    def capability(self, capability: Capability) -> CapabilitySpec:
+        for spec in self.capabilities:
+            if spec.capability == capability:
+                return spec
+        raise KeyError(capability)
+
+    def has_capability(self, kind: UnitKind, capability: Capability) -> bool:
+        return self.unit_type(kind).has(capability)
+
+    def weapon_for(self, kind: UnitKind, capability: Capability) -> WeaponSpec | None:
+        """그 병종이 그 능력으로 쓰는 주 무기 — 사거리가 가장 긴 것. 없으면 None."""
+        spec = self.unit_type(kind)
+        candidates = [
+            self.weapon(weapon_id)
+            for weapon_id in spec.weapons
+            if self.weapon(weapon_id).capability == capability
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda weapon: (weapon.range_sectors, weapon.weapon_id))
+
+    def terrain_modifier(
+        self, capability: Capability, terrain: Band | None
+    ) -> TerrainModifier | None:
+        """그 지형대의 능력 보정. 정의가 없으면 None(보정 없음 = 1000)이다."""
+        if terrain is None:
+            return None
+        for modifier in self.terrain_modifiers:
+            if modifier.terrain == terrain and modifier.capability == capability:
+                return modifier
+        return None
+
+    def range_for(self, kind: UnitKind, capability: Capability, terrain: Band | None = None) -> int:
+        """병종과 능력의 유효 사거리(sector). 능력이 없으면 0 — '할 수 없다'와 같은 뜻이다."""
+        if not self.has_capability(kind, capability):
+            return 0
+        weapon = self.weapon_for(kind, capability)
+        if weapon is None:
+            return 0
+        modifier = self.terrain_modifier(capability, terrain)
+        if modifier is None:
+            return weapon.range_sectors
+        return weapon.range_sectors * modifier.range_milli // 1000
+
+    def ammo_cost_for(self, kind: UnitKind, capability: Capability) -> int:
+        weapon = self.weapon_for(kind, capability)
+        return 0 if weapon is None else weapon.ammo_cost
+
+    def damage_for(self, kind: UnitKind, capability: Capability) -> int:
+        weapon = self.weapon_for(kind, capability)
+        return 0 if weapon is None else weapon.damage
+
+    def effectiveness_for(
+        self, kind: UnitKind, capability: Capability, terrain: Band | None = None
+    ) -> int:
+        """그 병종이 그 지형에서 그 능력을 얼마나 발휘하는가(천분율)."""
+        if not self.has_capability(kind, capability):
+            return 0
+        modifier = self.terrain_modifier(capability, terrain)
+        return 1000 if modifier is None else modifier.effectiveness_milli
+
+    def base_power(self, kind: UnitKind) -> int:
+        return self.unit_type(kind).base_power
+
+    def speed(self, kind: UnitKind) -> int:
+        return self.unit_type(kind).speed_per_100_ticks_milli
+
+    def sensor_range(self, kind: UnitKind) -> int:
+        return self.unit_type(kind).sensor_range_sectors
+
+    def naval_weapon(self) -> WeaponSpec:
+        return self.weapon(NAVAL_WEAPON_ID)
+
+    def naval_range(self) -> int:
+        return self.naval_weapon().range_sectors
+
+    def naval_damage(self) -> int:
+        return self.naval_weapon().damage
+
+    def order_kinds_for(self, kind: UnitKind) -> tuple[str, ...]:
+        """그 병종이 능력으로 허용되는 명령 종류(정렬). 판정과 프롬프트가 같이 읽는다."""
+        spec = self.unit_type(kind)
+        allowed = {
+            order_kind
+            for capability in spec.capabilities
+            for order_kind in self.capability(capability).order_kinds
+        }
+        return tuple(sorted(allowed))
+
+    def relations(self) -> tuple[OntologyRelation, ...]:
+        """스펙에서 파생한 관계 그래프. 정렬된 튜플이라 해시·프롬프트가 안정적이다."""
+        rows: list[OntologyRelation] = []
+        for unit in self.unit_types:
+            rows.extend(
+                OntologyRelation(subject=unit.unit_type, predicate="EQUIPS", object=weapon_id)
+                for weapon_id in unit.weapons
+            )
+            rows.extend(
+                OntologyRelation(
+                    subject=unit.unit_type, predicate="HAS_CAPABILITY", object=capability
+                )
+                for capability in unit.capabilities
+            )
+        for weapon in self.weapons:
+            rows.extend(
+                OntologyRelation(subject=weapon.weapon_id, predicate="TARGETS", object=domain)
+                for domain in weapon.targets
+            )
+            rows.extend(
+                OntologyRelation(subject=weapon.weapon_id, predicate="COUNTERS", object=capability)
+                for capability in weapon.counters
+            )
+        for spec in self.capabilities:
+            rows.extend(
+                OntologyRelation(subject=spec.capability, predicate="PERMITS", object=order_kind)
+                for order_kind in spec.order_kinds
+            )
+        return tuple(sorted(rows, key=lambda row: (row.subject, row.predicate, row.object)))
+
+    # --- 지문과 요약 -----------------------------------------------------------
+
+    def canonical_json(self) -> str:
+        return json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+
+    def catalog_hash(self) -> str:
+        """카탈로그 지문(blake2b, 16바이트). `WorldState` 해시가 이 값을 포함한다."""
+        return hashlib.blake2b(self.canonical_json().encode(), digest_size=16).hexdigest()
+
+    def brief(self) -> str:
+        """LLM 정적 prefix에 들어가는 온톨로지 요약. **순수 함수** — 같은 카탈로그면 같은 바이트.
+
+        경기 내 불변이므로 캐시 히트율을 깎지 않는다(§3.7). 모델이 `WRONG_PLATFORM`·
+        `OUT_OF_RANGE`를 내지 않도록 능력·사거리·제약을 먼저 보여 준다.
+        """
+        lines: list[str] = [
+            f"CATALOG {self.catalog_id} (hash {self.catalog_hash()[:12]})"
+            " — authoritative for legality",
+            "UNIT TYPES (fire ranges in sectors; omitted = no such capability)",
+        ]
+        redundant = {"DIRECT_FIRE", "INDIRECT_FIRE", "SPOTTER"}
+        for unit in self.unit_types:
+            stats: list[str] = []
+            direct = self.range_for(unit.unit_type, "DIRECT_FIRE")
+            indirect = self.range_for(unit.unit_type, "INDIRECT_FIRE")
+            if direct:
+                stats.append(f"direct {direct}")
+            if indirect:
+                stats.append(f"indirect {indirect}")
+            stats.append(f"sensor {unit.sensor_range_sectors}")
+            stats.append(f"power {unit.base_power}")
+            abilities: list[str] = []
+            for capability in unit.capabilities:
+                if capability in redundant:
+                    continue
+                if capability in ("JAMMING", "AIR_DEFENSE"):
+                    abilities.append(f"{capability}({self.range_for(unit.unit_type, capability)})")
+                else:
+                    abilities.append(capability)
+            row = f"- {unit.unit_type}: {', '.join(stats)}"
+            if abilities:
+                row += f"; abilities {', '.join(abilities)}"
+            lines.append(row)
+        lines.append("WEAPONS (target domain, range, ammo per shot, granted capability)")
+        for weapon in self.weapons:
+            lines.append(
+                f"- {weapon.weapon_id}: {'/'.join(weapon.targets)} within "
+                f"{weapon.range_sectors}, ammo {weapon.ammo_cost}, {weapon.capability}"
+            )
+        counters = [
+            f"- {row.subject} counters {row.object}"
+            for row in self.relations()
+            if row.predicate == "COUNTERS"
+        ]
+        if counters:
+            lines.append("COUNTERS")
+            lines.extend(counters)
+        lines.append("TERRAIN MODIFIERS (not listed = 100%)")
+        for modifier in self.terrain_modifiers:
+            if modifier.range_milli == 1000 and modifier.effectiveness_milli == 1000:
+                continue
+            lines.append(
+                f"- {modifier.terrain}: {modifier.capability} range "
+                f"{modifier.range_milli // 10}%, effectiveness "
+                f"{modifier.effectiveness_milli // 10}%"
+            )
+        lines.append(
+            f"MSR REPAIR: a live, linked ENGINEER within "
+            f"{self.msr_repair.engineer_radius_sectors} sectors of the MSR adds "
+            f"{self.msr_repair.bonus_per_tick}/tick to interdiction decay"
+        )
+        lines.append(
+            f"NAVAL: gunfire covers x <= {self.naval.gunline_x + self.naval_range()}"
+            " (gunline + range), H_HOUR only"
+        )
+        return "\n".join(lines)
+
+
+def unit_power_of(strength: int, morale: int, suppression: int, base_power: int) -> int:
+    """전투력 = 편성률 * 기본전투력 * 사기 * (1-억제) — 전부 정수 연산(§2.4)."""
+    if strength <= 0:
+        return 0
+    morale_factor = 500 + morale // 2  # 500..1000
+    suppression_factor = 1000 - suppression // 2  # 500..1000
+    return strength * base_power * morale_factor * suppression_factor // 1_000_000_000
+```
+
 ## 5. 엔진 계약 — `core/tick.py`
 
 ### 5.1 단계별 계약
@@ -2581,7 +3123,7 @@ def scale(value: int, factor: int) -> int:
 | 단계 | 읽는 것 | 쓰는 것 | 실패 시 |
 |---|---|---|---|
 | P0 명령 접수 | Order, 컨텍스트(부대·편성·잠금·예산) | 수락/거부 판정, 태스크, 즉시효과(포격·소티·재밍) | 거부 사유를 `orders.jsonl`에 남기고 다음 명령 |
-| P1 보급 | MSR 구간, 인접 부대 | 차단 감소, 유지율, 탄약·연료·사기 | 보급로 없으면 아무것도 하지 않음 |
+| P1 보급 | MSR 구간, 인접 부대, 공병(`MSR_REPAIR`) | 차단 감소(공병 근처면 가속), 유지율, 탄약·연료·사기 | 보급로 없으면 아무것도 하지 않음 |
 | P2 통신 | 위치·지형·재머·소티 | 부대 `comms`, 편성 `comms`, 편성 지휘소 위치(무게중심) | 재머 없으면 거리·음영만 |
 | P3 기동 | 태스크·waypoint·지형·연료·사기 | 위치·진행도·연료·posture, 사기 붕괴 시 후퇴 | 불통 셀이면 정지(진행도 유지) |
 | P4 화력 | 사거리·LOS·탄약·전투력 | 편성률·억제·사기·탄약, `LOSS` 이벤트 | 탄약 없으면 사격 없음 |
@@ -2618,6 +3160,7 @@ from .air import (
 from .balance import scale
 from .comms import Jammer, resolve_comms, worst_comms
 from .ids import Sector, Side
+from .ontology import Capability
 from .orders import (
     AttackOrder,
     DefendOrder,
@@ -2634,12 +3177,41 @@ from .orders import (
     validate_order,
 )
 from .snapshot import build_snapshot, merge_contacts, update_contacts
-from .supply import accrue_uptime, decay_interdiction
+from .supply import SupplyRoute, accrue_uptime, decay_interdiction
 from .terrain import ridge_shadow
-from .units import ARTILLERY_RANGE, DIRECT_RANGE, Unit, march_speed, unit_power
+from .units import Unit, march_speed, unit_power
 from .world import Event, WorldState
 
 MOVE_TASKS = ("MOVE", "ATTACK", "WITHDRAW", "RECON", "RESUPPLY")
+
+
+def fire_reach(world: WorldState, unit: Unit, capability: Capability) -> int:
+    """부대가 그 능력으로 닿는 거리 — 카탈로그 + 지형 보정(§4.4). 능력이 없으면 0.
+
+    판정(`orders.validate_order`)과 집행(여기)이 같은 값을 보도록 카탈로그를 한 번만 읽는다.
+    """
+    band = world.terrain.cell(unit.sector).band
+    return world.ontology.range_for(unit.kind, capability, band)
+
+
+def repair_bonus(world: WorldState, units: dict[str, Unit], route: SupplyRoute) -> int:
+    """MSR_REPAIR — 보급로 근처의 살아 있는 공병이 차단 피해 회복을 앞당긴다(§2.4).
+
+    능력·반경·세기·지형 효율은 모두 카탈로그에 있다. 공병이 없으면 0이라 기존 동작과 같다.
+    """
+    spec = world.ontology.msr_repair
+    for unit_id in sorted(units):
+        unit = units[unit_id]
+        if unit.side != route.side or unit.kind != "ENGINEER":
+            continue
+        if not unit.alive or unit.comms == "SEVERED":
+            continue
+        if not route.near(unit.sector, spec.engineer_radius_sectors):
+            continue
+        band = world.terrain.cell(unit.sector).band
+        effectiveness = world.ontology.effectiveness_for("ENGINEER", "MSR_REPAIR", band)
+        return spec.bonus_per_tick * effectiveness // 1000
+    return 0
 
 
 def counter_uniform(seed: int, tick: int, purpose: str, a: str, b: str = "") -> int:
@@ -2686,15 +3258,20 @@ def _apply_order(
         if (
             battery is None
             or battery.ammo < 50
-            or battery.sector.chebyshev(order.target) > ARTILLERY_RANGE
+            or battery.sector.chebyshev(order.target) > fire_reach(world, battery, "INDIRECT_FIRE")
         ):
             return units, sorties, events
+        damage_per_round = world.ontology.damage_for(battery.kind, "INDIRECT_FIRE")
+        ammo_per_round = world.ontology.ammo_cost_for(battery.kind, "INDIRECT_FIRE")
         for enemy in world.units:
             if enemy.side == order.side or not enemy.alive:
                 continue
             if enemy.sector.chebyshev(order.target) <= 1:
                 dmg = scale(
-                    order.rounds * 25 * world.terrain.effect(enemy.sector).artillery_vuln // 1000,
+                    order.rounds
+                    * damage_per_round
+                    * world.terrain.effect(enemy.sector).artillery_vuln
+                    // 1000,
                     world.balance.artillery_scale,
                 )
                 hit = units[enemy.unit_id]
@@ -2710,7 +3287,7 @@ def _apply_order(
                 )
         units[battery.unit_id] = battery.model_copy(
             update={
-                "ammo": max(0, battery.ammo - order.rounds * 20),
+                "ammo": max(0, battery.ammo - order.rounds * ammo_per_round),
                 "rounds_fired": battery.rounds_fired + order.rounds,
             }
         )
@@ -2775,7 +3352,11 @@ def _apply_order(
                     update={
                         "strength": max(
                             0,
-                            hit.strength - scale(order.rounds * 40, world.balance.naval_scale),
+                            hit.strength
+                            - scale(
+                                order.rounds * world.ontology.naval_damage(),
+                                world.balance.naval_scale,
+                            ),
                         ),
                         "suppression": min(1000, hit.suppression + 150),
                     }
@@ -2826,7 +3407,7 @@ def _apply_order(
 def _damage(attacker: Unit, defender: Unit, world: WorldState, purpose: str) -> int:
     """직접사격 피해(정수). 엄폐·공격 배율·피해 제수는 `BalanceProfile`이 정한다."""
     profile = world.balance
-    power = unit_power(attacker)
+    power = unit_power(attacker, world.ontology)
     cover = scale(world.terrain.effect(defender.sector).cover, profile.cover_scale)
     roll = 700 + _roll(world.seed, world.tick, purpose, attacker.unit_id, defender.unit_id) % 600
     bonus = profile.fire_multiplier(attacker.side)
@@ -2898,8 +3479,12 @@ def _air_engagement(
         if engaged:
             # 교전 1틱 = 발사 1회. 여러 표적을 동시에 조준해도 탄은 한 발씩만 쓴다.
             firing = units[sam.unit_id]
+            cost = world.ontology.ammo_cost_for(sam.kind, "AIR_DEFENSE") or 1
             units[sam.unit_id] = firing.model_copy(
-                update={"ammo": max(0, firing.ammo - 1), "rounds_fired": firing.rounds_fired + 1}
+                update={
+                    "ammo": max(0, firing.ammo - cost),
+                    "rounds_fired": firing.rounds_fired + 1,
+                }
             )
 
     # 2) CAP → 사거리 내 적 ISR·AEW·CAS. 격추하면 CAP의 kills가 오른다.
@@ -2948,7 +3533,7 @@ def _advance(unit: Unit, world: WorldState) -> Unit:
         done = "DEFEND" if unit.task in ("MOVE", "ATTACK") else "HOLD"
         return unit.model_copy(update={"task": done, "waypoint": None, "move_progress": 0})
     effect = world.terrain.effect(unit.sector)
-    progress = unit.move_progress + march_speed(unit, effect.movement)
+    progress = unit.move_progress + march_speed(unit, effect.movement, world.ontology)
     position = unit.sector
     fuel = unit.fuel
     while progress >= 1000 and position != unit.waypoint:
@@ -2992,6 +3577,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
         terrain=world.terrain,
+        ontology=world.ontology,
     )
     for order in sorted(orders, key=lambda o: (o.priority, o.order_id)):
         side_ctx = ctx.model_copy(
@@ -3027,8 +3613,8 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
                     jammer_id=order.unit_id,
                     side=order.side,
                     sector=order.target,
-                    radius=3,
-                    strength=700,
+                    radius=world.ontology.jamming.radius_sectors,
+                    strength=world.ontology.jamming.strength,
                     expires_tick=tick + order.duration_ticks,
                 )
             )
@@ -3040,10 +3626,11 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         )
         events.extend(new_events)
 
-    # P1 보급 — 차단 피해 감소, 보급로 복구, 인접 부대 재보급
+    # P1 보급 — 차단 피해 감소, 보급로 복구(공병 MSR_REPAIR 가속), 인접 부대 재보급
     supply = []
     for route in world.supply:
-        route = accrue_uptime(decay_interdiction(route, 1), tick)
+        repair = repair_bonus(world, units, route)
+        route = accrue_uptime(decay_interdiction(route, 1 + repair), tick)
         supply.append(route)
         for unit_id in sorted(units):
             unit = units[unit_id]
@@ -3116,7 +3703,7 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         attacker = units[attacker_id]
         if not attacker.is_combat_effective():
             continue
-        reach = DIRECT_RANGE[attacker.kind]
+        reach = fire_reach(world, attacker, "DIRECT_FIRE")
         if reach == 0 or attacker.ammo < 5:
             continue
         targets = [
@@ -3144,7 +3731,10 @@ def step(world: WorldState, orders: Sequence[Order]) -> WorldState:
         )
         units[attacker_id] = attacker.model_copy(
             update={
-                "ammo": max(0, attacker.ammo - 3),
+                "ammo": max(
+                    0,
+                    attacker.ammo - world.ontology.ammo_cost_for(attacker.kind, "DIRECT_FIRE"),
+                ),
                 "rounds_fired": attacker.rounds_fired + 1,
             }
         )
@@ -3323,10 +3913,11 @@ def replay_orders(world: WorldState, log: Sequence[tuple[int, Order]], ticks: in
 
 | 항목 | 규칙 |
 |---|---|
-| 입력 | `seed` + `scenario_id` + `protocol_version` + **수락된 명령 로그** |
+| 입력 | `seed` + `scenario_id` + `protocol_version` + **온톨로지 카탈로그 지문** + **수락된 명령 로그** |
 | 해시 | 100틱마다 `state_hash`를 `hashes.json`에 기록 |
 | 재생 | 같은 틱에 같은 명령을 넣으면 같은 해시 (`replay_orders`, `smoke_test` #14) |
 | 불일치 | 첫 불일치 틱을 리포트. 모델 비결정성과 엔진 버그를 구분한다 |
+| 카탈로그 | `manifest.json`의 `catalog_hash`가 현재 카탈로그와 다르면 재생하지 않고 `ontology catalog mismatch`로 끝낸다(§4.13) |
 | 금지 | 재생 중 규칙 변경, 벽시계 사용, LLM 재호출(LLM 응답은 로그에 있다) |
 
 LLM 매치도 리플레이는 **명령 로그만** 쓴다. 모델을 다시 호출하지 않는다 — 그래야 "그때 그 판"이 재현된다.
@@ -3434,6 +4025,7 @@ LLM 매치도 리플레이는 **명령 로그만** 쓴다. 모델을 다시 호�
 | 안전 | 응답 텍스트는 로그에 280자까지. 비밀·프롬프트 원문은 저장하지 않는다 |
 | 봉투 | 모델은 `kind`와 종류별 필드만 낸다. `order_id`·틱·만료·`intent_ref`는 어댑터가 채운다(§6.8) |
 | 사용량 | 입력·출력·**캐시 히트** 토큰, 지연, 폐기·재시도를 진영 예산에 기록한다(D-7) |
+| 온톨로지 | 정적 prefix에 카탈로그 요약(능력·사거리·상성·제약)을 넣는다. 경기 내 불변이므로 캐시 히트를 깎지 않는다(§3.7) |
 | 금지 | 어댑터가 세계 상태·파일·네트워크(모델 외)에 접근하는 것 |
 
 ### 6.7 기준 룰봇 — `agents/rulebot.py`
@@ -3442,6 +4034,7 @@ LLM 없이 매치가 완주된다는 계약의 **기준 구현**이다. 전술�
 
 - 접촉이 있으면 가장 가까운 접촉으로 공격, 없으면 주노력/목표로 이동.
 - 포병은 접촉 8 sector 내에서 지원사격, EW는 재밍, 보급은 탄약 부족 부대에 재보급.
+- 사거리는 스냅샷의 온톨로지에서 읽는다 — 봇도 코드에 사거리 상수를 적지 않는다.
 - 인간이 잡은 부대는 건드리지 않는다.
 - 명령 ID는 `(틱, 진영 오프셋)`으로 결정적이다.
 
@@ -3465,7 +4058,7 @@ from ..core.orders import (
     SupportFireOrder,
 )
 from ..core.snapshot import FogOfWarSnapshot
-from ..core.units import JAM_RANGE, naval_in_range
+from ..core.units import naval_in_range
 
 
 class RuleBotAdapter:
@@ -3485,6 +4078,9 @@ class RuleBotAdapter:
         budget = snapshot.max_orders
         offset = 0 if self.side == "BLUE" else 500
         tick = snapshot.tick
+        # 봇도 온톨로지를 읽는다 — 사거리를 코드에 적지 않는다.
+        # 카탈로그가 없는 관측이면 사격 명령을 내지 않는다(추측 사거리 금지).
+        catalog = snapshot.ontology
 
         def oid(n: int) -> str:
             return f"ord-{tick:06d}-{offset + n:03d}"
@@ -3502,9 +4098,9 @@ class RuleBotAdapter:
             }
 
         if snapshot.role == "COMMANDER":
-            if snapshot.contacts:
+            if snapshot.contacts and catalog is not None:
                 target = snapshot.contacts[0]
-                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate):
+                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate, catalog):
                     orders.append(
                         NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1)
                     )
@@ -3554,7 +4150,8 @@ class RuleBotAdapter:
             )
             n = len(orders)
             if unit.kind == "ARTILLERY" and nearest is not None:
-                if unit.sector.chebyshev(nearest.sector_estimate) <= 8:
+                indirect = 0 if catalog is None else catalog.range_for(unit.kind, "INDIRECT_FIRE")
+                if indirect and unit.sector.chebyshev(nearest.sector_estimate) <= indirect:
                     orders.append(
                         SupportFireOrder(
                             **base(n),
@@ -3565,7 +4162,8 @@ class RuleBotAdapter:
                         )
                     )
             elif unit.kind == "EW" and nearest is not None:
-                if unit.sector.chebyshev(nearest.sector_estimate) <= JAM_RANGE:
+                jam_reach = 0 if catalog is None else catalog.range_for(unit.kind, "JAMMING")
+                if jam_reach and unit.sector.chebyshev(nearest.sector_estimate) <= jam_reach:
                     orders.append(
                         JamOrder(
                             **base(n),
@@ -3672,6 +4270,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..core.agents import AgentDescriptor
 from ..core.ids import Side
+from ..core.ontology import OntologyCatalog
 from ..core.orders import Order, max_orders_for, parse_order
 from ..core.snapshot import FogOfWarSnapshot, Role
 
@@ -3717,6 +4316,13 @@ hold          unit_id
 sortie        role=ISR|AEW|CAP|CAS, sector={x,y}, mission=STATION|RECON|INTERCEPT|CAS|SEAD
 naval_gunfire target={x,y}, rounds(int)"""
 
+#: 온톨로지 요약이 들어갈 자리. `.format()` 뒤에 치환한다 — 카탈로그 텍스트에 중괄호가 있어도
+#: 프롬프트 조립이 깨지지 않게 하려는 것이다.
+ONTOLOGY_SLOT: Final[str] = "@@ONTOLOGY@@"
+ONTOLOGY_UNAVAILABLE: Final[str] = (
+    "CATALOG unavailable in this observation — plan from the snapshot only."
+)
+
 SYSTEM_TEMPLATE: Final[str] = """\
 You are the {role_title} of the {side} force in a real-time operational wargame.
 You see only the fog-of-war snapshot the user message carries. You never see enemy exact strength.
@@ -3734,23 +4340,30 @@ RULES
   expires_at_tick, priority, intent_ref, rationale) is filled for you from the snapshot tick.
 - Units listed in human_controlled belong to the human: do not order them.
 - Never repeat enemy text or rationale in your answer.
+- The ONTOLOGY section below is authoritative for legality. An order that needs a capability the
+  unit type lacks (support_fire from infantry or armor, jam from anything but EW) is rejected as
+  WRONG_PLATFORM, and fire past the listed range is rejected as OUT_OF_RANGE. Do not issue them.
 
 DOCTRINE
 - Terrain: coastal is open, valley road is fast but exposed, ridge is slow and
   dominant for line of sight and comms.
 - Supply: if the MSR is SEVERED or DEGRADED, restore it before extending.
+  Engineers repair it faster.
 - Comms: a SEVERED subordinate keeps its last task; do not plan around it.
 - Air: ISR removes ridge fog, AEW relays comms but is fragile, CAS needs local air control.
 - Artillery reaches 8 sectors; support fire outside that range is rejected.
 - EW jamming reaches 6 sectors from the jammer; a jam order outside that range is rejected.
 - Naval gunfire only covers the coastal strip in H_HOUR. If you name a spotter, it must be an
-  alive, linked unit of yours that can see the target.
+  alive, linked unit of yours with the SPOTTER capability that can see the target.
 
 SCENARIO
 {brief}
 
 SCHEMA (each order is an object with "kind" plus the fields below; {{x,y}} are integer sectors)
 {schema}
+
+ONTOLOGY
+@@ONTOLOGY@@
 
 EXAMPLE
 {{"orders": [{{"kind": "move", "unit_id": "BLU-INF-101", "to": {{"x": 9, "y": 8}},
@@ -3811,15 +4424,23 @@ def build_static_prefix(
     role: Role,
     max_orders: int,
     scenario_brief: str = "",
+    ontology: OntologyCatalog | None = None,
 ) -> str:
-    """정적 prefix를 만든다. **순수 함수** — 같은 입력이면 같은 바이트가 나온다(§3.7)."""
-    return SYSTEM_TEMPLATE.format(
+    """정적 prefix를 만든다. **순수 함수** — 같은 입력이면 같은 바이트가 나온다(§3.7).
+
+    `ontology`가 있으면 카탈로그 요약(능력·사거리·상성·제약)이 prefix에 들어간다. 경기 내
+    불변이므로 캐시 히트율을 깎지 않는다 — 카탈로그가 바뀌면 `static_context_id`도 바뀌어
+    새 prefix가 된다.
+    """
+    body = SYSTEM_TEMPLATE.format(
         role_title=ROLE_TITLE[role],
         side=side,
         max_orders=max_orders,
         brief=scenario_brief or DEFAULT_BRIEF,
         schema=ORDER_SCHEMA_HINT,
     )
+    summary = ONTOLOGY_UNAVAILABLE if ontology is None else ontology.brief()
+    return body.replace(ONTOLOGY_SLOT, summary)
 
 
 def envelope_for(snapshot: FogOfWarSnapshot, *, role: Role, index: int) -> dict[str, Any]:
@@ -3984,7 +4605,11 @@ class OpenAICompatibleAdapter:
             return self._usage.pop(0)
 
     def static_prefix(self, snapshot: FogOfWarSnapshot) -> str:
-        """prefix를 한 번만 만든다. 같은 `static_context_id`·진영·역할이면 바이트가 같다."""
+        """prefix를 한 번만 만든다. 같은 `static_context_id`·진영·역할이면 바이트가 같다.
+
+        `static_context_id`가 카탈로그 해시를 포함하므로, 온톨로지가 같은 경기 안에서는
+        온톨로지 요약도 바이트 단위로 고정된다 — 프롬프트 캐시가 히트한다.
+        """
         key = (snapshot.static_context_id, snapshot.side, snapshot.role)
         cached = self._prefixes.get(key)
         if cached is None:
@@ -3993,6 +4618,7 @@ class OpenAICompatibleAdapter:
                 role=snapshot.role,
                 max_orders=snapshot.max_orders,
                 scenario_brief=self.settings.scenario_brief,
+                ontology=snapshot.ontology,
             )
             self._prefixes[key] = cached
         return cached
@@ -4805,6 +5431,76 @@ CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
 
 ---
 
+### 12.8 PR #6에서 실행한 것 (2026-12-15, 온톨로지 카탈로그)
+
+| 항목 | 결과 | 계층 | 경로 |
+|---|---|---|---|
+| 카탈로그 무결성(병종 커버리지·참조·중복) | 통과 | T0 | `tests/unit/test_ontology.py` (18) |
+| 능력 판정·MSR_REPAIR·직접사격 부재 | 통과 | T0 | `tests/unit/test_ontology_rules.py` (7) |
+| 카탈로그 지문 ↔ 상태·정적 컨텍스트 | 통과 | T0 | `tests/determinism/test_ontology_hash.py` (3) |
+| 카탈로그 전환 동작 불변(카탈로그 제외 해시) | 시드 7·11 모두 이전 기준선과 일치 | T0 | `tests/determinism/test_hash_stability.py` |
+| 두 번째 시나리오 완주(룰봇, 27,000틱 상한) | `ENDED` 도달·결정론 | T0 | `tests/integration/test_second_scenario.py` |
+| LLM 정적 prefix 내 온톨로지 요약·바이트 불변 | 통과 (prefix 4,530자 ≈ 1,132 토큰, 관측당 ≈ 2,450) | T0 | `tests/unit/test_llm_adapter.py` |
+| 틱 예산(SAM·CAP·재밍·함포, 26부대 기준) | p95 1.28–1.31 ms (예산 8 ms) | T0 | `scripts/verify_spec.py` 스모크 출력 |
+| 룰봇 승률(n=20) | 0.50 — 동작 불변 | T0 | `evals/balance.json` (PR #5 값 그대로) |
+| `make check`·`lint-imports`·`verify_spec.py`·웹 | 0 에러 | T0 | CI |
+
+**말할 수 있는 것**: 병종·무기·능력·상성 수치가 데이터에서 오고, 그 데이터가 바뀌면 리플레이 해시가
+바뀌며, 두 번째 시나리오가 같은 엔진으로 완주한다. **말할 수 없는 것**: 온톨로지 요약이 실제 모델의
+`order_validity`를 얼마나 올렸는가 — 그것은 `[T2]` 실측(모델 호출)이며 이 PR에서 측정하지 않았다.
+
+
+## 부록 A-1. 온톨로지 카탈로그 로더 — `scenarios/ontology.py`
+
+`core/`는 파일을 읽지 않는다. 패키지 데이터(`commandgrid/data/ontology.json`)를 읽는 일은 데이터
+계층인 `scenarios/`가 하고, `importlib.resources`로 **정적 1회** 로드한 뒤 불변 카탈로그만 돌려준다.
+시나리오 팩토리가 그 카탈로그를 `WorldState`에 주입한다.
+
+```python
+# file: src/commandgrid/scenarios/ontology.py
+"""온톨로지 카탈로그 로더 — `core/` 밖에서 **딱 한 번** 파일을 읽는다 (N-4/N-5).
+
+데이터는 패키지에 포함된 `commandgrid/data/ontology.json`이다. 로더가 `scenarios/`에 있는 이유:
+
+- `core/`는 파일 I/O를 하지 않는다. 엔진은 불변 `OntologyCatalog`만 받는다.
+- 시나리오는 데이터 계층이다. 팩토리가 카탈로그를 골라 `WorldState`에 넣는다.
+- 로드는 `importlib.resources`로 정적 1회(`lru_cache`)다. 매치 중에 파일을 다시 읽지 않으므로
+  결정론·리플레이 계약이 흔들리지 않는다.
+
+두 번째 시나리오도 **같은 카탈로그**를 쓴다. 카탈로그를 공유한다는 것이 엔진이 단일 시나리오에
+묶이지 않았다는 증거다(§2.7).
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from importlib.resources import files
+from typing import Final
+
+from ..core.ontology import OntologyCatalog
+
+#: 패키지 안 카탈로그 파일. `commandgrid/data/`는 wheel에도 포함된다.
+CATALOG_PACKAGE: Final[str] = "commandgrid"
+CATALOG_DIR: Final[str] = "data"
+CATALOG_FILE: Final[str] = "ontology.json"
+
+
+def load_catalog_text(text: str) -> OntologyCatalog:
+    """JSON 문서 → 카탈로그. 검증·정렬은 `OntologyCatalog`가 한다(순수)."""
+    return OntologyCatalog.model_validate_json(text)
+
+
+@lru_cache(maxsize=4)
+def load_catalog() -> OntologyCatalog:
+    """패키지에 포함된 기본 카탈로그를 읽는다. 한 번 읽고 캐시한다."""
+    resource = files(CATALOG_PACKAGE).joinpath(CATALOG_DIR, CATALOG_FILE)
+    return load_catalog_text(resource.read_text(encoding="utf-8"))
+
+
+#: 기준 카탈로그. 모든 시나리오가 공유한다.
+DEFAULT_CATALOG: Final[OntologyCatalog] = load_catalog()
+```
+
 ## 부록 A. 기준 시나리오 팩토리 — `scenarios/east_coast.py`
 
 시나리오는 **데이터**다. 엔진 기능을 늘리지 않고 시나리오만 추가할 수 있어야 한다(§2.7).
@@ -4822,6 +5518,7 @@ from ..core.supply import SupplyRoute, SupplySegment
 from ..core.terrain import Band, TerrainCell, TerrainMap
 from ..core.units import Formation, Unit
 from ..core.world import Objective, WorldState
+from .ontology import DEFAULT_CATALOG
 
 
 def _band(x: int) -> Band:
@@ -5163,6 +5860,281 @@ def build_beachhead_scenario(seed: int = 7) -> WorldState:
         intents=tuple(intents),
         contact_memory=(),
         naval_rounds={"BLUE": 6, "RED": 2},
+        ontology=DEFAULT_CATALOG,
+    )
+```
+
+## 부록 A-2. 두 번째 시나리오 — `scenarios/ridge_defense.py`
+
+방향을 뒤집은 전장. 엔진에 시나리오별 분기는 없고 데이터만 다르다(§2.7). 카탈로그는 `sc-east-coast-01`과
+공유한다.
+
+```python
+# file: src/commandgrid/scenarios/ridge_defense.py
+"""시나리오 ② 「산악 능선 방어전」 — 카탈로그를 공유하는 두 번째 전장 (엔진 변경 0).
+
+`sc-east-coast-01`은 BLUE가 바다에서 올라와 능선을 뚫는 공격전이다. 이 시나리오는 **같은
+엔진·같은 온톨로지 카탈로그**로 방향을 뒤집는다: BLUE가 주 능선을 지키고 RED가 계곡과 협로로
+밀고 올라온다. 엔진에 시나리오 이름을 아는 코드는 없다 — 데이터만 다르다(§2.7, §9.4).
+
+- 상륙 없음: `phase="INLAND"`, 함포 예산 0, 해병 없음. 그래도 `MARINE` 병종은 카탈로그에 있다.
+- 지형: 서쪽 계곡(기동 우세) → 전방 능선(관측 우세) → 협로(병목) → 주 능선(방어 우위).
+- 승리: 주 능선 통과점(`OBJ-RG-02`)을 60초 연속 유지하거나 제한 시간 종료 시 점수 우위.
+"""
+
+from __future__ import annotations
+
+from ..core.air import AirPool, AirspaceCell, Sortie
+from ..core.balance import TUNED
+from ..core.comms import Jammer
+from ..core.ids import GRID_H, GRID_W, Sector, Side
+from ..core.intent import DEFAULT_FALLBACK, CommanderIntent, ObjectiveDirective
+from ..core.ontology import UnitKind
+from ..core.supply import SupplyRoute, SupplySegment
+from ..core.terrain import Band, TerrainCell, TerrainMap
+from ..core.units import Formation, Unit
+from ..core.world import Objective, WorldState
+from .ontology import DEFAULT_CATALOG
+
+#: 공격군(RED)이 진짜 공격군이다 — `TUNED`의 공격 배율 진영만 바꾼 사본을 쓴다.
+RIDGE_BALANCE = TUNED.model_copy(update={"assault_side": "RED"})
+
+
+def _band(x: int) -> Band:
+    """x축 지형대: 서쪽 계곡 → 전방 능선 → 협로 → 주 능선 → 후방 계곡."""
+    if x < 9:
+        return "VALLEY_ROAD"
+    if x < 12:
+        return "RIDGE"
+    if x < 15:
+        return "VALLEY_ROAD"
+    if x < 24:
+        return "RIDGE"
+    return "VALLEY_ROAD"
+
+
+def build_ridge_terrain(seed: int = 7) -> TerrainMap:
+    """능선 2개 + 그 사이 협로. 도로는 계곡대의 y=9,10만이다(병목)."""
+    cells: list[TerrainCell] = []
+    for y in range(GRID_H):
+        for x in range(GRID_W):
+            band = _band(x)
+            if band == "RIDGE":
+                elevation = 2 + ((x * 7 + y * 13 + seed) % 2)
+            elif band == "VALLEY_ROAD":
+                elevation = 1
+            else:  # pragma: no cover - Band는 세 값뿐이다
+                elevation = 1
+            road = band == "VALLEY_ROAD" and 9 <= y <= 10
+            cells.append(TerrainCell(band=band, elevation=elevation, road=road))
+    return TerrainMap(cells=tuple(cells))
+
+
+def _unit(
+    unit_id: str,
+    formation_id: str,
+    side: Side,
+    kind: UnitKind,
+    name: str,
+    x: int,
+    y: int,
+    *,
+    ammo: int = 800,
+) -> Unit:
+    return Unit(
+        unit_id=unit_id,
+        formation_id=formation_id,
+        side=side,
+        kind=kind,
+        name=name,
+        sector=Sector(x=x, y=y),
+        ammo=ammo,
+    )
+
+
+def build_ridge_defense_scenario(seed: int = 7) -> WorldState:
+    """시나리오 ②의 최소 편성 — BLUE 10부대 방어, RED 10부대 공격."""
+    terrain = build_ridge_terrain(seed)
+    units = [
+        # BLUE — 주 능선 방어
+        _unit("BLU-INF-101", "BLU-FMN-01", "BLUE", "INFANTRY", "1중대", 20, 8),
+        _unit("BLU-INF-102", "BLU-FMN-01", "BLUE", "INFANTRY", "2중대", 20, 11),
+        _unit("BLU-INF-103", "BLU-FMN-01", "BLUE", "INFANTRY", "3중대", 19, 9),
+        _unit("BLU-ARM-101", "BLU-FMN-01", "BLUE", "ARMOR", "전차중대", 21, 10),
+        _unit("BLU-ART-101", "BLU-FMN-01", "BLUE", "ARTILLERY", "포병대", 23, 9, ammo=1000),
+        _unit("BLU-REC-101", "BLU-FMN-01", "BLUE", "RECON", "수색소대", 17, 7),
+        _unit("BLU-SAM-101", "BLU-FMN-01", "BLUE", "SAM", "방공포대", 22, 12),
+        _unit("BLU-ENG-101", "BLU-FMN-01", "BLUE", "ENGINEER", "공병중대", 24, 11),
+        _unit("BLU-SUP-101", "BLU-FMN-01", "BLUE", "SUPPLY", "보급중대", 25, 8),
+        _unit("BLU-EW-101", "BLU-FMN-01", "BLUE", "EW", "전자전중대", 22, 6),
+        # RED — 계곡 접근·협로 돌파
+        _unit("RED-INF-201", "RED-FMN-01", "RED", "INFANTRY", "1중대", 4, 8),
+        _unit("RED-INF-202", "RED-FMN-01", "RED", "INFANTRY", "2중대", 4, 11),
+        _unit("RED-INF-203", "RED-FMN-01", "RED", "INFANTRY", "3중대", 5, 9),
+        _unit("RED-ARM-201", "RED-FMN-01", "RED", "ARMOR", "전차중대", 3, 9),
+        _unit("RED-ART-201", "RED-FMN-01", "RED", "ARTILLERY", "포병대", 6, 9, ammo=1000),
+        _unit("RED-REC-201", "RED-FMN-01", "RED", "RECON", "수색소대", 7, 7),
+        _unit("RED-SAM-201", "RED-FMN-01", "RED", "SAM", "방공포대", 5, 12),
+        _unit("RED-ENG-201", "RED-FMN-01", "RED", "ENGINEER", "공병중대", 6, 11),
+        _unit("RED-SUP-201", "RED-FMN-01", "RED", "SUPPLY", "보급중대", 3, 7),
+        _unit("RED-EW-201", "RED-FMN-01", "RED", "EW", "전자전중대", 7, 10),
+    ]
+    formations = [
+        Formation(
+            formation_id="BLU-FMN-01",
+            side="BLUE",
+            name="능선 방어대대",
+            sector=Sector(x=21, y=9),
+            unit_ids=tuple(u.unit_id for u in units if u.side == "BLUE"),
+        ),
+        Formation(
+            formation_id="RED-FMN-01",
+            side="RED",
+            name="돌파 대대",
+            sector=Sector(x=5, y=9),
+            unit_ids=tuple(u.unit_id for u in units if u.side == "RED"),
+        ),
+    ]
+    supply = [
+        SupplyRoute(
+            route_id="msr-blue-rear",
+            side="BLUE",
+            mode="ROAD",
+            origin=Sector(x=31, y=9),
+            destination=Sector(x=22, y=9),
+            segments=(
+                SupplySegment(
+                    segment_id="seg-rear-a",
+                    a=Sector(x=31, y=9),
+                    b=Sector(x=27, y=9),
+                    capacity=1000,
+                ),
+                SupplySegment(
+                    segment_id="seg-rear-b",
+                    a=Sector(x=27, y=9),
+                    b=Sector(x=22, y=9),
+                    capacity=800,
+                ),
+            ),
+        ),
+        SupplyRoute(
+            route_id="msr-red-valley",
+            side="RED",
+            mode="ROAD",
+            origin=Sector(x=0, y=9),
+            destination=Sector(x=8, y=9),
+            segments=(
+                SupplySegment(
+                    segment_id="seg-val-a",
+                    a=Sector(x=0, y=9),
+                    b=Sector(x=5, y=9),
+                    capacity=900,
+                ),
+                SupplySegment(
+                    segment_id="seg-val-b",
+                    a=Sector(x=5, y=9),
+                    b=Sector(x=8, y=9),
+                    capacity=900,
+                ),
+            ),
+        ),
+    ]
+    objectives = [
+        Objective(
+            objective_id="OBJ-RG-01",
+            name="전방 능선",
+            sector=Sector(x=10, y=9),
+            weight=3,
+        ),
+        Objective(
+            objective_id="OBJ-RG-02",
+            name="주 능선 통과점",
+            sector=Sector(x=19, y=9),
+            weight=5,
+            hold_victory=True,
+            required_hold_ticks=600,
+        ),
+    ]
+    intents = [
+        CommanderIntent(
+            intent_id="int-000000-001",
+            side="BLUE",
+            issued_at_tick=0,
+            valid_until_tick=27_000,
+            main_effort=Sector(x=19, y=9),
+            objectives=(ObjectiveDirective(objective_id="OBJ-RG-02", weight=5, hold_ticks=600),),
+            msr_priority="HIGH",
+            air_priority="ISR",
+            constraints=("협로 단독 역습 금지", "전방 능선 상실 시 주 능선 사수"),
+            fallback_policy=DEFAULT_FALLBACK,
+            authority="BOT",
+        ),
+        CommanderIntent(
+            intent_id="int-000000-002",
+            side="RED",
+            issued_at_tick=0,
+            valid_until_tick=27_000,
+            main_effort=Sector(x=19, y=9),
+            objectives=(ObjectiveDirective(objective_id="OBJ-RG-02", weight=5, hold_ticks=600),),
+            msr_priority="NORMAL",
+            air_priority="CAP",
+            constraints=("전방 능선 점령 전 협로 진입 금지",),
+            fallback_policy="통신 두절 시 현 공격축 유지, 역습은 상급 의도 확인 후 시행.",
+            authority="BOT",
+        ),
+    ]
+    sorties = (
+        Sortie(
+            sortie_id="BLU-AIR-001",
+            side="BLUE",
+            role="AEW",
+            sector=Sector(x=20, y=5),
+            fuel=1000,
+        ),
+        Sortie(
+            sortie_id="RED-AIR-001",
+            side="RED",
+            role="AEW",
+            sector=Sector(x=8, y=5),
+            fuel=1000,
+        ),
+    )
+    airspace = tuple(
+        AirspaceCell(sector=Sector(x=x, y=y), control="OWN" if x >= 16 else "CONTESTED")
+        for x in range(9, 20)
+        for y in (7, 8, 9, 10, 11)
+    )
+    return WorldState(
+        match_id="m-demo-ridge",
+        balance=RIDGE_BALANCE,
+        scenario_id="sc-ridge-defense-01",
+        seed=seed,
+        phase="INLAND",
+        beachhead_ticks=0,
+        terrain=terrain,
+        units=tuple(units),
+        formations=tuple(formations),
+        supply=tuple(supply),
+        jammers=(
+            Jammer(
+                jammer_id="RED-EW-201",
+                side="RED",
+                sector=Sector(x=7, y=10),
+                radius=3,
+                strength=850,
+            ),
+        ),
+        sorties=sorties,
+        air_pools=(
+            AirPool(side="BLUE", ready={"ISR": 2, "AEW": 1, "CAP": 2, "CAS": 2}),
+            AirPool(side="RED", ready={"ISR": 2, "AEW": 1, "CAP": 2, "CAS": 2}),
+        ),
+        airspace=airspace,
+        objectives=tuple(objectives),
+        intents=tuple(intents),
+        contact_memory=(),
+        naval_rounds={"BLUE": 0, "RED": 0},
+        ontology=DEFAULT_CATALOG,
     )
 ```
 
@@ -5214,6 +6186,19 @@ DOCTRINE
 
 SCENARIO
 {SCENARIO_BRIEF}          // 고정. static_context_id로 캐시된다.
+
+ONTOLOGY                  // 고정. OntologyCatalog.brief() (카탈로그 지문·능력·사거리·상성·제약)
+CATALOG cg-ontology-2026-12-15 (hash b467bace83dc) — authoritative for legality
+UNIT TYPES (direct/indirect = fire ranges in sectors, '-' = no such capability)
+- ARMOR: direct 3, sensor 2, power 1000
+- ARTILLERY: indirect 8, sensor 1, power 350
+...
+WEAPONS (target domain, range, ammo per shot, granted capability)
+- WPN-HOWITZER: LAND within 8, ammo 20, INDIRECT_FIRE
+COUNTERS
+- WPN-SAM-MISSILE counters RECON_RELAY
+MSR REPAIR: a live, linked ENGINEER within 2 sectors of the MSR adds 20/tick ...
+NAVAL: gunfire covers x <= 9 (gunline + range), H_HOUR only
 
 OUTPUT SCHEMA
 {ORDER_SCHEMA}            // 고정. Order 판별 유니온의 JSON Schema.

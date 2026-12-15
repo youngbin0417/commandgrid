@@ -156,6 +156,10 @@ def match_new(
 def match_run(
     config: Annotated[Path, typer.Option("--config", "-c", help="match.toml 경로")],
     seed: Annotated[int | None, typer.Option(help="설정의 시드를 덮어쓴다")] = None,
+    scenario: Annotated[
+        str | None,
+        typer.Option("--scenario", help="시나리오 ID (sc-east-coast-01 | sc-ridge-defense-01)"),
+    ] = None,
     ticks: Annotated[int | None, typer.Option(help="이 틱에서 멈춘다(중단으로 기록)")] = None,
     speed: Annotated[float | None, typer.Option(help="0 = 가속, 0 < 배속 <= 8")] = None,
     pacing_ms: Annotated[
@@ -209,6 +213,8 @@ def match_run(
     overrides: dict[str, Any] = {}
     if seed is not None:
         overrides["seed"] = seed
+    if scenario is not None:
+        overrides["scenario"] = scenario
     if speed is not None:
         overrides["speed"] = speed
     if pacing_ms is not None:

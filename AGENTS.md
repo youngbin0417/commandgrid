@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-15 (Phase 3) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → **Phase 3 완료**(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트, 실측 n=4 게이트까지) |
+| 최종 갱신 | 2026-12-15 (PR #6 온톨로지 카탈로그) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) |
 
 ---
 
@@ -23,8 +23,8 @@ CommandGrid는 **"모델이 없어도 돌아간다"** 는 주장 위에 서 있�
 너가 만드는 것은 6개 계층이다:
 
 ```text
-core/      순수 엔진 (ids terrain units comms supply air orders intent snapshot world tick)
-scenarios/ 시나리오 데이터 (엔진 기능 추가 없이 새 전장)
+core/      순수 엔진 (ids terrain units comms supply air orders intent snapshot world tick ontology)
+scenarios/ 시나리오 데이터 (엔진 기능 추가 없이 새 전장) + data/ontology.json 로더
 agents/    어댑터 (rulebot, llm, human bridge, replay)
 harness/   실시간 루프·스케줄·예산·아티팩트
 server/    FastAPI + WebSocket + 정적 웹
@@ -76,7 +76,8 @@ projects/commandgrid/
 ├── README.md
 ├── pyproject.toml · uv.lock · Makefile
 ├── BALANCE.md               ← 계수 변경 기록 (N-17)
-├── golden/hashes.json       ← 결정론 기준선
+├── golden/hashes.json       ← 결정론 기준선 (sc-east-coast-01)
+├── golden/ridge-defense.json ← 결정론 기준선 (sc-ridge-defense-01)
 ├── .importlinter → pyproject [tool.importlinter] · .gitignore
 ├── design/
 │   ├── VERIFICATION.md     ← Phase 0 검증 기록
@@ -86,9 +87,10 @@ projects/commandgrid/
 │   ├── bench_tick.py
 │   └── check_determinism.py
 ├── src/commandgrid/
+│   ├── data/                ← ontology.json (병종·무기·능력·상성 카탈로그, 패키지 포함 데이터)
 │   ├── core/               ← ids terrain units comms supply air orders intent
-│   │                         snapshot agents world tick
-│   ├── scenarios/          ← east_coast.py, inland_crossing.py (데이터)
+│   │                         snapshot agents world tick ontology
+│   ├── scenarios/          ← ontology.py(카탈로그 로더) east_coast.py ridge_defense.py (데이터)
 │   ├── agents/             ← rulebot.py, llm.py, human.py, replay.py, registry.py
 │   ├── harness/            ← clock.py scheduler.py router.py budget.py artifacts.py
 │   │                         runner.py replay.py
@@ -142,7 +144,7 @@ projects/commandgrid/
 | N-14 | 테스트는 결정적이다. 시드 없는 난수, 벽시계, 네트워크 금지 | `pytest` 설정 + 리뷰 |
 | N-15 | **모의 성공은 통과가 아니다.** LLM 스텁·룰봇 결과를 "성능"으로 쓰지 않는다 | §6.3 |
 | N-16 | 새 Order 종류·병과·국면은 **계약(스키마+검증+테스트) 먼저** | PR 템플릿 체크박스 |
-| N-17 | 밸런스 계수(`BAND_EFFECTS`, `BASE_POWER`, `DIRECT_RANGE`, 피해 제수) 변경은 **별도 PR** + 리플레이 영향 기록 | 리뷰 + `BALANCE.md` |
+| N-17 | 밸런스 계수(`BAND_EFFECTS`, `BalanceProfile`, **온톨로지 카탈로그의 사거리·전투력·기동**) 변경은 **별도 PR** + 리플레이 영향 기록 | 리뷰 + `BALANCE.md` |
 | N-18 | 웹은 상태를 **그리기만** 한다. 규칙·보간 외 계산 금지 | 리뷰 |
 | N-19 | 엔진은 LLM 응답을 기다리며 **블로킹하지 않는다** | `ASYNC` 린트 + 타임아웃 테스트 |
 | N-20 | PR 하나 = 관심사 하나. 변경 ≤ 400줄(테스트·데이터 제외) | PR 템플릿 |
@@ -175,7 +177,8 @@ uv run pre-commit install
 | `make match` | 기준 시나리오 1매치 헤드리스 실행 |
 | `make serve` | 웹 UI |
 | `make replay` | 리플레이 검증 |
-| `make spec-check` | SPEC 코드 블록 검증 (`scripts/verify_spec.py`) |
+| `make spec-check` | SPEC 코드 블록 검증 (`scripts/verify_spec.py`) — 추출 패키지로 스모크 테스트 |
+| `uv run python scripts/regen_golden.py` | 결정론 기준선 재생성(의도된 해시 변경 시) · `--check`는 비교만 |
 | `make web` | 웹 UI 타입체크·단위 테스트·빌드 (`cd web && npm ci && npm run typecheck && npm run test && npm run build`) |
 | `make serve` / `make replay` | 웹 UI 포함 서버·리플레이 서버 |
 | `make test-real` | LLM 실측 (비용 발생, `CG_ALLOW_REAL=1` + 예산 상한 필수) |
@@ -401,8 +404,13 @@ def test_different_seed_differs() -> None:
     assert a.state_hash() != c.state_hash()
 ```
 
-- `golden/hashes.json`에 기준 해시를 커밋한다. 의도적 변경이면 PR에 이유를 쓰고 갱신한다.
-- 계수 변경 PR은 **해시 기준선 갱신을 포함**해야 한다(안 하면 CI 실패).
+- 결정론 기준선은 시나리오별 두 파일이다: `golden/hashes.json`(`sc-east-coast-01`),
+  `golden/ridge-defense.json`(`sc-ridge-defense-01`). 시나리오를 추가하면 기준선도 추가한다.
+- 의도적 변경이면 PR에 이유를 쓰고 `uv run python scripts/regen_golden.py`로 갱신한다.
+- 계수·카탈로그 변경 PR은 **해시 기준선 갱신을 포함**해야 한다(안 하면 CI 실패).
+- 온톨로지 카탈로그가 상태에 들어가므로 **데이터 한 줄만 바꿔도 해시가 바뀐다**. 그래서 사거리·전투력을
+  옮기는 리팩터는 `test_catalog_migration_preserved_behaviour`(카탈로그를 뺀 해시 == 이전 기준선)로
+  동작 불변을 증명한다.
 
 ### 6.5 LLM 실측 규약
 
@@ -517,11 +525,16 @@ SPEC 절: §X.Y / AC: P?-?
 
 ### 9.2 새 병과 추가 (예: `MLRS`)
 
-1. SPEC §2.3 표 + `core/units.py`의 `UnitKind`, `BASE_POWER`, `DIRECT_RANGE`, `SENSOR_RANGE`, `SPEED_PER_100_TICKS_MILLI`.
-2. `snapshot.py`의 `_visible_by_ground`는 자동 적용. 특수 능력이 있으면 여기에 명시.
-3. `scenario` 팩토리에 편성 예시 추가.
-4. 테스트: 이동 속도·관측·전투력 표 1개씩.
-5. 밸런스 영향이면 별도 PR(N-17).
+1. SPEC §2.3 표에 행을 추가하고, **`src/commandgrid/data/ontology.json`의 `unit_types`에 항목**을 넣는다
+   (전투력·기동·관측·무기·능력·제약). `core/units.py`에 수치를 적지 않는다.
+2. `core/ontology.py`의 `UnitKind` Literal과 `UNIT_KINDS`에 이름을 더한다 — 카탈로그가 모든 병종을
+   정의하지 않으면 `_validate_coverage`가 거부한다.
+3. 필요한 무기·능력이 없으면 `weapons`/`capabilities`에 먼저 추가한다. 능력이 엔진 규칙을 열어야 하면
+   `orders.validate_order`(플랫폼 판정)와 `tick.py`(집행)를 함께 본다 — 판정과 집행이 같은 사거리를
+   쓰도록 `capability_range`/`fire_reach`를 거친다.
+4. `scenario` 팩토리에 편성 예시 추가.
+5. 테스트: `tests/unit/test_ontology.py`의 표(전투력·기동·관측) 1줄씩 + 카탈로그 지문 갱신.
+6. 밸런스 영향이면 별도 PR(N-17) + `BALANCE.md`.
 
 ### 9.3 새 모델 어댑터 (D-4)
 
@@ -550,6 +563,16 @@ SPEC 절: §X.Y / AC: P?-?
 2. 의미 변경(단위·계수·순서·임계값)이면 반드시 올린다: 리플레이 호환성이 깨진다.
 3. `core/ids.py`의 `PROTOCOL_VERSION`, 골든 해시 재생성, SPEC §4.0 갱신.
 4. 과거 리플레이와 비교 불가임을 리포트에 명시.
+
+### 9.6b 온톨로지 카탈로그 수정 (사거리·전투력·상성)
+
+1. `src/commandgrid/data/ontology.json`만 고친다. 엔진 코드에 수치를 다시 적지 않는다.
+2. 값 변경은 밸런스 변경이다 → 별도 PR(N-17) + `BALANCE.md` + `evals/balance.json` 재측정.
+3. 해시가 바뀐다 → `uv run python scripts/regen_golden.py`로 두 기준선을 갱신하고 PR 본문에 이유를 쓴다.
+4. `tests/unit/test_ontology.py::test_catalog_hash_is_stable_and_pinned`의 고정 지문을 새 값으로 바꾼다
+   — 데이터 변경이 조용히 지나가지 않게 하는 장치다.
+5. 두 시나리오가 같은 카탈로그를 공유하므로 **한 번 고치면 두 전장이 같이 움직인다**. 한 전장만
+   바꾸려면 새 카탈로그 문서를 만들어 그 시나리오에만 주입한다(`load_catalog_text`).
 
 ### 9.6 프롬프트(prefix) 변경
 
@@ -645,3 +668,8 @@ SPEC 절: §X.Y / AC: P?-?
 8. **해시는 상태 전체**다. 필드 하나를 추가하면 해시가 바뀐다(의도된 변경이면 기록).
 9. **`run_ticks`는 기준 하네스**다. 실서비스 하네스는 별도이며, 여기에 기능을 더하지 않는다.
 10. **밸런스는 아직 검증되지 않았다.** 기준 시나리오는 룰봇끼리 5분에 공격군이 전멸한다. P1-8 게이트 전까지 승률을 인용하지 않는다.
+11. **수치는 카탈로그에 있다.** `core/`에 사거리·전투력·기동 상수를 새로 만들지 않는다 — 병종 이름으로
+    분기하려는 순간이 카탈로그에 능력을 더해야 하는 순간이다(`range_for(kind, capability)`).
+12. **`data/ontology.json`은 패키지 데이터다.** `core/`가 이 파일을 읽으면 N-5 위반이다. 읽는 곳은
+    `scenarios/ontology.py` 하나이고 `importlib.resources`로 정적 1회 로드한다. `verify_spec.py`가
+    추출 패키지에 이 파일을 복사하므로 스모크 테스트도 같은 데이터를 본다.

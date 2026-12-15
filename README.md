@@ -8,11 +8,12 @@
 | [`AGENTS.md`](./AGENTS.md) | 코딩 규칙·검증 규율·로드맵·PR 규칙 |
 | [`BALANCE.md`](./BALANCE.md) | 밸런스 계수 변경 기록 (P1-8 게이트 근거·측정값) |
 | `design/VERIFICATION.md` | Phase 0 계약 검증 기록 (20/20 통과) |
-| `src/commandgrid/` | 실행 코드 — 코어·시나리오·룰봇(1-A) + 하네스·서버·CLI(1-B-1) + LLM 어댑터(Phase 2) |
+| `src/commandgrid/` | 실행 코드 — 코어·시나리오·룰봇(1-A) + 하네스·서버·CLI(1-B-1) + LLM 어댑터(Phase 2) + 온톨로지 카탈로그(PR #6) |
+| `src/commandgrid/data/ontology.json` | 병종·무기·능력·상성·제약 카탈로그 (엔진 수치의 출처) |
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 2)
+## 현재 상태 (Phase 3 + 온톨로지 카탈로그)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -23,6 +24,13 @@
 - **웹(`web/`)** — Canvas 2D 전술 지도(지형·MSR·목표·부대·접촉·항공·효과), 지휘 패널에서
   이동/공격/방어/포격/보급/재밍/정찰/철수/사수 명령과 부대 잠금, 매치 컨트롤, 리플레이 타임라인과
   AI 의사결정·이벤트·비용 패널. 프레임워크 없음, 규칙 계산 없음(N-18).
+- **온톨로지 카탈로그(`core/ontology.py` + `data/ontology.json`)** — 병종·무기·능력·상성·제약이
+  데이터다. 엔진은 병종 이름이 아니라 **능력**(`DIRECT_FIRE`, `INDIRECT_FIRE`, `JAMMING`,
+  `AIR_DEFENSE`, `MSR_REPAIR`, `SPOTTER`, …)으로 판정하고, 사거리·전투력·기동·관측을 카탈로그에서
+  읽는다. 카탈로그 지문이 상태 해시에 들어가 데이터 변경이 리플레이 회귀를 만든다. LLM 정적
+  prefix에 카탈로그 요약이 들어가 모델이 `WRONG_PLATFORM`·`OUT_OF_RANGE`를 덜 낸다.
+- **두 번째 시나리오(`sc-ridge-defense-01` 「산악 능선 방어전」)** — 같은 카탈로그·같은 엔진으로
+  방향을 뒤집은 전장. 엔진에 시나리오별 분기가 없다는 증거다.
 - **LLM 어댑터(`agents/llm.py`)** — `AsyncOpenAI(base_url, api_key)` 하나로 **OpenAI 호환이면
   무엇이든** 설정만 바꿔 꽂는다(D-4). 코드에 제공자 이름은 없다. 정적 prefix는 경기 내내 바이트가
   같아 prompt caching이 히트하고, 응답 형식이 깨지면 1회 재요청, 데드라인을 넘기면 그 관측만

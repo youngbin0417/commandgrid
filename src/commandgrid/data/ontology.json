@@ -1,0 +1,424 @@
+{
+  "catalog_id": "cg-ontology-2026-12-15",
+  "version": 1,
+  "capabilities": [
+    {
+      "capability": "DIRECT_FIRE",
+      "domain": "LAND",
+      "order_kinds": [
+        "attack"
+      ],
+      "description": "직접사격. 표적과 사거리 안에 있으면 틱마다 피해를 준다."
+    },
+    {
+      "capability": "INDIRECT_FIRE",
+      "domain": "LAND",
+      "order_kinds": [
+        "support_fire"
+      ],
+      "description": "간접화력. 관측된 좌표에 지원사격을 쏜다(사거리 밖은 거부)."
+    },
+    {
+      "capability": "AIR_DEFENSE",
+      "domain": "AIR",
+      "order_kinds": [],
+      "description": "대공 교전. 사거리 안의 적 소티를 격추·피격시킨다."
+    },
+    {
+      "capability": "JAMMING",
+      "domain": "COMMS",
+      "order_kinds": [
+        "jam"
+      ],
+      "description": "전자전 재밍. 표적 섹터 주변의 통신을 끊는다."
+    },
+    {
+      "capability": "RECON_RELAY",
+      "domain": "COMMS",
+      "order_kinds": [],
+      "description": "국지 통신 중계. 2 sector 안 아군의 통신 두절을 완화한다."
+    },
+    {
+      "capability": "RECONNAISSANCE",
+      "domain": "LAND",
+      "order_kinds": [
+        "recon"
+      ],
+      "description": "전방 관측. 지형 음영을 넘어 접촉을 갱신한다."
+    },
+    {
+      "capability": "MSR_REPAIR",
+      "domain": "SUPPLY",
+      "order_kinds": [],
+      "description": "보급로 복구. 보급로 근처에 있으면 차단 피해 회복이 빨라진다."
+    },
+    {
+      "capability": "SPOTTER",
+      "domain": "LAND",
+      "order_kinds": [],
+      "description": "관측자 자격. 함포 사격의 spotter_id가 될 수 있다."
+    },
+    {
+      "capability": "RESUPPLY",
+      "domain": "SUPPLY",
+      "order_kinds": [
+        "resupply"
+      ],
+      "description": "재보급 전달. 탄약이 부족한 아군에게 붙는다."
+    }
+  ],
+  "weapons": [
+    {
+      "weapon_id": "WPN-SMALL-ARMS",
+      "name": "소구경 화기",
+      "weapon_kind": "SMALL_ARMS",
+      "capability": "DIRECT_FIRE",
+      "targets": [
+        "LAND"
+      ],
+      "range_sectors": 2,
+      "min_range_sectors": 0,
+      "ammo_cost": 3,
+      "damage": 1000,
+      "counters": []
+    },
+    {
+      "weapon_id": "WPN-TANK-GUN",
+      "name": "전차포",
+      "weapon_kind": "TANK_GUN",
+      "capability": "DIRECT_FIRE",
+      "targets": [
+        "LAND"
+      ],
+      "range_sectors": 3,
+      "min_range_sectors": 0,
+      "ammo_cost": 3,
+      "damage": 1000,
+      "counters": []
+    },
+    {
+      "weapon_id": "WPN-CARBINE",
+      "name": "자위화기",
+      "weapon_kind": "SMALL_ARMS",
+      "capability": "DIRECT_FIRE",
+      "targets": [
+        "LAND"
+      ],
+      "range_sectors": 1,
+      "min_range_sectors": 0,
+      "ammo_cost": 3,
+      "damage": 1000,
+      "counters": []
+    },
+    {
+      "weapon_id": "WPN-HOWITZER",
+      "name": "곡사포",
+      "weapon_kind": "HOWITZER",
+      "capability": "INDIRECT_FIRE",
+      "targets": [
+        "LAND"
+      ],
+      "range_sectors": 8,
+      "min_range_sectors": 0,
+      "ammo_cost": 20,
+      "damage": 25,
+      "counters": []
+    },
+    {
+      "weapon_id": "WPN-SAM-MISSILE",
+      "name": "대공미사일",
+      "weapon_kind": "SAM_MISSILE",
+      "capability": "AIR_DEFENSE",
+      "targets": [
+        "AIR"
+      ],
+      "range_sectors": 4,
+      "min_range_sectors": 0,
+      "ammo_cost": 1,
+      "damage": 0,
+      "counters": [
+        "RECON_RELAY"
+      ]
+    },
+    {
+      "weapon_id": "WPN-JAMMER",
+      "name": "전자전 재머",
+      "weapon_kind": "JAMMER",
+      "capability": "JAMMING",
+      "targets": [
+        "COMMS"
+      ],
+      "range_sectors": 6,
+      "min_range_sectors": 0,
+      "ammo_cost": 0,
+      "damage": 0,
+      "counters": [
+        "RECON_RELAY"
+      ]
+    },
+    {
+      "weapon_id": "WPN-NAVAL-GUN",
+      "name": "함포",
+      "weapon_kind": "NAVAL_GUN",
+      "capability": "INDIRECT_FIRE",
+      "targets": [
+        "LAND"
+      ],
+      "range_sectors": 8,
+      "min_range_sectors": 0,
+      "ammo_cost": 2,
+      "damage": 40,
+      "counters": []
+    }
+  ],
+  "unit_types": [
+    {
+      "unit_type": "INFANTRY",
+      "name": "보병",
+      "domain": "LAND",
+      "base_power": 700,
+      "speed_per_100_ticks_milli": 500,
+      "sensor_range_sectors": 2,
+      "weapons": [
+        "WPN-SMALL-ARMS"
+      ],
+      "capabilities": [
+        "DIRECT_FIRE",
+        "SPOTTER"
+      ],
+      "constraints": [
+        "간접화력 없음 — support_fire는 WRONG_PLATFORM"
+      ]
+    },
+    {
+      "unit_type": "ARMOR",
+      "name": "기갑",
+      "domain": "LAND",
+      "base_power": 1000,
+      "speed_per_100_ticks_milli": 1250,
+      "sensor_range_sectors": 2,
+      "weapons": [
+        "WPN-TANK-GUN"
+      ],
+      "capabilities": [
+        "DIRECT_FIRE",
+        "SPOTTER"
+      ],
+      "constraints": [
+        "간접화력 없음 — support_fire는 WRONG_PLATFORM"
+      ]
+    },
+    {
+      "unit_type": "ARTILLERY",
+      "name": "포병",
+      "domain": "LAND",
+      "base_power": 350,
+      "speed_per_100_ticks_milli": 400,
+      "sensor_range_sectors": 1,
+      "weapons": [
+        "WPN-HOWITZER"
+      ],
+      "capabilities": [
+        "INDIRECT_FIRE"
+      ],
+      "constraints": [
+        "직접사격 없음 — 근접 교전에 스스로를 지키지 못한다",
+        "관측자(SPOTTER) 자격 없음 — 함포 spotter_id가 될 수 없다"
+      ]
+    },
+    {
+      "unit_type": "RECON",
+      "name": "수색",
+      "domain": "LAND",
+      "base_power": 400,
+      "speed_per_100_ticks_milli": 1500,
+      "sensor_range_sectors": 4,
+      "weapons": [
+        "WPN-SMALL-ARMS"
+      ],
+      "capabilities": [
+        "DIRECT_FIRE",
+        "RECONNAISSANCE",
+        "RECON_RELAY",
+        "SPOTTER"
+      ],
+      "constraints": [
+        "간접화력 없음 — support_fire는 WRONG_PLATFORM"
+      ]
+    },
+    {
+      "unit_type": "SAM",
+      "name": "방공",
+      "domain": "LAND",
+      "base_power": 250,
+      "speed_per_100_ticks_milli": 700,
+      "sensor_range_sectors": 4,
+      "weapons": [
+        "WPN-SAM-MISSILE",
+        "WPN-CARBINE"
+      ],
+      "capabilities": [
+        "DIRECT_FIRE",
+        "AIR_DEFENSE",
+        "SPOTTER"
+      ],
+      "constraints": [
+        "대공 교전 1회당 미사일 1발",
+        "간접화력 없음 — support_fire는 WRONG_PLATFORM"
+      ]
+    },
+    {
+      "unit_type": "ENGINEER",
+      "name": "공병",
+      "domain": "LAND",
+      "base_power": 300,
+      "speed_per_100_ticks_milli": 400,
+      "sensor_range_sectors": 1,
+      "weapons": [
+        "WPN-CARBINE"
+      ],
+      "capabilities": [
+        "DIRECT_FIRE",
+        "MSR_REPAIR",
+        "SPOTTER"
+      ],
+      "constraints": [
+        "간접화력 없음 — support_fire는 WRONG_PLATFORM",
+        "보급로 2 sector 안에서만 복구 가속"
+      ]
+    },
+    {
+      "unit_type": "SUPPLY",
+      "name": "보급",
+      "domain": "LAND",
+      "base_power": 100,
+      "speed_per_100_ticks_milli": 900,
+      "sensor_range_sectors": 1,
+      "weapons": [],
+      "capabilities": [
+        "RESUPPLY"
+      ],
+      "constraints": [
+        "직접사격 없음 — 공격 명령은 효과가 없다",
+        "관측자(SPOTTER) 자격 없음 — 함포 spotter_id가 될 수 없다"
+      ]
+    },
+    {
+      "unit_type": "EW",
+      "name": "전자전",
+      "domain": "LAND",
+      "base_power": 150,
+      "speed_per_100_ticks_milli": 700,
+      "sensor_range_sectors": 3,
+      "weapons": [
+        "WPN-JAMMER"
+      ],
+      "capabilities": [
+        "JAMMING",
+        "SPOTTER"
+      ],
+      "constraints": [
+        "직접사격 없음",
+        "재밍 사거리 밖 대상은 OUT_OF_RANGE"
+      ]
+    },
+    {
+      "unit_type": "MARINE",
+      "name": "해병",
+      "domain": "LAND",
+      "base_power": 650,
+      "speed_per_100_ticks_milli": 600,
+      "sensor_range_sectors": 2,
+      "weapons": [
+        "WPN-SMALL-ARMS"
+      ],
+      "capabilities": [
+        "DIRECT_FIRE",
+        "SPOTTER"
+      ],
+      "constraints": [
+        "상륙 페이즈 전용 편성",
+        "내륙 전환 후 일반 보병으로 취급"
+      ]
+    }
+  ],
+  "terrain_modifiers": [
+    {
+      "terrain": "COASTAL",
+      "capability": "DIRECT_FIRE",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "VALLEY_ROAD",
+      "capability": "DIRECT_FIRE",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "RIDGE",
+      "capability": "DIRECT_FIRE",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "COASTAL",
+      "capability": "INDIRECT_FIRE",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "VALLEY_ROAD",
+      "capability": "INDIRECT_FIRE",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "RIDGE",
+      "capability": "INDIRECT_FIRE",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "RIDGE",
+      "capability": "JAMMING",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "RIDGE",
+      "capability": "RECONNAISSANCE",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "COASTAL",
+      "capability": "MSR_REPAIR",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "VALLEY_ROAD",
+      "capability": "MSR_REPAIR",
+      "range_milli": 1000,
+      "effectiveness_milli": 1000
+    },
+    {
+      "terrain": "RIDGE",
+      "capability": "MSR_REPAIR",
+      "range_milli": 1000,
+      "effectiveness_milli": 600
+    }
+  ],
+  "jamming": {
+    "radius_sectors": 3,
+    "strength": 700
+  },
+  "naval": {
+    "gunline_x": 1
+  },
+  "msr_repair": {
+    "bonus_per_tick": 20,
+    "engineer_radius_sectors": 2
+  }
+}

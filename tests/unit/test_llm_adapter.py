@@ -39,6 +39,7 @@ from commandgrid.core.orders import (
     WithdrawOrder,
 )
 from commandgrid.core.snapshot import FogOfWarSnapshot, build_snapshot
+from commandgrid.scenarios import DEFAULT_CATALOG
 from conftest import StubOpenAI, chat_completion
 
 
@@ -300,3 +301,60 @@ def test_schema_hint_covers_every_order_kind() -> None:
         assert own, kind
         for name in own:
             assert name in lines[kind], f"{kind}: {name} missing from schema hint"
+
+
+def test_static_prefix_carries_the_ontology_summary() -> None:
+    """온톨로지 요약이 정적 prefix에 있다 — 모델이 무효 명령을 덜 낸다(§3.7)."""
+    prefix = build_static_prefix(
+        side="BLUE", role="BATTALION", max_orders=8, ontology=DEFAULT_CATALOG
+    )
+    assert "@@ONTOLOGY@@" not in prefix
+    assert "ONTOLOGY" in prefix
+    assert f"CATALOG {DEFAULT_CATALOG.catalog_id}" in prefix
+    assert "ARTILLERY: indirect 8" in prefix
+    assert "JAMMING(6)" in prefix
+    assert "MSR_REPAIR" in prefix
+    assert "WRONG_PLATFORM" in prefix
+
+
+def test_static_prefix_without_ontology_says_so() -> None:
+    prefix = build_static_prefix(side="BLUE", role="BATTALION", max_orders=8)
+    assert "@@ONTOLOGY@@" not in prefix
+    assert "CATALOG unavailable" in prefix
+
+
+def test_prefix_ontology_summary_is_byte_identical_across_ticks(
+    world: Any, openai_stub: StubOpenAI
+) -> None:
+    """경기 내 불변 — 틱이 바뀌어도 온톨로지 요약이 같은 바이트여야 캐시가 히트한다."""
+    adapter = _adapter(openai_stub)
+    first = _snapshot(world)
+    later = build_snapshot(
+        world.model_copy(update={"tick": 1500}),
+        "BLUE",
+        "BATTALION",
+        formation_id="BLU-FMN-01",
+    )
+    assert adapter.static_prefix(first) == adapter.static_prefix(later)
+    assert "CATALOG" in adapter.static_prefix(first)
+
+
+def test_different_catalog_changes_prefix_and_cache_key(
+    world: Any, openai_stub: StubOpenAI
+) -> None:
+    adapter = _adapter(openai_stub)
+    changed_catalog = DEFAULT_CATALOG.model_copy(
+        update={
+            "unit_types": tuple(
+                unit.model_copy(update={"base_power": unit.base_power + 1})
+                if unit.unit_type == "ARMOR"
+                else unit
+                for unit in DEFAULT_CATALOG.unit_types
+            )
+        }
+    )
+    changed_world = world.model_copy(update={"ontology": changed_catalog})
+    changed = build_snapshot(changed_world, "BLUE", "BATTALION", formation_id="BLU-FMN-01")
+    original = _snapshot(world)
+    assert changed.static_context_id != original.static_context_id
+    assert adapter.static_prefix(changed) != adapter.static_prefix(original)

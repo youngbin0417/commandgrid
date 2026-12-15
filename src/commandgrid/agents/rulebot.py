@@ -16,7 +16,7 @@ from ..core.orders import (
     SupportFireOrder,
 )
 from ..core.snapshot import FogOfWarSnapshot
-from ..core.units import JAM_RANGE, naval_in_range
+from ..core.units import naval_in_range
 
 
 class RuleBotAdapter:
@@ -36,6 +36,9 @@ class RuleBotAdapter:
         budget = snapshot.max_orders
         offset = 0 if self.side == "BLUE" else 500
         tick = snapshot.tick
+        # 봇도 온톨로지를 읽는다 — 사거리를 코드에 적지 않는다.
+        # 카탈로그가 없는 관측이면 사격 명령을 내지 않는다(추측 사거리 금지).
+        catalog = snapshot.ontology
 
         def oid(n: int) -> str:
             return f"ord-{tick:06d}-{offset + n:03d}"
@@ -53,9 +56,9 @@ class RuleBotAdapter:
             }
 
         if snapshot.role == "COMMANDER":
-            if snapshot.contacts:
+            if snapshot.contacts and catalog is not None:
                 target = snapshot.contacts[0]
-                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate):
+                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate, catalog):
                     orders.append(
                         NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1)
                     )
@@ -105,7 +108,8 @@ class RuleBotAdapter:
             )
             n = len(orders)
             if unit.kind == "ARTILLERY" and nearest is not None:
-                if unit.sector.chebyshev(nearest.sector_estimate) <= 8:
+                indirect = 0 if catalog is None else catalog.range_for(unit.kind, "INDIRECT_FIRE")
+                if indirect and unit.sector.chebyshev(nearest.sector_estimate) <= indirect:
                     orders.append(
                         SupportFireOrder(
                             **base(n),
@@ -116,7 +120,8 @@ class RuleBotAdapter:
                         )
                     )
             elif unit.kind == "EW" and nearest is not None:
-                if unit.sector.chebyshev(nearest.sector_estimate) <= JAM_RANGE:
+                jam_reach = 0 if catalog is None else catalog.range_for(unit.kind, "JAMMING")
+                if jam_reach and unit.sector.chebyshev(nearest.sector_estimate) <= jam_reach:
                     orders.append(
                         JamOrder(
                             **base(n),

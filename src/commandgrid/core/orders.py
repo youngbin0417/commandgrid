@@ -6,10 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from .air import AirPool, SortieRole
 from .ids import FormationId, IntentId, OrderId, Sector, Side, Tick, UnitId
+from .ontology import Capability, OntologyCatalog
 from .terrain import TerrainMap
 from .units import (
-    ARTILLERY_RANGE,
-    JAM_RANGE,
     Formation,
     HumanLock,
     Unit,
@@ -203,6 +202,8 @@ class OrderContext(BaseModel):
     air_pool: AirPool | None = None
     #: 관측 판정(능선 음영)에 쓰는 지형. 없으면 거리만 본다(최소 컨텍스트).
     terrain: TerrainMap | None = None
+    #: 사거리·능력 판정의 출처. 병종 이름 대신 카탈로그의 능력을 본다(§4.4 온톨로지).
+    ontology: OntologyCatalog
 
     def unit(self, unit_id: str) -> Unit | None:
         for unit in self.units:
@@ -235,6 +236,15 @@ def target_unit_id(order: Order) -> UnitId | None:
     return None
 
 
+def capability_range(ctx: OrderContext, unit: Unit, capability: Capability) -> int:
+    """그 부대가 그 능력으로 닿는 거리(sector). 카탈로그 + 지형 보정(§4.4).
+
+    판정(여기)과 집행(`tick.py`)이 같은 함수를 쓰도록 한 곳에 둔다. 능력이 없으면 0이다.
+    """
+    band = None if ctx.terrain is None else ctx.terrain.cell(unit.sector).band
+    return ctx.ontology.range_for(unit.kind, capability, band)
+
+
 def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
     """명령 수락 판정. 부작용 없음 — 세계를 바꾸지 않는다."""
     if order.side != ctx.side:
@@ -258,7 +268,7 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                 reason="NO_NAVAL_ROUNDS",
                 detail=f"left={ctx.naval_rounds.get(ctx.side, 0)}",
             )
-        if not naval_in_range(order.target):
+        if not naval_in_range(order.target, ctx.ontology):
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
@@ -281,7 +291,14 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     detail="spotter link down",
                     retryable=True,
                 )
-            if not sector_visible(spotter, order.target, ctx.terrain):
+            if not ctx.ontology.has_capability(spotter.kind, "SPOTTER"):
+                return OrderVerdict(
+                    status="REJECT",
+                    reason="NO_OBSERVER",
+                    detail=f"spotter kind {spotter.kind} has no SPOTTER capability",
+                    retryable=True,
+                )
+            if not sector_visible(spotter, order.target, ctx.ontology, ctx.terrain):
                 return OrderVerdict(
                     status="REJECT",
                     reason="NO_OBSERVER",
@@ -322,25 +339,27 @@ def validate_order(ctx: OrderContext, order: Order) -> OrderVerdict:
                     retryable=True,
                 )
     if isinstance(order, SupportFireOrder):
-        if unit.kind != "ARTILLERY":
+        reach = capability_range(ctx, unit, "INDIRECT_FIRE")
+        if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
-        if unit.sector.chebyshev(order.target) > ARTILLERY_RANGE:
+        if unit.sector.chebyshev(order.target) > reach:
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
-                detail=f"{unit.sector.chebyshev(order.target)} > {ARTILLERY_RANGE}",
+                detail=f"{unit.sector.chebyshev(order.target)} > {reach}",
             )
         if unit.ammo < 50:
             return OrderVerdict(status="REJECT", reason="NOT_COMBAT_EFFECTIVE", detail="ammo")
     if isinstance(order, JamOrder):
-        if unit.kind != "EW":
+        reach = capability_range(ctx, unit, "JAMMING")
+        if reach == 0:
             return OrderVerdict(status="REJECT", reason="WRONG_PLATFORM", detail=unit.kind)
         jam_distance = unit.sector.chebyshev(order.target)
-        if jam_distance > JAM_RANGE:
+        if jam_distance > reach:
             return OrderVerdict(
                 status="REJECT",
                 reason="OUT_OF_RANGE",
-                detail=f"{jam_distance} > {JAM_RANGE}",
+                detail=f"{jam_distance} > {reach}",
             )
     if unit.comms == "SEVERED":
         return OrderVerdict(

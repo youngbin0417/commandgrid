@@ -86,3 +86,39 @@ uv run pytest tests/determinism                      # 골든 해시 회귀
 
 틱 규칙(P4b)과 상태(`sorties`)가 바뀌므로 **모든 상태 해시가 바뀐다**. `golden/hashes.json`을 새
 기준선(600틱, 시드 7·11)으로, `evals/balance.json`·`evals/report.*`를 새 규칙으로 재생성했다.
+
+## 2026-12-15 — 유닛·장비 온톨로지 카탈로그 전환 (PR #6, `BalanceProfile` 계수 무변경)
+
+`BalanceProfile`은 **손대지 않았다**(N-17). 이번 변경은 값이 아니라 **값의 출처**를 옮긴 것이다:
+`DIRECT_RANGE`·`SENSOR_RANGE`·`BASE_POWER`·`SPEED_PER_100_TICKS_MILLI`·`ARTILLERY_RANGE`·`JAM_RANGE`·
+`NAVAL_RANGE`·`NAVAL_GUNLINE_X`·재머 반경/세기·야포 피해/탄약 소모가 `src/commandgrid/data/ontology.json`
+(`OntologyCatalog`)으로 갔고, 값은 **한 개도 바뀌지 않았다**.
+
+**동작 불변 증명.** 같은 시드·같은 600틱 룰봇 매치의 상태에서 `ontology` 필드만 빼고 정규화 JSON을
+해시하면 **PR #5 시점의 골든 해시와 정확히 일치**한다(시드 7·11, 100틱 간격 6개 포함). 회귀 테스트:
+`tests/determinism/test_hash_stability.py::test_catalog_migration_preserved_behaviour`.
+
+| 항목 | PR #5 (코드 상수) | PR #6 (카탈로그) |
+|---|---|---|
+| 시드 7 최종 상태 해시(600틱) | `ec16bc256179721ef0cb3914` | `43c877dc2c2d4af39fb446cd` |
+| 위 해시에서 카탈로그 제외 | — | `ec16bc256179721ef0cb3914` (동일) |
+| 시드 11 최종 상태 해시 | `226e75ddc07622b527fdfb52` | `49a565be683192414044307a` |
+| 위 해시에서 카탈로그 제외 | — | `226e75ddc07622b527fdfb52` (동일) |
+| 룰봇 BLUE 승률(n=20) | 0.50 | 0.50 (동작 불변) — 재측정 명령: `make evals` |
+
+**새 기계장치 — 공병 `MSR_REPAIR`.** 살아 있고 통신이 살아 있는 공병이 자기 진영 보급로 구간에서
+2 sector 안에 있으면 차단 피해 회복이 `+20/틱` 빨라진다(기본 감소 1/틱 → 최대 21/틱). 지형 보정이
+붙어 능선대에서는 효율 60%(+12/틱)다. **기준 시나리오의 차단 피해는 0으로 시작하고 어떤 규칙도
+차단을 올리지 않으므로**(`add_interdiction`은 테스트·도구용) 매치 결과는 변하지 않는다 —
+`tests/unit/test_ontology_rules.py::test_zero_interdiction_makes_repair_a_no_op`가 이를 고정한다.
+차단을 올리는 규칙(적 포격 → MSR 차단)을 넣는 PR은 이 표를 다시 측정해야 한다.
+
+### 리플레이 호환성
+
+카탈로그(`OntologyCatalog`)가 `WorldState`에 들어가므로 **모든 상태 해시가 바뀐다**(의도된 계약 변경:
+데이터가 바뀌면 해시가 바뀐다). 기준선을 두 파일로 나눠 재생성했다.
+
+```bash
+uv run python scripts/regen_golden.py     # golden/hashes.json + golden/ridge-defense.json
+uv run pytest tests/determinism           # 골든 회귀
+```

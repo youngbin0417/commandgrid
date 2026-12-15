@@ -34,6 +34,7 @@ def test_rulebot_orders_are_valid(world) -> None:
         formations=world.formations,
         naval_rounds=world.naval_rounds,
         air_pool=world.air_pool("BLUE"),
+        ontology=world.ontology,
     )
     orders = bots["BLUE"].observe(build_snapshot(world, "BLUE", "BATTALION"))
     assert orders and len(orders) <= 8
@@ -107,6 +108,7 @@ def test_human_lock_blocks_ai_but_not_human(world) -> None:
         human_locks=locked_world.human_locks,
         naval_rounds=locked_world.naval_rounds,
         air_pool=locked_world.air_pool("BLUE"),
+        ontology=locked_world.ontology,
     )
     override = MoveOrder(
         order_id="ord-000010-010",

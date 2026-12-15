@@ -9,9 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from .air import AirControl, Sortie, SortieRole, aew_up
 from .ids import CommsState, FormationId, ObjectiveId, Sector, Side, Tick, UnitId
 from .intent import CommanderIntent
+from .ontology import OntologyCatalog, UnitKind
 from .orders import max_orders_for
 from .supply import RouteStatus, SupplyMode
-from .units import Unit, UnitKind, sector_visible
+from .units import Unit, sector_visible
 from .world import ContactRecord, WorldState
 
 Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
@@ -133,6 +134,10 @@ class FogOfWarSnapshot(BaseModel):
     human_controlled: tuple[UnitId, ...] = ()
     allowed_orders: tuple[str, ...] = ()
     max_orders: int = Field(default=4, ge=1, le=12)
+    #: 온톨로지 카탈로그. **직렬화하지 않는다**(`exclude=True`). 어댑터는 이 객체로 정적 prefix의
+    #: 온톨로지 요약을 만들고, 동적 suffix(`payload()`)는 그대로 가벼게 유지해 프롬프트 캐시가
+    #: 히트한다(§3.7). 웹·서버 프로토콜에도 나타나지 않는다.
+    ontology: OntologyCatalog | None = Field(default=None, exclude=True)
 
     def payload(self) -> str:
         """프롬프트에 그대로 넣는 압축 JSON. snapshot_id는 빼서 캐시 키를 안정시킨다."""
@@ -147,7 +152,7 @@ class FogOfWarSnapshot(BaseModel):
 
 
 def _visible_by_ground(observer: Unit, enemy: Unit, world: WorldState) -> bool:
-    return sector_visible(observer, enemy.sector, world.terrain)
+    return sector_visible(observer, enemy.sector, world.ontology, world.terrain)
 
 
 def _visible_by_air(sortie: Sortie, enemy: Unit) -> bool:
@@ -371,4 +376,5 @@ def build_snapshot(
         human_controlled=locks,
         allowed_orders=_role_orders(role),
         max_orders=max_orders_for(role),
+        ontology=world.ontology,
     )

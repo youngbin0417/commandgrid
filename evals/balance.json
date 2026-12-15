@@ -15,7 +15,7 @@
   "mean_ticks": 6018,
   "mean_blue_alive": 3.5,
   "mean_red_alive": 1.5,
-  "total_wall_seconds": 34.0,
+  "total_wall_seconds": 34.9,
   "details": [
     {
       "seed": 7,
@@ -28,7 +28,7 @@
         5,
         0
       ],
-      "wall_seconds": 7.1,
+      "wall_seconds": 7.15,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -42,7 +42,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.48,
+      "wall_seconds": 6.61,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -56,7 +56,7 @@
         5,
         0
       ],
-      "wall_seconds": 7.2,
+      "wall_seconds": 7.17,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -70,7 +70,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.5,
+      "wall_seconds": 6.52,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -84,7 +84,7 @@
         5,
         0
       ],
-      "wall_seconds": 6.93,
+      "wall_seconds": 7.32,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -98,7 +98,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.29,
+      "wall_seconds": 6.42,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -112,7 +112,7 @@
         5,
         0
       ],
-      "wall_seconds": 6.92,
+      "wall_seconds": 7.14,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -126,7 +126,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.41,
+      "wall_seconds": 6.43,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -140,7 +140,7 @@
         5,
         0
       ],
-      "wall_seconds": 7.1,
+      "wall_seconds": 7.08,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -154,7 +154,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.34,
+      "wall_seconds": 6.41,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -168,7 +168,7 @@
         5,
         0
       ],
-      "wall_seconds": 7.22,
+      "wall_seconds": 7.25,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -182,7 +182,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.38,
+      "wall_seconds": 6.39,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -196,7 +196,7 @@
         5,
         0
       ],
-      "wall_seconds": 6.64,
+      "wall_seconds": 7.13,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -210,7 +210,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.14,
+      "wall_seconds": 6.42,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -224,7 +224,7 @@
         5,
         0
       ],
-      "wall_seconds": 6.59,
+      "wall_seconds": 7.19,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -238,7 +238,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.09,
+      "wall_seconds": 6.55,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -252,7 +252,7 @@
         5,
         0
       ],
-      "wall_seconds": 6.94,
+      "wall_seconds": 7.15,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -266,7 +266,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.19,
+      "wall_seconds": 6.44,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -280,7 +280,7 @@
         5,
         0
       ],
-      "wall_seconds": 7.06,
+      "wall_seconds": 7.25,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     },
     {
@@ -294,7 +294,7 @@
         0,
         28355
       ],
-      "wall_seconds": 6.24,
+      "wall_seconds": 6.51,
       "profile": "dmg150-asl3100BLUE-cov330-jam300-art150-nav1000-mor145-amg1000"
     }
   ]

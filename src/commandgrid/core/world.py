@@ -11,9 +11,10 @@ from .balance import BalanceProfile
 from .comms import Jammer
 from .ids import PROTOCOL_VERSION, ObjectiveId, Sector, Side, Tick, UnitId
 from .intent import CommanderIntent
+from .ontology import OntologyCatalog, UnitKind
 from .supply import SupplyRoute
 from .terrain import TerrainMap
-from .units import Formation, HumanLock, Unit, UnitKind
+from .units import Formation, HumanLock, Unit
 
 Phase = Literal["H_HOUR", "INLAND", "ENDED"]
 
@@ -105,12 +106,20 @@ class WorldState(BaseModel):
     contact_memory: tuple[ContactRecord, ...] = ()
     naval_rounds: dict[Side, int] = Field(default_factory=_initial_naval_rounds)
     balance: BalanceProfile = Field(default_factory=BalanceProfile)
+    #: 병종·무기·능력·상성·제약 카탈로그. 시나리오가 주입하고, 엔진은 여기서만 수치를 읽는다.
+    #: 상태에 들어가므로 카탈로그가 바뀌면 `state_hash()`가 바뀐다(의도된 변경은 기준선 갱신).
+    ontology: OntologyCatalog
     events: tuple[Event, ...] = ()
     winner: Side | None = None
 
     @property
     def unit_index(self) -> dict[str, Unit]:
         return {u.unit_id: u for u in self.units}
+
+    @property
+    def catalog_hash(self) -> str:
+        """온톨로지 지문. 리플레이·아티팩트가 이 값을 함께 남긴다."""
+        return self.ontology.catalog_hash()
 
     def unit(self, unit_id: str) -> Unit:
         for u in self.units:
@@ -156,6 +165,13 @@ class WorldState(BaseModel):
         return hashlib.blake2b(self.canonical_json().encode(), digest_size=12).hexdigest()
 
     def static_context_id(self) -> str:
-        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전만."""
-        blob = f"{PROTOCOL_VERSION}|{self.scenario_id}|{self.terrain.static_hash()}"
+        """프롬프트 캐싱용 정적 컨텍스트 해시: 시나리오·지형·규칙 버전·온톨로지 카탈로그.
+
+        카탈로그가 바뀌면 정적 prefix(온톨로지 요약 포함)도 바뀌므로 키에 넣는다 — 카탈로그가
+        달라진 두 매치가 같은 캐시 항목을 공유하면 안 된다.
+        """
+        blob = (
+            f"{PROTOCOL_VERSION}|{self.scenario_id}|{self.terrain.static_hash()}"
+            f"|{self.catalog_hash}"
+        )
         return hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()
