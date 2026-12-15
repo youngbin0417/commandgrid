@@ -1,0 +1,371 @@
+"""FastAPI 앱 — 매치 수명주기·REST API·WebSocket (SPEC §3.1, §7.3).
+
+서버는 시뮬레이션을 계산하지 않는다. 매치 스레드가 하네스를 돌리고, 서버는 그 상태를
+발행(publish)하며 인간 명령을 접수한다. 관전자는 읽기만 한다.
+
+| 엔드포인트 | 메서드 | 용도 |
+|---|---|---|
+| `/healthz` | GET | 상태 |
+| `/matches` | POST·GET | 매치 생성(자동 시작 옵션) · 목록 |
+| `/matches/{id}` | GET | 요약 |
+| `/matches/{id}/start` | POST | 시작/재개 |
+| `/matches/{id}/pause` | POST | 일시정지 |
+| `/matches/{id}/speed` | POST | 배속(0 = 가속, 0.5~8) |
+| `/matches/{id}/stop` | POST | 종료 |
+| `/matches/{id}/orders` | POST | 인간 명령 접수 |
+| `/matches/{id}/override` | POST | 부대 잡기/놓기 |
+| `/matches/{id}/snapshot` | GET | 지휘관 관측(Fog of War) |
+| `/matches/{id}/state` | GET | 관전자 상태(최신 틱) |
+| `/matches/{id}/metrics` | GET | 지표 |
+| `/matches/{id}/replay` | GET | 리플레이 매니페스트(검증 옵션) |
+| `/matches/{id}/artifacts[/{name}]` | GET | 아티팩트 목록·파일 |
+| `/matches/{id}/stream` (별칭 `/ws`) | WS | 상태·델타·이벤트 |
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from ..core.ids import PROTOCOL_VERSION, Side
+from ..core.snapshot import Role
+from ..core.world import WorldState
+from ..harness.clock import MAX_SPEED
+from ..harness.runner import MatchConfig, MatchRunner, MatchStateError
+from . import human_api, replay_api, ws
+
+MatchStatus = Literal["created", "running", "paused", "finished", "stopped"]
+POLL_SECONDS: float = 0.02
+WS_NOT_FOUND: int = 4404
+
+
+class MatchRequest(MatchConfig):
+    """`POST /matches` 본문 — `MatchConfig` + 자동 시작 여부."""
+
+    auto_start: bool = True
+
+
+class SpeedRequest(BaseModel):
+    """`POST /matches/{id}/speed` 본문. 0은 가속(가능한 한 빨리)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    speed: float = Field(ge=0, le=MAX_SPEED)
+
+
+class StopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=120)
+
+
+class MatchRuntime:
+    """매치 하나의 실행 스레드와 수명주기. 세계는 불변이므로 참조만 읽는다."""
+
+    def __init__(self, config: MatchConfig, *, runs_root: Path) -> None:
+        self.config = config
+        self.match_id = config.resolved_match_id()
+        self.runner = MatchRunner(config, artifacts_root=runs_root)
+        self.created_at = time.time()
+        self._thread: threading.Thread | None = None
+        self._status: MatchStatus = "created"
+
+    @property
+    def status(self) -> MatchStatus:
+        return self._status
+
+    @property
+    def finished(self) -> bool:
+        return self._status in ("finished", "stopped")
+
+    @property
+    def thread(self) -> threading.Thread | None:
+        return self._thread
+
+    @property
+    def world(self) -> WorldState:
+        return self.runner.world
+
+    def start(self) -> dict[str, Any]:
+        if self.finished:
+            return self.summary()
+        if self._thread is not None:
+            self.runner.resume()
+            self._status = "running"
+            return self.summary()
+        self.runner.resume()
+        self._thread = threading.Thread(target=self._loop, name=f"cg-{self.match_id}", daemon=True)
+        self._status = "running"
+        self._thread.start()
+        return self.summary()
+
+    def pause(self) -> dict[str, Any]:
+        if self._status == "running":
+            self.runner.pause()
+            self._status = "paused"
+        return self.summary()
+
+    def set_speed(self, speed: float) -> dict[str, Any]:
+        if self.finished:
+            raise MatchStateError("match already ended")
+        self.runner.set_speed(speed)
+        return self.summary()
+
+    def stop(self) -> dict[str, Any]:
+        self.runner.request_stop()
+        if self._thread is None:
+            self._status = "stopped"
+            self.runner.finish()
+            return self.summary()
+        self._thread.join(timeout=2.0)
+        return self.summary()
+
+    def summary(self) -> dict[str, Any]:
+        with self.runner.lock:
+            world = self.runner.world
+            artifacts = self.runner.artifacts
+            return {
+                "match_id": self.match_id,
+                "status": self._status,
+                "scenario_id": world.scenario_id,
+                "seed": world.seed,
+                "tick": world.tick,
+                "phase": world.phase,
+                "winner": world.winner,
+                "score": {"BLUE": world.score("BLUE"), "RED": world.score("RED")},
+                "alive": {
+                    "BLUE": sum(1 for u in world.units if u.side == "BLUE" and u.alive),
+                    "RED": sum(1 for u in world.units if u.side == "RED" and u.alive),
+                },
+                "speed": self.runner.clock.speed,
+                "paused": self.runner.paused,
+                "record": self.config.record,
+                "state_hash": world.state_hash(),
+                "artifacts": None if artifacts is None else str(artifacts.root),
+            }
+
+    def _loop(self) -> None:
+        try:
+            self.runner.run()
+        finally:
+            self._status = "stopped" if self.runner.stopped else "finished"
+
+
+class MatchRegistry:
+    """프로세스가 소유한 매치들. 한 매치 = 한 스레드 = 한 아티팩트 디렉터리."""
+
+    def __init__(self, *, runs_root: Path) -> None:
+        self._runs_root = Path(runs_root)
+        self._matches: dict[str, MatchRuntime] = {}
+        self._lock = threading.Lock()
+
+    @property
+    def runs_root(self) -> Path:
+        return self._runs_root
+
+    def create(self, request: MatchRequest) -> MatchRuntime:
+        match_id = request.match_id or f"m-{uuid.uuid4().hex[:10]}"
+        config = request.model_copy(update={"match_id": match_id})
+        runtime = MatchRuntime(config, runs_root=self._runs_root)
+        with self._lock:
+            if match_id in self._matches:
+                raise ValueError(f"match already exists: {match_id}")
+            self._matches[match_id] = runtime
+        return runtime
+
+    def get(self, match_id: str) -> MatchRuntime:
+        with self._lock:
+            runtime = self._matches.get(match_id)
+        if runtime is None:
+            raise KeyError(match_id)
+        return runtime
+
+    def all(self) -> tuple[MatchRuntime, ...]:
+        with self._lock:
+            return tuple(self._matches.values())
+
+    def shutdown(self) -> None:
+        for runtime in self.all():
+            runtime.runner.request_stop()
+        for runtime in self.all():
+            thread = runtime.thread
+            if thread is not None:
+                thread.join(timeout=2.0)
+
+
+def _runtime(registry: MatchRegistry, match_id: str) -> MatchRuntime:
+    try:
+        return registry.get(match_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"unknown match: {match_id}") from exc
+
+
+def create_app(*, runs_root: Path | str | None = None) -> FastAPI:
+    """앱 팩토리. `runs_root`는 매치 아티팩트 루트(기본 `runs/`)."""
+    registry = MatchRegistry(runs_root=Path(runs_root) if runs_root is not None else Path("runs"))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            registry.shutdown()
+
+    app = FastAPI(
+        title="CommandGrid",
+        version=f"0.1.0-protocol{PROTOCOL_VERSION}",
+        lifespan=lifespan,
+    )
+    app.state.registry = registry
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "protocol_version": PROTOCOL_VERSION,
+            "matches": len(registry.all()),
+        }
+
+    @app.post("/matches", status_code=201)
+    def create_match(request: MatchRequest) -> dict[str, Any]:
+        try:
+            runtime = registry.create(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if request.auto_start:
+            runtime.start()
+        return {**runtime.summary(), "ws_url": f"/matches/{runtime.match_id}/stream"}
+
+    @app.get("/matches")
+    def list_matches() -> dict[str, Any]:
+        return {"matches": [runtime.summary() for runtime in registry.all()]}
+
+    @app.get("/matches/{match_id}")
+    def get_match(match_id: str) -> dict[str, Any]:
+        return _runtime(registry, match_id).summary()
+
+    @app.post("/matches/{match_id}/start")
+    def start_match(match_id: str) -> dict[str, Any]:
+        return _runtime(registry, match_id).start()
+
+    @app.post("/matches/{match_id}/pause")
+    def pause_match(match_id: str) -> dict[str, Any]:
+        return _runtime(registry, match_id).pause()
+
+    @app.post("/matches/{match_id}/speed")
+    def set_speed(match_id: str, request: SpeedRequest) -> dict[str, Any]:
+        runtime = _runtime(registry, match_id)
+        try:
+            return runtime.set_speed(request.speed)
+        except (MatchStateError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/matches/{match_id}/stop")
+    def stop_match(match_id: str, request: StopRequest | None = None) -> dict[str, Any]:
+        del request  # 종료 사유는 지금 기록하지 않는다(아티팩트 result.json의 stopped 사용)
+        return _runtime(registry, match_id).stop()
+
+    @app.post("/matches/{match_id}/orders")
+    def submit_order(match_id: str, request: human_api.HumanOrderRequest) -> dict[str, Any]:
+        runtime = _runtime(registry, match_id)
+        try:
+            return human_api.submit_order(runtime.runner, request)
+        except MatchStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/matches/{match_id}/override")
+    def override(match_id: str, request: human_api.OverrideRequest) -> dict[str, Any]:
+        runtime = _runtime(registry, match_id)
+        try:
+            return human_api.apply_override(runtime.runner, request)
+        except MatchStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/matches/{match_id}/snapshot")
+    def get_snapshot(
+        match_id: str,
+        side: Side = "BLUE",
+        role: Role = "BATTALION",
+        formation_id: str | None = None,
+    ) -> dict[str, Any]:
+        runtime = _runtime(registry, match_id)
+        snapshot = runtime.runner.snapshot(side, role, formation_id=formation_id)
+        return snapshot.model_dump(mode="json")
+
+    @app.get("/matches/{match_id}/state")
+    def get_state(match_id: str, side: Side = "BLUE") -> dict[str, Any]:
+        runtime = _runtime(registry, match_id)
+        return ws.state_message(runtime.world, side=side)
+
+    @app.get("/matches/{match_id}/metrics")
+    def get_metrics(match_id: str) -> dict[str, Any]:
+        return _runtime(registry, match_id).runner.metrics()
+
+    @app.get("/matches/{match_id}/replay")
+    def get_replay(match_id: str, verify: bool = False) -> dict[str, Any]:
+        runtime = _runtime(registry, match_id)
+        try:
+            return replay_api.replay_summary(runtime.runner.artifacts, verify=verify)
+        except replay_api.ArtifactsUnavailable as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/matches/{match_id}/artifacts")
+    def list_artifacts(match_id: str) -> dict[str, Any]:
+        runtime = _runtime(registry, match_id)
+        try:
+            return replay_api.artifacts_listing(runtime.runner.artifacts)
+        except replay_api.ArtifactsUnavailable as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/matches/{match_id}/artifacts/{name:path}")
+    def read_artifact(match_id: str, name: str) -> FileResponse:
+        runtime = _runtime(registry, match_id)
+        try:
+            path = replay_api.artifact_file(runtime.runner.artifacts, name)
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=f"unknown artifact: {name}") from exc
+        except replay_api.ArtifactsUnavailable as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return FileResponse(path)
+
+    @app.websocket("/matches/{match_id}/stream")
+    @app.websocket("/matches/{match_id}/ws")
+    async def stream(websocket: WebSocket, match_id: str, side: Side = "BLUE") -> None:
+        try:
+            runtime = registry.get(match_id)
+        except KeyError:
+            await websocket.close(code=WS_NOT_FOUND)
+            return
+        await websocket.accept()
+        session = ws.StreamSession(side=side)
+        try:
+            while True:
+                messages = session.pull(runtime.world)
+                for message in messages:
+                    await websocket.send_json(message)
+                if runtime.finished:
+                    await websocket.send_json(session.final(runtime.world))
+                    break
+                await asyncio.sleep(POLL_SECONDS)
+        except WebSocketDisconnect:
+            return
+        await websocket.close()
+
+    return app
+
+
+app = create_app()

@@ -13,3 +13,5 @@ runs/real/
 .ruff_cache
 .mypy_cache
 .verify
+
+tmp/

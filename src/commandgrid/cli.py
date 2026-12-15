@@ -1,0 +1,162 @@
+"""`cg` CLI — 매치 생성·실행·서빙, 리플레이 검증·리포트 (SPEC §9).
+
+출력은 `typer.echo`만 쓴다(AGENTS §5.5). 헤드리스 실행은 기본이 가속(`speed = 0`)이고,
+`--speed`로 실시간 배속을 줄 수 있다.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+import uvicorn
+
+from .harness.artifacts import ArtifactStore, render_report
+from .harness.replay import verify_replay
+from .harness.runner import SCENE_KINDS, MatchConfig, MatchRunner
+from .server.app import create_app
+
+PACKAGE = "commandgrid"
+
+app = typer.Typer(help="CommandGrid — 결정론적 실시간 C2 워게임", no_args_is_help=True)
+match_app = typer.Typer(help="매치 생성·실행·서빙", no_args_is_help=True)
+replay_app = typer.Typer(help="리플레이 검증", no_args_is_help=True)
+app.add_typer(match_app, name="match")
+app.add_typer(replay_app, name="replay")
+
+
+def _load_config(config: Path) -> MatchConfig:
+    path = Path(config)
+    if not path.is_file():
+        raise typer.BadParameter(f"config not found: {path}")
+    return MatchConfig.from_toml(path)
+
+
+def _open_run(run: Path) -> ArtifactStore:
+    path = Path(run)
+    if not (path / "manifest.json").is_file():
+        raise typer.BadParameter(f"not a run directory: {path}")
+    return ArtifactStore.from_run_path(path)
+
+
+@app.command("version")
+def version() -> None:
+    """패키지 이름과 프로토콜 버전을 출력한다."""
+    from .core.ids import PROTOCOL_VERSION
+
+    typer.echo(f"{PACKAGE} protocol v{PROTOCOL_VERSION}")
+
+
+@match_app.command("new")
+def match_new(
+    config: Annotated[Path, typer.Option("--config", "-c", help="match.toml 경로")],
+) -> None:
+    """설정을 검증하고 매치를 만들기만 한다(실행하지 않는다)."""
+    cfg = _load_config(config)
+    world = cfg.to_world()
+    typer.echo(f"match_id            {world.match_id}")
+    typer.echo(f"scenario            {world.scenario_id} (seed {world.seed})")
+    typer.echo(f"time_limit_ticks    {world.time_limit_ticks}")
+    typer.echo(f"beachhead_ticks     {world.beachhead_ticks}")
+    typer.echo(
+        f"units               BLUE {len(world.units_of('BLUE'))} / RED {len(world.units_of('RED'))}"
+    )
+    typer.echo(f"objectives          {', '.join(o.objective_id for o in world.objectives)}")
+    typer.echo(f"static_context_id   {world.static_context_id()}")
+    typer.echo(f"initial_state_hash  {world.state_hash()}")
+
+
+@match_app.command("run")
+def match_run(
+    config: Annotated[Path, typer.Option("--config", "-c", help="match.toml 경로")],
+    seed: Annotated[int | None, typer.Option(help="설정의 시드를 덮어쓴다")] = None,
+    ticks: Annotated[int | None, typer.Option(help="이 틱에서 멈춘다(중단으로 기록)")] = None,
+    speed: Annotated[float | None, typer.Option(help="0 = 가속, 0.5~8 = 실시간 배속")] = None,
+    runs_dir: Annotated[Path, typer.Option("--runs-dir", help="아티팩트 루트")] = Path("runs"),
+    no_record: Annotated[
+        bool, typer.Option("--no-record", help="아티팩트를 남기지 않는다")
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="결과를 JSON으로 출력")] = False,
+) -> None:
+    """헤드리스로 매치를 돌리고 `runs/{match_id}/`에 아티팩트를 남긴다."""
+    cfg = _load_config(config)
+    overrides: dict[str, Any] = {}
+    if seed is not None:
+        overrides["seed"] = seed
+    if speed is not None:
+        overrides["speed"] = speed
+    if no_record:
+        overrides["record"] = False
+    if overrides:
+        cfg = cfg.model_copy(update=overrides)
+
+    runner = MatchRunner(cfg, artifacts_root=runs_dir)
+    result = runner.run(max_ticks=ticks)
+    if as_json:
+        typer.echo(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
+        return
+    payload = result.as_dict()
+    typer.echo(f"match_id    {payload['match_id']}")
+    typer.echo(f"result      {payload['winner'] or 'draw'} ({payload['end_reason']})")
+    typer.echo(f"score       BLUE {payload['score']['BLUE']} : RED {payload['score']['RED']}")
+    typer.echo(f"ticks       {payload['ticks']} ({payload['ticks'] / 10:.1f}s simulated)")
+    typer.echo(f"state_hash  {payload['state_hash']}")
+    typer.echo(f"artifacts   {payload['artifacts'] or '(not recorded)'}")
+
+
+@match_app.command("serve")
+def match_serve(
+    config: Annotated[Path, typer.Option("--config", "-c", help="match.toml 경로")],
+    host: Annotated[str | None, typer.Option(help="바인드 호스트")] = None,
+    port: Annotated[int | None, typer.Option(help="바인드 포트")] = None,
+    runs_dir: Annotated[Path, typer.Option("--runs-dir", help="아티팩트 루트")] = Path("runs"),
+) -> None:
+    """서버를 띄운다. 매치는 `POST /matches`로 만든다(웹 UI는 Phase 1-B-2)."""
+    cfg = _load_config(config)
+    bind_host = host or cfg.server.host
+    bind_port = port or cfg.server.port
+    typer.echo(f"CommandGrid serving on http://{bind_host}:{bind_port}")
+    typer.echo("  health   GET  /healthz")
+    typer.echo(f"  matches  POST /matches  (scenario {cfg.scenario}, seed {cfg.seed})")
+    uvicorn.run(create_app(runs_root=runs_dir), host=bind_host, port=bind_port)
+
+
+@replay_app.command("verify")
+def replay_verify(
+    run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")],
+    as_json: Annotated[bool, typer.Option("--json", help="결과를 JSON으로 출력")] = False,
+) -> None:
+    """명령·잠금 로그로 해시 체인을 재생해 검증한다(P1-7)."""
+    verification = verify_replay(_open_run(run))
+    if as_json:
+        typer.echo(json.dumps(verification.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        verdict = "OK" if verification.ok else "MISMATCH"
+        typer.echo(f"{verdict}  {verification.reason}")
+        typer.echo(f"checked {verification.checked_hashes} hashes up to tick {verification.ticks}")
+        if not verification.ok:
+            typer.echo(f"first mismatch tick {verification.first_mismatch_tick}")
+            typer.echo(f"  expected {verification.expected}")
+            typer.echo(f"  actual   {verification.actual}")
+    if not verification.ok:
+        raise typer.Exit(code=1)
+
+
+@app.command("report")
+def report(run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")]) -> None:
+    """저장된 결과·지표로 `report.md`를 다시 쓴다."""
+    store = _open_run(run)
+    manifest = store.read_json("manifest.json")
+    result = store.read_json("result.json")
+    metrics = store.read_json("metrics.json")
+    scenes = [
+        {"tick": event["tick"], "kind": event["kind"], "summary": event.get("summary", "")}
+        for event in store.read_events()
+        if event.get("kind") in SCENE_KINDS
+    ][:6]
+    path = store.write_report(
+        render_report(manifest=manifest, result=result, metrics=metrics, scenes=scenes)
+    )
+    typer.echo(f"report rewritten: {path}")
