@@ -14,7 +14,7 @@
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-1 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-2 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -59,6 +59,21 @@
   같아 prompt caching이 히트하고, 응답 형식이 깨지면 1회 재요청, 데드라인을 넘기면 그 관측만
   버린다(엔진은 기다리지 않는다). 토큰·캐시 히트·비용·지연·폐기 수가 `metrics.json`에 남는다.
 
+- **P4-2 단일 C2 좌석** — 지휘를 **진영당 한 좌석**(`seat_id="BLUE:TOC-C2"`, 프로토콜 `role="COMMANDER"`)으로
+  접었다(N-27). 그 좌석은 COP 전체(`formation_id=None`)를 보고 **11종 명령·`max_orders=12`·유효 20틱**
+  을 좌석 스펙으로 덮어쓰며(P4-0의 오버라이드 경로 재사용, 코어 변경 0), **cadence 50(5초)·
+  데드라인 2,000 ms**로 돈다. 호출 수는 45분(27,000틱) **540회/진영**, 10분(6,000틱) **120회/진영**이다.
+  - **`harness/seat.py`** — `SeatSpec`·`seats_for(mode)`. 기본은 `c2`(1좌석), `legacy`는 3좌석 대조군이다
+    (`--seat-mode legacy`). `manifest.agents[].seat_id`와 `metrics.seats`(좌석별 호출 수)가 근거를 남긴다.
+  - **`harness/fallback.py`** — 좌석이 하나면 실패 지점도 하나다. 타임아웃·어댑터 오류 **3연속**,
+    예산 소진에서 **순수·결정론** 기본 태스크(목표 인근 `defend`, MSR `SEVERED`면 보급 `resupply`,
+    나머지 `hold`)가 지휘를 이어받는다. 폴백 결정은 `Decision.fallback`으로 표시하고 `metrics.fallback`에
+    분리해 센다 — 모델 결정으로 세지 않는다(모의 성공 금지, 설계 §4.11).
+  - **레거시 3좌석 대조군** — `seat_mode="legacy"`는 P4-2 이전과 **같은 해시·같은 호출 수**를 낸다
+    (600틱 두 시나리오·27,000틱 교전을 고정값으로 백지화: `tests/integration/test_legacy_seats.py`).
+  - `RuleBot`은 좌석 스펙으로 분기한다 — 통합 좌석에서는 한 관측으로 기동·화력·소티·전자전을 함께
+    내고(`move`·`jam`·`hold`까지), 레거시 역할 분기는 그대로 남겼다.
+
 ```bash
 uv sync
 uv run pytest                        # Python (unit + determinism + integration)
@@ -76,12 +91,13 @@ scenario = "sc-east-coast-01"
 seed = 7
 record = true
 speed = 0
+seat_mode = "c2"          # 기본: 진영당 TOC-C2 1좌석. "legacy" = 3좌석 대조군
 
 [side.blue]
-battalion = { adapter = "rulebot", cadence_ticks = 30 }
+commander = { adapter = "rulebot" }
 
 [side.red]
-battalion = { adapter = "rulebot", cadence_ticks = 30 }
+commander = { adapter = "rulebot" }
 TOML
 uv run cg match run --config match.toml
 uv run cg replay verify runs/m-s7-east-coast-01
@@ -129,8 +145,12 @@ uv run cg match run --config match.toml --blue-commander-agent llm:MODEL
 ```toml
 [side.blue]
 commander = { adapter = "llm", model = "MODEL-A", base_url_env = "CG_LLM_BASE_URL" }
-battalion = { adapter = "llm", model = "MODEL-B", base_url_env = "CG_LLM_BASE_URL" }
+battalion = { adapter = "llm", model = "MODEL-B", base_url_env = "CG_LLM_BASE_URL" }  # c2 모드에서는 쓰지 않는다
 ```
+
+- **좌석 모드**: 기본은 진영당 `TOC-C2` 한 좌석이라 `commander` 설정이 그 좌석에 꽂힌다(설계 §4.1).
+  옛 3좌석(사령관·부대장·소티)으로 돌리려면 `--seat-mode legacy`(또는 `[match] seat_mode = "legacy"`)를
+  준다 — 통합이 성과를 깎았는지 같은 코드로 비교할 때만 쓴다.
 
 - **`--speed 0`(가속)은 LLM과 함께 쓸 수 없다.** 판단 데드라인은 틱 단위라 가속 모드에서는 벽시계에서
   사라지고, 모든 관측이 조용히 타임아웃된다. 실행기가 이를 거부하고 `--speed 1 --pacing-ms 20`을 안내한다.

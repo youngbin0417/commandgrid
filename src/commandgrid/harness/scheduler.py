@@ -28,6 +28,7 @@ from ..core.orders import Order
 from ..core.snapshot import FogOfWarSnapshot, Role, build_snapshot
 from ..core.world import WorldState
 from .budget import BudgetTracker
+from .fallback import FALLBACK_STREAK_THRESHOLD, FallbackReason, fallback_orders
 
 Agent = AgentAdapter | AsyncAgentAdapter
 SchedulerMode = Literal["inline", "threaded"]
@@ -51,7 +52,8 @@ class AgentSlot:
     """한 어댑터의 한 역할. 같은 어댑터가 사령관·부대장 두 슬롯을 가질 수 있다.
 
     `allowed_orders`·`max_orders`·`valid_ticks`는 **좌석 스펙 오버라이드**다(K-4). None이면 역할
-    기본값을 쓰므로 기존 매치 동작은 바뀌지 않는다.
+    기본값을 쓰므로 기존 매치 동작은 바뀌지 않는다. `seat_id`는 좌석 식별자(N-27)이고,
+    `fallback`이 켜진 좌석(단일 C2)만 실패 시 결정론 폴백을 낸다(§4.11).
     """
 
     agent: Agent
@@ -63,6 +65,8 @@ class AgentSlot:
     allowed_orders: tuple[str, ...] | None = None
     max_orders: int | None = None
     valid_ticks: int | None = None
+    seat_id: str | None = None
+    fallback: bool = False
 
     @classmethod
     def for_agent(
@@ -76,20 +80,34 @@ class AgentSlot:
         allowed_orders: tuple[str, ...] | None = None,
         max_orders: int | None = None,
         valid_ticks: int | None = None,
+        deadline_ticks: int | None = None,
+        seat_id: str | None = None,
+        fallback: bool = False,
     ) -> AgentSlot:
         descriptor = agent.describe()
-        deadline_ticks = max(1, -(-descriptor.max_latency_ms // TICK_MS))
+        ticks = (
+            max(1, -(-descriptor.max_latency_ms // TICK_MS))
+            if deadline_ticks is None
+            else max(1, deadline_ticks)
+        )
         return cls(
             agent=agent,
             side=side,
             role=role,
             cadence_ticks=max(1, cadence_ticks),
             formation_id=formation_id,
-            deadline_ticks=deadline_ticks,
+            deadline_ticks=ticks,
             allowed_orders=allowed_orders,
             max_orders=max_orders,
             valid_ticks=valid_ticks,
+            seat_id=seat_id,
+            fallback=fallback,
         )
+
+    @property
+    def seat_key(self) -> str:
+        """계수 키. 좌석 식별자가 없으면(구 호출자) 진영·역할로 만든다."""
+        return self.seat_id or f"{self.side}:{self.role}"
 
     def snapshot(self, world: WorldState) -> FogOfWarSnapshot:
         """이 좌석이 이번에 볼 관측. 좌석 스펙 오버라이드를 그대로 건다."""
@@ -124,6 +142,9 @@ class Decision:
     status: DecisionStatus
     latency_ms: int
     error: str | None = None
+    seat_id: str | None = None
+    #: 이 주문들이 모델이 아니라 **결정론 폴백**에서 나왔는가(성과·비용 분모 제외, §4.11).
+    fallback: bool = False
 
 
 @dataclass
@@ -163,6 +184,12 @@ class AgentScheduler:
         )
         self._pending: list[_Pending] = []
         self._skipped: list[Decision] = []
+        #: 좌석별 모델 호출 수 — cadence x 길이 계약(540/진영)의 실측 근거다.
+        self._calls_by_seat: dict[str, int] = {}
+        #: 좌석별 연속 실패(TIMEOUT·ERROR) 수. 임계를 넘으면 폴백으로 지휘를 잇는다.
+        self._failure_streak: dict[str, int] = {}
+        self._fallback_by_seat: dict[str, int] = {}
+        self._fallback_reasons: dict[str, int] = {}
 
     @property
     def mode(self) -> SchedulerMode:
@@ -176,6 +203,20 @@ class AgentScheduler:
     def pending_count(self) -> int:
         return len(self._pending)
 
+    @property
+    def calls_by_seat(self) -> dict[str, int]:
+        return dict(sorted(self._calls_by_seat.items()))
+
+    @property
+    def fallback_summary(self) -> dict[str, object]:
+        """폴백 결정 수 — 모델 결정과 **분리해** 센다(모의 성공 금지, §4.11)."""
+        return {
+            "decisions": sum(self._fallback_by_seat.values()),
+            "by_seat": dict(sorted(self._fallback_by_seat.items())),
+            "by_reason": dict(sorted(self._fallback_reasons.items())),
+            "threshold": FALLBACK_STREAK_THRESHOLD,
+        }
+
     def trigger(self, world: WorldState) -> tuple[Decision, ...]:
         """이 틱에 due인 슬롯의 관측을 낸다. threaded 모드는 제출만 하고 돌아온다."""
         immediate: list[Decision] = [*self._skipped]
@@ -185,19 +226,7 @@ class AgentScheduler:
                 continue
             blocked = self._tracker.blocked_reason(slot.side) if self._tracker else None
             if blocked is not None:
-                immediate.append(
-                    Decision(
-                        agent_id=slot.agent_id,
-                        side=slot.side,
-                        role=slot.role,
-                        formation_id=slot.formation_id,
-                        snapshot_tick=world.tick,
-                        orders=(),
-                        status="SKIPPED",
-                        latency_ms=0,
-                        error=blocked,
-                    )
-                )
+                immediate.append(self._skip(slot, world, blocked))
                 continue
             snapshot = slot.snapshot(world)
             if self._executor is None:
@@ -227,14 +256,8 @@ class AgentScheduler:
             )
             if not pending.future.done():
                 if tick > deadline_tick:
-                    decisions.append(
-                        self._decision(
-                            pending,
-                            status="TIMEOUT",
-                            orders=(),
-                            error="deadline exceeded",
-                        )
-                    )
+                    self._note_call(pending.slot)
+                    decisions.append(self._pending_failed(pending, "TIMEOUT", "deadline exceeded"))
                     self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 else:
                     remaining.append(pending)
@@ -244,40 +267,29 @@ class AgentScheduler:
             except TimeoutError:
                 # 어댑터가 자기 데드라인에서 먼저 포기한 경우(LLM). 대기 시간이 아니라
                 # 결정 시간 초과로 계상한다(§6.3: 타임아웃을 정상으로 계산하지 않는다).
-                decisions.append(
-                    self._decision(
-                        pending,
-                        status="TIMEOUT",
-                        orders=(),
-                        error="adapter timed out",
-                    )
-                )
+                self._note_call(pending.slot)
+                decisions.append(self._pending_failed(pending, "TIMEOUT", "adapter timed out"))
                 self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 continue
             except Exception as exc:  # 어댑터 경계: 사유를 데이터로 남긴다
-                decisions.append(
-                    self._decision(
-                        pending,
-                        status="ERROR",
-                        orders=(),
-                        error=_error_text(exc),
-                    )
-                )
+                self._note_call(pending.slot)
+                decisions.append(self._pending_failed(pending, "ERROR", _error_text(exc)))
                 self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 continue
+            self._note_call(pending.slot)
             if tick > deadline_tick:
                 decisions.append(
-                    self._decision(
+                    self._pending_failed(
                         pending,
-                        status="TIMEOUT",
-                        orders=(),
-                        error=f"late result discarded (deadline {deadline_tick})",
+                        "TIMEOUT",
+                        f"late result discarded (deadline {deadline_tick})",
                     )
                 )
                 self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 continue
             latency_ms = _elapsed_ms(pending.submitted_at)
             self._charge(pending.slot, latency_ms)
+            self._failure_streak[pending.slot.seat_key] = 0
             decisions.append(
                 self._decision(
                     pending, status="OK", orders=tuple(orders), error=None, latency_ms=latency_ms
@@ -291,40 +303,45 @@ class AgentScheduler:
             self._executor.shutdown(wait=False, cancel_futures=True)
             self._executor = None
 
+    def _skip(self, slot: AgentSlot, world: WorldState, reason: str) -> Decision:
+        """예산 소진 — 모델을 부르지 않는다. 폴백 좌석은 무료·결정론 주문으로 지휘를 잇는다."""
+        orders: tuple[Order, ...] = ()
+        fallback = False
+        if slot.fallback:
+            orders = self._fallback(slot, slot.snapshot(world), "budget_exhausted")
+            fallback = bool(orders)
+        return Decision(
+            agent_id=slot.agent_id,
+            side=slot.side,
+            role=slot.role,
+            formation_id=slot.formation_id,
+            snapshot_tick=world.tick,
+            orders=orders,
+            status="SKIPPED",
+            latency_ms=0,
+            error=reason,
+            seat_id=slot.seat_id,
+            fallback=fallback,
+        )
+
     def _run_inline(self, slot: AgentSlot, snapshot: FogOfWarSnapshot) -> Decision:
         started = time.perf_counter()
         try:
             orders = _call_adapter(slot.agent, snapshot)
         except TimeoutError:
             latency_ms = _elapsed_ms(started)
+            self._note_call(slot)
             self._charge(slot, latency_ms)
-            return Decision(
-                agent_id=slot.agent_id,
-                side=slot.side,
-                role=slot.role,
-                formation_id=slot.formation_id,
-                snapshot_tick=snapshot.tick,
-                orders=(),
-                status="TIMEOUT",
-                latency_ms=latency_ms,
-                error="adapter timed out",
-            )
+            return self._failed(slot, snapshot, latency_ms, "TIMEOUT", "adapter timed out")
         except Exception as exc:  # 어댑터 경계: 사유를 데이터로 남긴다
             latency_ms = _elapsed_ms(started)
+            self._note_call(slot)
             self._charge(slot, latency_ms)
-            return Decision(
-                agent_id=slot.agent_id,
-                side=slot.side,
-                role=slot.role,
-                formation_id=slot.formation_id,
-                snapshot_tick=snapshot.tick,
-                orders=(),
-                status="ERROR",
-                latency_ms=latency_ms,
-                error=_error_text(exc),
-            )
+            return self._failed(slot, snapshot, latency_ms, "ERROR", _error_text(exc))
         latency_ms = _elapsed_ms(started)
+        self._note_call(slot)
         self._charge(slot, latency_ms)
+        self._failure_streak[slot.seat_key] = 0
         return Decision(
             agent_id=slot.agent_id,
             side=slot.side,
@@ -335,7 +352,55 @@ class AgentScheduler:
             status="OK",
             latency_ms=latency_ms,
             error=None,
+            seat_id=slot.seat_id,
         )
+
+    def _failed(
+        self,
+        slot: AgentSlot,
+        snapshot: FogOfWarSnapshot,
+        latency_ms: int,
+        status: DecisionStatus,
+        error: str,
+    ) -> Decision:
+        """실패한 관측 하나. 폴백 좌석은 **연속 임계**를 넘었을 때만 지휘를 이어받는다(§4.11)."""
+        streak = self._failure_streak.get(slot.seat_key, 0) + 1
+        self._failure_streak[slot.seat_key] = streak
+        orders: tuple[Order, ...] = ()
+        fallback = False
+        if slot.fallback and streak >= FALLBACK_STREAK_THRESHOLD:
+            reason: FallbackReason = (
+                "adapter_error_streak" if status == "ERROR" else "timeout_streak"
+            )
+            orders = self._fallback(slot, snapshot, reason)
+            fallback = bool(orders)
+        return Decision(
+            agent_id=slot.agent_id,
+            side=slot.side,
+            role=slot.role,
+            formation_id=slot.formation_id,
+            snapshot_tick=snapshot.tick,
+            orders=orders,
+            status=status,
+            latency_ms=latency_ms,
+            error=error,
+            seat_id=slot.seat_id,
+            fallback=fallback,
+        )
+
+    def _fallback(
+        self, slot: AgentSlot, snapshot: FogOfWarSnapshot, reason: FallbackReason
+    ) -> tuple[Order, ...]:
+        orders = fallback_orders(snapshot, reason=reason)
+        if orders:
+            key = slot.seat_key
+            self._fallback_by_seat[key] = self._fallback_by_seat.get(key, 0) + 1
+            self._fallback_reasons[reason] = self._fallback_reasons.get(reason, 0) + 1
+        return orders
+
+    def _note_call(self, slot: AgentSlot) -> None:
+        key = slot.seat_key
+        self._calls_by_seat[key] = self._calls_by_seat.get(key, 0) + 1
 
     def _decision(
         self,
@@ -345,6 +410,7 @@ class AgentScheduler:
         orders: tuple[Order, ...],
         error: str | None,
         latency_ms: int | None = None,
+        fallback: bool = False,
     ) -> Decision:
         return Decision(
             agent_id=pending.slot.agent_id,
@@ -356,6 +422,29 @@ class AgentScheduler:
             status=status,
             latency_ms=_elapsed_ms(pending.submitted_at) if latency_ms is None else latency_ms,
             error=error,
+            seat_id=pending.slot.seat_id,
+            fallback=fallback,
+        )
+
+    def _pending_failed(self, pending: _Pending, status: DecisionStatus, error: str) -> Decision:
+        """스레드에서 돌아온 관측의 실패. 폴백 좌석은 연속 임계 뒤에 지휘를 이어받는다."""
+        slot = pending.slot
+        streak = self._failure_streak.get(slot.seat_key, 0) + 1
+        self._failure_streak[slot.seat_key] = streak
+        orders: tuple[Order, ...] = ()
+        fallback = False
+        if slot.fallback and streak >= FALLBACK_STREAK_THRESHOLD:
+            reason: FallbackReason = (
+                "adapter_error_streak" if status == "ERROR" else "timeout_streak"
+            )
+            orders = self._fallback(slot, pending.snapshot, reason)
+            fallback = bool(orders)
+        return self._decision(
+            pending,
+            status=status,
+            orders=orders,
+            error=error,
+            fallback=fallback,
         )
 
     def _charge(self, slot: AgentSlot, latency_ms: int) -> None:

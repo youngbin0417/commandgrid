@@ -168,7 +168,11 @@ def test_snapshot_and_state_payloads(client: TestClient) -> None:
     assert snapshot["side"] == "RED"
     assert snapshot["role"] == "COMMANDER"
     assert snapshot["own_units"] and snapshot["objectives"]
-    assert snapshot["max_orders"] == 3
+    # 기본 좌석은 단일 C2다(N-27): 전구를 보고 11종·12개까지 낸다(설계 §4.1).
+    assert snapshot["formation_id"] is None
+    assert len(snapshot["allowed_orders"]) == 11
+    assert snapshot["max_orders"] == 12
+    assert snapshot["valid_until_tick"] == snapshot["tick"] + 20
 
     state = client.get(f"/matches/{match_id}/state", params={"side": "BLUE"}).json()
     assert state["type"] == "state"

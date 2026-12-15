@@ -36,12 +36,21 @@ from .budget import SIDES, BudgetTracker, PriceCard
 from .clock import MAX_SPEED, TickClock
 from .router import DeliveryQueue, OrderRouter, RoutedOrder
 from .scheduler import AgentScheduler, AgentSlot, Decision, SchedulerMode
+from .seat import (
+    DEFAULT_SEAT_MODE,
+    SeatMode,
+    SeatSpec,
+    c2_seat,
+    scheduled_calls,
+    seats_for,
+)
 
 SCENARIOS: dict[str, Callable[..., WorldState]] = {
     "sc-east-coast-01": build_beachhead_scenario,
     "sc-ridge-defense-01": build_ridge_defense_scenario,
 }
-#: SPEC §3.6 기본 cadence.
+#: SPEC §3.6 기본 cadence — 레거시 3좌석 대조군의 값이다. 기본 좌석(c2)의 cadence는
+#: `harness/seat.py`가 소유한다(50틱, 설계 §4.9).
 DEFAULT_CADENCES: dict[Role, int] = {"COMMANDER": 150, "BATTALION": 30, "SORTIE": 50}
 #: SPEC §3.6 응답 데드라인(ms). 설정이 없을 때 LLM 타임아웃 기본값이다.
 DEFAULT_DEADLINES_MS: dict[Role, int] = {"COMMANDER": 4000, "BATTALION": 1500, "SORTIE": 1500}
@@ -116,8 +125,8 @@ class AgentSpec(BaseModel):
     valid_ticks: int | None = Field(default=None, ge=1, le=600)
 
 
-DEFAULT_COMMANDER = AgentSpec(cadence_ticks=DEFAULT_CADENCES["COMMANDER"])
-DEFAULT_BATTALION = AgentSpec(cadence_ticks=DEFAULT_CADENCES["BATTALION"])
+DEFAULT_COMMANDER = AgentSpec()
+DEFAULT_BATTALION = AgentSpec()
 
 
 class SideSpec(BaseModel):
@@ -201,6 +210,8 @@ class MatchConfig(BaseModel):
     #: 틱 하나를 벽시계로 몇 ms에 돌릴지(시뮬레이션 100 ms와 별개). 테스트는 1 ms를 쓴다.
     pacing_ms: int = Field(default=TICK_MS, ge=1, le=1000)
     scheduler_mode: SchedulerMode = "inline"
+    #: 좌석 모드(N-27). 기본은 진영당 하나의 C2 좌석이고, `legacy`는 3좌석 **옵트인 대조군**이다.
+    seat_mode: SeatMode = DEFAULT_SEAT_MODE
     sides: dict[Side, SideSpec] = Field(default_factory=_default_sides)
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     server: ServerSpec = Field(default_factory=ServerSpec)
@@ -225,6 +236,7 @@ class MatchConfig(BaseModel):
             speed=match.get("speed", 1.0),
             pacing_ms=match.get("pacing_ms", TICK_MS),
             scheduler_mode=match.get("scheduler_mode", "inline"),
+            seat_mode=match.get("seat_mode", DEFAULT_SEAT_MODE),
             sides=sides,
             budget=BudgetSpec.model_validate(data.get("budget", {})),
             server=ServerSpec.model_validate(data.get("server", {})),
@@ -294,14 +306,27 @@ def _usage_summary(usage: BudgetUsage) -> dict[str, Any]:
     }
 
 
-def build_agent(side: Side, spec: AgentSpec, *, role: Role) -> AgentAdapter | AsyncAgentAdapter:
-    """설정 → 어댑터. `rulebot`은 0토큰, `llm`은 OpenAI 호환 엔드포인트다(D-4)."""
+def build_agent(
+    side: Side,
+    spec: AgentSpec,
+    *,
+    role: Role,
+    default_timeout_ms: int | None = None,
+) -> AgentAdapter | AsyncAgentAdapter:
+    """설정 → 어댑터. `rulebot`은 0토큰, `llm`은 OpenAI 호환 엔드포인트다(D-4).
+
+    `default_timeout_ms`는 좌석 데드라인이다 — 단일 C2 좌석은 2,000 ms(§4.10)를 넘기지 않는다.
+    설정이 `timeout_ms`를 명시했으면 그 값이 이긴다(좌석 데드라인 이하만 허용된다).
+    """
     if spec.adapter == "rulebot":
         return RuleBotAdapter(side, agent_id=f"rulebot-{side.lower()}-{role.lower()}")
     base_url = _llm_base_url(spec, side=side)
     model = _llm_model(spec, side=side)
+    timeout_ms = DEFAULT_DEADLINES_MS[role] if default_timeout_ms is None else default_timeout_ms
     return OpenAICompatibleAdapter(
-        _llm_settings(spec, role=role, base_url=base_url, model=model),
+        _llm_settings(
+            spec, role=role, base_url=base_url, model=model, default_timeout_ms=timeout_ms
+        ),
         side=side,
         role=role,
         api_key=_llm_api_key(spec, base_url=base_url, side=side),
@@ -309,13 +334,36 @@ def build_agent(side: Side, spec: AgentSpec, *, role: Role) -> AgentAdapter | As
     )
 
 
-def _llm_settings(spec: AgentSpec, *, role: Role, base_url: str | None, model: str) -> LLMSettings:
+def agent_spec_for(side_spec: SideSpec, seat: SeatSpec) -> AgentSpec:
+    """이 좌석에 꽂을 어댑터 설정.
+
+    C2 좌석은 진영의 `commander` 설정을 쓴다(`battalion` 설정은 c2 모드에서 쓰이지 않는다).
+    레거시 대조군은 역할대로 `commander`·`battalion`을 쓰고, SORTIE는 사령관 어댑터를 재사용한다
+    (P4-2 이전과 같은 구성 — 대조군이 달라지면 비교가 아니다).
+    """
+    if seat.role == "BATTALION":
+        return side_spec.battalion
+    return side_spec.commander
+
+
+def _llm_settings(
+    spec: AgentSpec,
+    *,
+    role: Role,
+    base_url: str | None,
+    model: str,
+    default_timeout_ms: int | None = None,
+) -> LLMSettings:
     return LLMSettings(
         model=model,
         base_url=base_url,
         temperature=0.2 if spec.temperature is None else spec.temperature,
         max_output_tokens=700 if spec.max_output_tokens is None else spec.max_output_tokens,
-        timeout_ms=(DEFAULT_DEADLINES_MS[role] if spec.timeout_ms is None else spec.timeout_ms),
+        timeout_ms=(
+            DEFAULT_DEADLINES_MS[role] if default_timeout_ms is None else default_timeout_ms
+        )
+        if spec.timeout_ms is None
+        else spec.timeout_ms,
         structured_mode=spec.structured_mode or "json_object",
         scenario_brief=spec.scenario_brief or "",
         seed=spec.seed,
@@ -787,7 +835,10 @@ class MatchRunner:
         *,
         formation_id: str | None = None,
     ) -> FogOfWarSnapshot:
+        """콘솔·인간용 관측. 좌석 모드가 C2면 COMMANDER 관측은 좌석 스펙을 그대로 건다."""
         with self._lock:
+            if self.config.seat_mode == "c2" and role == "COMMANDER":
+                return c2_seat(side).snapshot(self.world)
             return build_snapshot(self.world, side, role, formation_id=formation_id)
 
     # ---------- 지표 ----------
@@ -824,6 +875,9 @@ class MatchRunner:
                 "comms_severing_events": self._comms_events,
                 "human": {"orders": self._human_orders, "overrides": self._overrides},
                 "decisions": dict(sorted(self._decisions.items())),
+                #: 좌석 계약과 실측 호출 수(N-27·설계 §4.9). cadence x 길이가 곧 호출 수다.
+                "seats": self.seat_metrics(),
+                "fallback": self._scheduler.fallback_summary,
                 "decision_latency_ms": {
                     side: {
                         "p50": round(percentile(self._decision_latency[side], 50), 1),
@@ -843,46 +897,56 @@ class MatchRunner:
 
     # ---------- 내부 ----------
 
+    def seat_metrics(self) -> dict[str, Any]:
+        """좌석 계약 + 좌석별 실측 호출 수.
+
+        호출 수는 **좌석 cadence와 교전 길이의 계약**이다(설계 §4.9): 27,000틱·cadence 50이면
+        진영당 540, 6,000틱이면 120. 조기 종료(전멸)된 매치는 그 틱 수까지의 값으로 남긴다.
+        """
+        calls = self._scheduler.calls_by_seat
+        agents: list[dict[str, Any]] = []
+        per_side: dict[str, int] = {side: 0 for side in SIDES}
+        for slot in self._scheduler.slots:
+            seat_calls = calls.get(slot.seat_key, 0)
+            per_side[slot.side] += seat_calls
+            agents.append(
+                {
+                    "seat_id": slot.seat_id,
+                    "side": slot.side,
+                    "role": slot.role,
+                    "cadence_ticks": slot.cadence_ticks,
+                    "deadline_ticks": slot.deadline_ticks,
+                    "valid_ticks": slot.valid_ticks,
+                    "max_orders": slot.max_orders,
+                    "fallback": slot.fallback,
+                    "calls": seat_calls,
+                    "scheduled_calls": scheduled_calls(self.world.tick, slot.cadence_ticks),
+                }
+            )
+        return {
+            "mode": self.config.seat_mode,
+            "per_side": len(self._scheduler.slots) // len(SIDES),
+            "calls": per_side,
+            "agents": agents,
+        }
+
     def _build_slots(self) -> tuple[AgentSlot, ...]:
+        """좌석 계획 → 스케줄러 슬롯. 좌석 정의는 `harness/seat.py`가 소유한다(N-27)."""
         slots: list[AgentSlot] = []
+        formation_of = {side: self._formation_of(side) for side in SIDES}
         for side in SIDES:
-            spec = self.config.sides[side]
-            commander = build_agent(side, spec.commander, role="COMMANDER")
-            battalion = build_agent(side, spec.battalion, role="BATTALION")
-            slots.append(
-                AgentSlot.for_agent(
-                    commander,
+            side_spec = self.config.sides[side]
+            for seat in seats_for(side, self.config.seat_mode, formation_id=formation_of[side]):
+                spec = agent_spec_for(side_spec, seat)
+                if spec.cadence_ticks:
+                    seat = seat.with_cadence(spec.cadence_ticks)
+                agent = build_agent(
                     side,
-                    "COMMANDER",
-                    cadence_ticks=spec.commander.cadence_ticks or DEFAULT_CADENCES["COMMANDER"],
-                    allowed_orders=spec.commander.allowed_orders,
-                    max_orders=spec.commander.max_orders,
-                    valid_ticks=spec.commander.valid_ticks,
+                    spec,
+                    role=seat.role,
+                    default_timeout_ms=seat.deadline_ms,
                 )
-            )
-            slots.append(
-                AgentSlot.for_agent(
-                    battalion,
-                    side,
-                    "BATTALION",
-                    cadence_ticks=spec.battalion.cadence_ticks or DEFAULT_CADENCES["BATTALION"],
-                    formation_id=self._formation_of(side),
-                    allowed_orders=spec.battalion.allowed_orders,
-                    max_orders=spec.battalion.max_orders,
-                    valid_ticks=spec.battalion.valid_ticks,
-                )
-            )
-            slots.append(
-                AgentSlot.for_agent(
-                    commander,
-                    side,
-                    "SORTIE",
-                    cadence_ticks=DEFAULT_CADENCES["SORTIE"],
-                    allowed_orders=spec.commander.allowed_orders,
-                    max_orders=spec.commander.max_orders,
-                    valid_ticks=spec.commander.valid_ticks,
-                )
-            )
+                slots.append(seat.to_slot(agent))
         return tuple(slots)
 
     def _formation_of(self, side: Side) -> str | None:
@@ -905,6 +969,7 @@ class MatchRunner:
             "pacing_ticks_ms": self.config.pacing_ms,
             "scheduler_mode": self.scheduler_mode,
             "scheduler_mode_requested": self.config.scheduler_mode,
+            "seat_mode": self.config.seat_mode,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "static_context_id": world.static_context_id(),
             "hash_contract_version": HASH_CONTRACT_VERSION,
@@ -918,13 +983,16 @@ class MatchRunner:
                 {
                     "side": slot.side,
                     "role": slot.role,
+                    "seat_id": slot.seat_id,
                     "agent_id": slot.agent_id,
                     "kind": slot.agent.describe().kind,
                     "model": slot.agent.describe().model,
                     "endpoint_host": slot.agent.describe().endpoint_host,
                     "cadence_ticks": slot.cadence_ticks,
                     "deadline_ticks": slot.deadline_ticks,
+                    "fallback_seat": slot.fallback,
                     "seat_spec": {
+                        "formation_id": slot.formation_id,
                         "allowed_orders": None
                         if slot.allowed_orders is None
                         else list(slot.allowed_orders),

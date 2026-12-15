@@ -204,6 +204,19 @@ class ArtifactStore:
         return tuple(rows)
 
 
+def _seat_line(manifest: Mapping[str, Any]) -> str:
+    """첫 줄의 좌석 요약. 좌석이 하나면 그 사실 자체가 증거다(N-27)."""
+    agents = manifest.get("agents") or []
+    mode = manifest.get("seat_mode")
+    labels = [
+        str(agent.get("seat_id") or f"{agent.get('side')}:{agent.get('role')}")
+        for agent in agents
+        if isinstance(agent, Mapping)
+    ]
+    prefix = "" if mode is None else f"모드 `{mode}` · "
+    return f"{prefix}{len(labels)}개 ({', '.join(labels) or '없음'})"
+
+
 def render_report(
     *,
     manifest: Mapping[str, Any],
@@ -227,6 +240,7 @@ def render_report(
         f" · 중단됨: {'예' if result.get('stopped') else '아니오'}",
         f"- 프로토콜: v{manifest.get('protocol_version', '?')}"
         f" · 상태 해시: `{result.get('state_hash', '?')}`",
+        f"- 좌석: {_seat_line(manifest)}",
         "",
         "## 2. 지표 (T0 — 구조 증거)",
         "",

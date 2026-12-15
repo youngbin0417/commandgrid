@@ -21,6 +21,7 @@ import asyncio
 import json
 import threading
 import time
+from collections.abc import Mapping
 from typing import Any, Final, Literal
 
 from openai import APITimeoutError, AsyncOpenAI
@@ -29,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..core.agents import AgentDescriptor
 from ..core.ids import Side
 from ..core.ontology import OntologyCatalog
-from ..core.orders import Order, max_orders_for, parse_order
+from ..core.orders import TARGET_UNIT_FIELDS, Order, max_orders_for, parse_order
 from ..core.snapshot import FogOfWarSnapshot, Role
 
 #: 키·엔드포인트는 **이름만** 여기 남긴다. 값은 환경변수에서만 온다(N-13).
@@ -209,13 +210,29 @@ def envelope_for(snapshot: FogOfWarSnapshot, *, role: Role, index: int) -> dict[
         "order_id": f"ord-{tick:06d}-{offset + index:03d}",
         "side": snapshot.side,
         "issuer": ISSUER_BY_ROLE[role],
-        "formation_id": snapshot.formation_id if role == "BATTALION" else None,
+        # 좌석 스코프가 아니라 **대상 유닛의 제대**를 적는다(조직 표시, 엔진 판정과 무관).
+        "formation_id": _formation_of_target(snapshot, {}),
         "issued_at_tick": tick,
         "expires_at_tick": tick + ORDER_LIFETIME_TICKS,
         "priority": 1,
         "intent_ref": None if snapshot.intent is None else snapshot.intent.intent_id,
         "rationale": "llm",
     }
+
+
+def _formation_of_target(snapshot: FogOfWarSnapshot, fields: Mapping[str, Any]) -> str | None:
+    """이 명령이 가리키는 유닛의 제대. 대상을 못 찾으면 좌석 스코프(레거시 부대장)로 돌아간다.
+
+    단일 C2 좌석은 전구(`formation_id=None`)를 보므로, 봉투에 무엇을 적을지는 명령이 정한다.
+    """
+    for key in TARGET_UNIT_FIELDS:
+        unit_id = fields.get(key)
+        if not isinstance(unit_id, str):
+            continue
+        for unit in snapshot.own_units:
+            if unit.unit_id == unit_id:
+                return unit.formation_id
+    return snapshot.formation_id
 
 
 def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
@@ -247,7 +264,7 @@ def parse_orders(
     items, problem = extract_items(text)
     if items is None:
         return [], [problem or "unparseable response"]
-    limit = max_orders_for(role)
+    limit = snapshot.max_orders  # 좌석 스펙 상한(K-4) — 역할 기본값이 아니라 좌석이 정한다
     orders: list[Order] = []
     problems: list[str] = []
     for index, item in enumerate(items):
@@ -259,6 +276,7 @@ def parse_orders(
             continue
         fields = {key: value for key, value in item.items() if key not in ENVELOPE_FIELDS}
         payload = {**envelope_for(snapshot, role=role, index=index), **fields}
+        payload["formation_id"] = _formation_of_target(snapshot, fields)
         try:
             orders.append(parse_order(payload))
         except ValidationError as exc:

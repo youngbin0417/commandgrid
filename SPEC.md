@@ -78,10 +78,11 @@ scenario   = "sc-east-coast-01"     // 또는 "sc-inland-crossing-01"
 seed       = 7
 time_limit_ticks = 27000           // 45분
 record     = true                  // replay 아티팩트 생성
+seat_mode  = "c2"                  // 기본: 진영당 TOC-C2 1좌석. "legacy" = 3좌석 대조군(P4-2)
 
 [side.blue]
 commander  = { adapter = "llm",  model = "MODEL-A", cadence_ticks = 150 }
-battalion  = { adapter = "llm",  model = "MODEL-B", cadence_ticks = 30 }
+battalion  = { adapter = "llm",  model = "MODEL-B", cadence_ticks = 30 }  // c2 모드에서는 쓰지 않는다
 human_override = true              // 플레이어가 부대를 직접 잡을 수 있다
 
 [side.red]
@@ -4554,7 +4555,10 @@ LLM 없이 매치가 완주된다는 계약의 **기준 구현**이다. 전술�
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from ..core.agents import AgentDescriptor
+from ..core.bake import BakedOntology
 from ..core.ids import Sector, Side
 from ..core.orders import (
     AttackOrder,
@@ -4570,9 +4574,16 @@ from ..core.orders import (
 from ..core.snapshot import FogOfWarSnapshot
 from ..core.units import naval_in_range
 
+Envelope = Callable[[int], dict[str, object]]
+
 
 class RuleBotAdapter:
-    """0토큰 결정론 봇. LLM 없이도 매치가 완주된다는 계약의 기준 구현."""
+    """0토큰 결정론 봇. LLM 없이도 매치가 완주된다는 계약의 기준 구현.
+
+    좌석이 하나인 v0.3(`TOC-C2`)에서는 **한 관측으로 기동·화력·소티·전자전을 함께** 낸다
+    (`_integrated`). 역할별 분기(`COMMANDER` 사격·소티만, `BATTALION` 부대 단위)는 레거시 3좌석
+    대조군의 경로로 남긴다 — 대조군이 달라지면 비교가 아니다(§4.7).
+    """
 
     def __init__(self, side: Side, *, agent_id: str | None = None) -> None:
         self.side: Side = side
@@ -4584,7 +4595,6 @@ class RuleBotAdapter:
     def observe(self, snapshot: FogOfWarSnapshot) -> list[Order]:
         if snapshot.side != self.side:
             raise ValueError("snapshot side does not match bot side")
-        orders: list[Order] = []
         budget = snapshot.max_orders
         offset = 0 if self.side == "BLUE" else 500
         tick = snapshot.tick
@@ -4608,37 +4618,71 @@ class RuleBotAdapter:
                 "rationale": "rulebot heuristic",
             }
 
+        if _integrated(snapshot):
+            return self._integrated(snapshot, base, baked)
         if snapshot.role == "COMMANDER":
-            if snapshot.contacts and baked is not None:
-                target = snapshot.contacts[0]
-                if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate, baked):
-                    orders.append(
-                        NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1)
-                    )
-            ready = {r.role: r.ready for r in snapshot.air.ready}
-            if ready.get("ISR", 0) > 0 and not snapshot.contacts:
-                orders.append(
-                    SortieOrder(
-                        **base(len(orders)),
-                        role="ISR",
-                        sector=_objective_sector(snapshot),
-                        mission="RECON",
-                    )
-                )
-            elif ready.get("CAS", 0) > 0 and len(snapshot.contacts) >= 2:
-                orders.append(
-                    SortieOrder(
-                        **base(len(orders)),
-                        role="CAS",
-                        sector=snapshot.contacts[0].sector_estimate,
-                        mission="CAS",
-                    )
-                )
-            return orders[:budget]
-
+            return self._theater_orders(snapshot, base, baked)[:budget]
         if snapshot.role == "SORTIE":
-            return orders[:budget]
+            return []
+        return self._unit_orders(snapshot, base, baked)[:budget]
 
+    # ---------- 좌석 모드 ----------
+
+    def _integrated(
+        self, snapshot: FogOfWarSnapshot, base: Envelope, baked: BakedOntology | None
+    ) -> list[Order]:
+        """단일 C2 좌석 — 전구 지휘를 한 응답으로.
+
+        지휘소가 하나이므로 같은 유닛에 명령이 겹쳐 서로 덮어쓰는 일이 없다(§4.1).
+        """
+        budget = snapshot.max_orders
+        orders = self._theater_orders(snapshot, base, baked)
+        orders.extend(self._unit_orders(snapshot, base, baked, start=len(orders)))
+        return orders[:budget]
+
+    def _theater_orders(
+        self, snapshot: FogOfWarSnapshot, base: Envelope, baked: BakedOntology | None
+    ) -> list[Order]:
+        """전구 자산(함포·항공)만 쓰는 명령. 레거시 사령관 좌석과 C2 좌석이 같은 판단을 쓴다."""
+        orders: list[Order] = []
+        if snapshot.contacts and baked is not None:
+            target = snapshot.contacts[0]
+            if snapshot.phase == "H_HOUR" and naval_in_range(target.sector_estimate, baked):
+                orders.append(NavalGunfireOrder(**base(0), target=target.sector_estimate, rounds=1))
+        ready = {r.role: r.ready for r in snapshot.air.ready}
+        if ready.get("ISR", 0) > 0 and not snapshot.contacts:
+            orders.append(
+                SortieOrder(
+                    **base(len(orders)),
+                    role="ISR",
+                    sector=_objective_sector(snapshot),
+                    mission="RECON",
+                )
+            )
+        elif ready.get("CAS", 0) > 0 and len(snapshot.contacts) >= 2:
+            orders.append(
+                SortieOrder(
+                    **base(len(orders)),
+                    role="CAS",
+                    sector=snapshot.contacts[0].sector_estimate,
+                    mission="CAS",
+                )
+            )
+        return orders
+
+    def _unit_orders(
+        self,
+        snapshot: FogOfWarSnapshot,
+        base: Envelope,
+        baked: BakedOntology | None,
+        *,
+        start: int = 0,
+    ) -> list[Order]:
+        """유닛별 통합 지휘 — 화력·기동·보급·전자전을 한 사람이 정한다(중복 지휘 없음)."""
+        orders: list[Order] = []
+        budget = snapshot.max_orders - start
+        if budget <= 0:
+            return orders
         human = set(snapshot.human_controlled)
         contacts = list(snapshot.contacts)
         objectives = sorted(snapshot.objectives, key=lambda o: (o.status == "OWN", o.weight * -1))
@@ -4659,7 +4703,7 @@ class RuleBotAdapter:
                 key=lambda c: unit.sector.chebyshev(c.sector_estimate),
                 default=None,
             )
-            n = len(orders)
+            n = start + len(orders)
             if unit.kind == "ARTILLERY" and nearest is not None:
                 indirect = 0 if baked is None else baked.reach(unit.kind, "INDIRECT_FIRE")
                 if indirect and unit.sector.chebyshev(nearest.sector_estimate) <= indirect:
@@ -4709,8 +4753,18 @@ class RuleBotAdapter:
                 orders.append(HoldOrder(**base(n), unit_id=unit.unit_id))
         if not orders and snapshot.own_units:
             first = snapshot.own_units[0]
-            orders.append(HoldOrder(**base(0), unit_id=first.unit_id))
-        return orders[:budget]
+            orders.append(HoldOrder(**base(start), unit_id=first.unit_id))
+        return orders
+
+
+def _integrated(snapshot: FogOfWarSnapshot) -> bool:
+    """단일 C2 좌석인가 — 프로토콜 역할이 아니라 **좌석 스펙**이 정한다.
+
+    역할을 늘리면 `protocol_version`까지 올라가므로(§4.1) 역할은 `COMMANDER`로 두고, 좌석이
+    기동(`move`)까지 허용하면 통합 지휘로 판단한다. 레거시 사령관 좌석은 5종만 받으므로 이
+    분기에 들어오지 않는다 — 두 경로가 섞이지 않는다.
+    """
+    return snapshot.role == "COMMANDER" and "move" in snapshot.allowed_orders
 
 
 def _objective_sector(snapshot: FogOfWarSnapshot) -> Sector:
@@ -4774,6 +4828,7 @@ import asyncio
 import json
 import threading
 import time
+from collections.abc import Mapping
 from typing import Any, Final, Literal
 
 from openai import APITimeoutError, AsyncOpenAI
@@ -4782,7 +4837,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..core.agents import AgentDescriptor
 from ..core.ids import Side
 from ..core.ontology import OntologyCatalog
-from ..core.orders import Order, max_orders_for, parse_order
+from ..core.orders import TARGET_UNIT_FIELDS, Order, max_orders_for, parse_order
 from ..core.snapshot import FogOfWarSnapshot, Role
 
 #: 키·엔드포인트는 **이름만** 여기 남긴다. 값은 환경변수에서만 온다(N-13).
@@ -4962,13 +5017,29 @@ def envelope_for(snapshot: FogOfWarSnapshot, *, role: Role, index: int) -> dict[
         "order_id": f"ord-{tick:06d}-{offset + index:03d}",
         "side": snapshot.side,
         "issuer": ISSUER_BY_ROLE[role],
-        "formation_id": snapshot.formation_id if role == "BATTALION" else None,
+        # 좌석 스코프가 아니라 **대상 유닛의 제대**를 적는다(조직 표시, 엔진 판정과 무관).
+        "formation_id": _formation_of_target(snapshot, {}),
         "issued_at_tick": tick,
         "expires_at_tick": tick + ORDER_LIFETIME_TICKS,
         "priority": 1,
         "intent_ref": None if snapshot.intent is None else snapshot.intent.intent_id,
         "rationale": "llm",
     }
+
+
+def _formation_of_target(snapshot: FogOfWarSnapshot, fields: Mapping[str, Any]) -> str | None:
+    """이 명령이 가리키는 유닛의 제대. 대상을 못 찾으면 좌석 스코프(레거시 부대장)로 돌아간다.
+
+    단일 C2 좌석은 전구(`formation_id=None`)를 보므로, 봉투에 무엇을 적을지는 명령이 정한다.
+    """
+    for key in TARGET_UNIT_FIELDS:
+        unit_id = fields.get(key)
+        if not isinstance(unit_id, str):
+            continue
+        for unit in snapshot.own_units:
+            if unit.unit_id == unit_id:
+                return unit.formation_id
+    return snapshot.formation_id
 
 
 def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
@@ -5000,7 +5071,7 @@ def parse_orders(
     items, problem = extract_items(text)
     if items is None:
         return [], [problem or "unparseable response"]
-    limit = max_orders_for(role)
+    limit = snapshot.max_orders  # 좌석 스펙 상한(K-4) — 역할 기본값이 아니라 좌석이 정한다
     orders: list[Order] = []
     problems: list[str] = []
     for index, item in enumerate(items):
@@ -5012,6 +5083,7 @@ def parse_orders(
             continue
         fields = {key: value for key, value in item.items() if key not in ENVELOPE_FIELDS}
         payload = {**envelope_for(snapshot, role=role, index=index), **fields}
+        payload["formation_id"] = _formation_of_target(snapshot, fields)
         try:
             orders.append(parse_order(payload))
         except ValidationError as exc:
@@ -5372,7 +5444,9 @@ def _clipped(text: str) -> str:
 | 모듈 | 책임 |
 |---|---|
 | `harness/clock.py` | `TickClock` — 100 ms/tick 실시간, `speed` 0 < s ≤ 8 배속, `speed=0` 가속, 뒤처지면 재동기화 |
-| `harness/scheduler.py` | `AgentSlot`(cadence·deadline) · `AgentScheduler`(inline/threaded) · `Decision` |
+| `harness/scheduler.py` | `AgentSlot`(cadence·deadline·seat_id) · `AgentScheduler`(inline/threaded) · `Decision`(seat_id·fallback) |
+| `harness/seat.py` | `SeatSpec` · `seats_for(mode)` — 기본은 진영당 `TOC-C2` 1좌석, `legacy`는 3좌석 대조군(N-27) |
+| `harness/fallback.py` | `fallback_orders` — 3연속 실패·예산 소진 시 결정론 기본 태스크(순수, §4.11) |
 | `harness/router.py` | `OrderRouter`(판정 기록·인간 잠금·중복 사격) · `DeliveryQueue`(전달 지연) |
 | `harness/budget.py` | `BudgetTracker` — 기본 무제한 + 호출·토큰·비용 기록(D-7) |
 | `harness/artifacts.py` | `ArtifactStore`(`runs/{id}/` 레이아웃) · `render_report` |
@@ -5733,7 +5807,7 @@ delta_hz = 10
 |---|---|---|---|---|
 | **P4-0** | **계약 v2 (완료)** | `core/bake.py`, `WorldState.baked`·`OrderContext.baked`, 해시 계약 v2, `runs/{id}/ontology.json`, `build_snapshot` 좌석 스펙 오버라이드, micro-USD | bake 가드 1,000틱·해시 v2 계약 테스트·micro 단가 테스트, `golden/*` 갱신 기록. **좌석·프롬프트 동작 변화 0**(기본값 유지) | `[T0]` |
 | **P4-1** | **bake 핫패스 0 (완료)** | 조회 카운터 계측(§5.5)과 `world.ontology` 원문 접근 경계 테스트(§5.4). `BakedOntology` 테이블은 P4-0에서 이미 컴파일됐고, 설계 §5.2의 `weapon_index`는 소비자가 생길 때(P4-3 프롬프트 요약) 추가한다 | 카탈로그 조회를 예외로 만든 채 1,000틱 완주, **조회 카운터 0**(틱 1,000·판정 200·관측 전 경로), 봉인 실행 == 기준 해시 | `[T0]` |
-| P4-2 | 단일 C2 좌석 | `harness/seat.py`(진영당 1개), 좌석 스펙이 11종·`max_orders=12`·유효 20틱을 덮어쓰기, 레거시 옵트인, `fallback.py` | 1좌석 교전 결정론 재현, 호출 수 540/진영(10분 120), 레거시 3좌석 대조군 유지 | `[T0]` |
+| **P4-2** | **단일 C2 좌석 (완료)** | `harness/seat.py`(진영당 1개), 좌석 스펙이 11종·`max_orders=12`·유효 20틱을 덮어쓰기, 레거시 옵트인, `fallback.py` | 1좌석 교전 결정론 재현, 호출 수 540/진영(10분 120), 레거시 3좌석 대조군 유지 — `test_single_seat_match.py`·`test_harness_seat.py`·`test_harness_fallback.py`·`test_legacy_seats.py` | `[T0]` |
 | P4-3 | 프롬프트 상한 | `harness/prompt_budget.py`, L0~L4, 온톨로지 요약 재작성, L1d 유닛 행 축약 | 두 시나리오·여러 틱에서 추정 ≤ 2,200, L4 경로가 `SKIPPED`로 계상 | `[T0]` |
 | P4-4 | 모멘트 라우터 | 2티어, `deadline_first`, `routing.jsonl` | 라우팅 순수성·재현성, 조인 무결성, `no_tier_fits` 계상 | `[T0]` |
 | P4-5 | 결정 단위 신용 | `harness/credit.py`, 창·분할·절단, `credit.{SIDE}.jsonl` | 재계산 비트 동일, 행 수 == 결정 수 | `[T0]` |
