@@ -30,7 +30,7 @@ from ..core.snapshot import FogOfWarSnapshot, Role, build_snapshot
 from ..core.tick import step
 from ..core.units import HumanLock
 from ..core.world import WorldState
-from ..scenarios import build_beachhead_scenario
+from ..scenarios import build_beachhead_scenario, build_ridge_defense_scenario
 from .artifacts import HASH_INTERVAL_TICKS, ArtifactStore, render_report
 from .budget import SIDES, BudgetTracker, PriceCard
 from .clock import MAX_SPEED, TickClock
@@ -39,6 +39,7 @@ from .scheduler import AgentScheduler, AgentSlot, Decision, SchedulerMode
 
 SCENARIOS: dict[str, Callable[..., WorldState]] = {
     "sc-east-coast-01": build_beachhead_scenario,
+    "sc-ridge-defense-01": build_ridge_defense_scenario,
 }
 #: SPEC §3.6 기본 cadence.
 DEFAULT_CADENCES: dict[Role, int] = {"COMMANDER": 150, "BATTALION": 30, "SORTIE": 50}
@@ -868,6 +869,7 @@ class MatchRunner:
             "scheduler_mode_requested": self.config.scheduler_mode,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "static_context_id": world.static_context_id(),
+            "catalog_hash": world.catalog_hash,
             "initial_state_hash": world.state_hash(),
             "agents": [
                 {

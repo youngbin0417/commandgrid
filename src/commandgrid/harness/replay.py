@@ -170,6 +170,19 @@ class ReplayVerification:
 def verify_replay(store: ArtifactStore) -> ReplayVerification:
     timeline = load_timeline(store)
     world = timeline.world
+    # 리플레이는 **같은 온톨로지 카탈로그**에서만 성립한다. 카탈로그가 바뀌면 사거리·전투력이 달라져
+    # 해시가 어긋나는데, 그 원인을 "해시 불일치"가 아니라 카탈로그 불일치로 알려 준다.
+    recorded = store.read_json("manifest.json").get("catalog_hash")
+    if recorded is not None and str(recorded) != world.catalog_hash:
+        return ReplayVerification(
+            ok=False,
+            checked_hashes=0,
+            ticks=world.tick,
+            first_mismatch_tick=world.tick,
+            expected=str(recorded),
+            actual=world.catalog_hash,
+            reason="ontology catalog mismatch",
+        )
     entries = timeline.hash_entries
     final_tick = timeline.final_tick
     final_hash = timeline.final_hash
