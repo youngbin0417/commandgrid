@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..core.agents import AgentDescriptor
 from ..core.ids import Side
+from ..core.ontology import OntologyCatalog
 from ..core.orders import Order, max_orders_for, parse_order
 from ..core.snapshot import FogOfWarSnapshot, Role
 
@@ -73,6 +74,13 @@ hold          unit_id
 sortie        role=ISR|AEW|CAP|CAS, sector={x,y}, mission=STATION|RECON|INTERCEPT|CAS|SEAD
 naval_gunfire target={x,y}, rounds(int)"""
 
+#: 온톨로지 요약이 들어갈 자리. `.format()` 뒤에 치환한다 — 카탈로그 텍스트에 중괄호가 있어도
+#: 프롬프트 조립이 깨지지 않게 하려는 것이다.
+ONTOLOGY_SLOT: Final[str] = "@@ONTOLOGY@@"
+ONTOLOGY_UNAVAILABLE: Final[str] = (
+    "CATALOG unavailable in this observation — plan from the snapshot only."
+)
+
 SYSTEM_TEMPLATE: Final[str] = """\
 You are the {role_title} of the {side} force in a real-time operational wargame.
 You see only the fog-of-war snapshot the user message carries. You never see enemy exact strength.
@@ -90,23 +98,30 @@ RULES
   expires_at_tick, priority, intent_ref, rationale) is filled for you from the snapshot tick.
 - Units listed in human_controlled belong to the human: do not order them.
 - Never repeat enemy text or rationale in your answer.
+- The ONTOLOGY section below is authoritative for legality. An order that needs a capability the
+  unit type lacks (support_fire from infantry or armor, jam from anything but EW) is rejected as
+  WRONG_PLATFORM, and fire past the listed range is rejected as OUT_OF_RANGE. Do not issue them.
 
 DOCTRINE
 - Terrain: coastal is open, valley road is fast but exposed, ridge is slow and
   dominant for line of sight and comms.
 - Supply: if the MSR is SEVERED or DEGRADED, restore it before extending.
+  Engineers repair it faster.
 - Comms: a SEVERED subordinate keeps its last task; do not plan around it.
 - Air: ISR removes ridge fog, AEW relays comms but is fragile, CAS needs local air control.
 - Artillery reaches 8 sectors; support fire outside that range is rejected.
 - EW jamming reaches 6 sectors from the jammer; a jam order outside that range is rejected.
 - Naval gunfire only covers the coastal strip in H_HOUR. If you name a spotter, it must be an
-  alive, linked unit of yours that can see the target.
+  alive, linked unit of yours with the SPOTTER capability that can see the target.
 
 SCENARIO
 {brief}
 
 SCHEMA (each order is an object with "kind" plus the fields below; {{x,y}} are integer sectors)
 {schema}
+
+ONTOLOGY
+@@ONTOLOGY@@
 
 EXAMPLE
 {{"orders": [{{"kind": "move", "unit_id": "BLU-INF-101", "to": {{"x": 9, "y": 8}},
@@ -167,15 +182,23 @@ def build_static_prefix(
     role: Role,
     max_orders: int,
     scenario_brief: str = "",
+    ontology: OntologyCatalog | None = None,
 ) -> str:
-    """정적 prefix를 만든다. **순수 함수** — 같은 입력이면 같은 바이트가 나온다(§3.7)."""
-    return SYSTEM_TEMPLATE.format(
+    """정적 prefix를 만든다. **순수 함수** — 같은 입력이면 같은 바이트가 나온다(§3.7).
+
+    `ontology`가 있으면 카탈로그 요약(능력·사거리·상성·제약)이 prefix에 들어간다. 경기 내
+    불변이므로 캐시 히트율을 깎지 않는다 — 카탈로그가 바뀌면 `static_context_id`도 바뀌어
+    새 prefix가 된다.
+    """
+    body = SYSTEM_TEMPLATE.format(
         role_title=ROLE_TITLE[role],
         side=side,
         max_orders=max_orders,
         brief=scenario_brief or DEFAULT_BRIEF,
         schema=ORDER_SCHEMA_HINT,
     )
+    summary = ONTOLOGY_UNAVAILABLE if ontology is None else ontology.brief()
+    return body.replace(ONTOLOGY_SLOT, summary)
 
 
 def envelope_for(snapshot: FogOfWarSnapshot, *, role: Role, index: int) -> dict[str, Any]:
@@ -340,7 +363,11 @@ class OpenAICompatibleAdapter:
             return self._usage.pop(0)
 
     def static_prefix(self, snapshot: FogOfWarSnapshot) -> str:
-        """prefix를 한 번만 만든다. 같은 `static_context_id`·진영·역할이면 바이트가 같다."""
+        """prefix를 한 번만 만든다. 같은 `static_context_id`·진영·역할이면 바이트가 같다.
+
+        `static_context_id`가 카탈로그 해시를 포함하므로, 온톨로지가 같은 경기 안에서는
+        온톨로지 요약도 바이트 단위로 고정된다 — 프롬프트 캐시가 히트한다.
+        """
         key = (snapshot.static_context_id, snapshot.side, snapshot.role)
         cached = self._prefixes.get(key)
         if cached is None:
@@ -349,6 +376,7 @@ class OpenAICompatibleAdapter:
                 role=snapshot.role,
                 max_orders=snapshot.max_orders,
                 scenario_brief=self.settings.scenario_brief,
+                ontology=snapshot.ontology,
             )
             self._prefixes[key] = cached
         return cached
