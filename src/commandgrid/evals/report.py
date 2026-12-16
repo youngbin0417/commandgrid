@@ -414,6 +414,10 @@ def _metrics_rows(summary: MatchupSummary) -> list[str]:
         f" / {_stat(summary.msr_uptime.get('RED', Stat(n=0)), 3)} | 보급선 유지 틱 비율 |",
         f"| `comms_severing_events` | {_stat(summary.comms_severing_events, 1)}/매치 "
         f"(합계 {summary.comms_severing_events.total or 0:.0f}) | 두절 이벤트 수 |",
+        f"| `credit.mean_milli` BLUE / RED "
+        f"| {_stat(summary.credit_mean_milli.get('BLUE', Stat(n=0)), 0)}"
+        f" / {_stat(summary.credit_mean_milli.get('RED', Stat(n=0)), 0)}"
+        " | 결정 단위 신용 평균(설계 §9.4, 참고 — 단독 인용 금지) |",
         "| `comms_resilience` | - | 미측정(이벤트에 부대 ID 없음) |",
         "| `friendly_fire_rate` | - | 미측정(엔진에 오사 피해 경로 없음) |",
         f"| 인간 명령 / `override_alignment` | {summary.human_orders} / "

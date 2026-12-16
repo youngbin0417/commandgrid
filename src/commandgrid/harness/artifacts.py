@@ -11,6 +11,8 @@ runs/{match_id}/
 │   ├── orders.jsonl       수락/거부 판정이 붙은 모든 명령
 │   ├── locks.jsonl        인간 개입 잠금 전이(리플레이에 필요)
 │   └── hashes.json        해시 계약 v2 헤더 + 100틱마다 상태 해시(무결성 체인)
+├── credit.BLUE.jsonl      결정 단위 신용(설계 §9) — BLUE 투영만
+├── credit.RED.jsonl       결정 단위 신용 — RED 투영만
 ├── result.json            승자·점수·소요 틱
 ├── metrics.json           지표 + 표본 수
 └── report.md              사람이 읽는 결과
@@ -37,6 +39,8 @@ ARTIFACT_NAMES: tuple[str, ...] = (
     "result.json",
     "metrics.json",
     "report.md",
+    "credit.BLUE.jsonl",
+    "credit.RED.jsonl",
     "replay/events.jsonl",
     "replay/orders.jsonl",
     "replay/locks.jsonl",
@@ -139,6 +143,20 @@ class ArtifactStore:
     def append_lock(self, payload: Mapping[str, Any]) -> None:
         self._append_jsonl("replay/locks.jsonl", payload)
 
+    def write_credit(self, side: str, text: str) -> Path:
+        """진영별 신용 행 파일(설계 §9.6). `credit.{SIDE}.jsonl` 하나에 결정만 들어간다.
+
+        진영별로 나누는 것이 격리다(§9.5) — 리플렉터는 자기 진영 파일만 읽는다.
+        """
+        target = self.path(f"credit.{side}.jsonl")
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def read_credit(self, side: str) -> str:
+        """신용 행 파일 본문. 없으면 빈 문자열(구 아티팩트)."""
+        target = self._root / f"credit.{side}.jsonl"
+        return target.read_text(encoding="utf-8") if target.is_file() else ""
+
     def write_hashes(
         self,
         entries: Sequence[tuple[int, str]],
@@ -225,6 +243,8 @@ def render_report(
     scenes: Sequence[Mapping[str, Any]],
 ) -> str:
     """`report.md` — 주장과 증거를 분리한다(SPEC §8.4). 여기 수치는 모두 T0다."""
+    credit = metrics.get("credit") or {}
+    credit_by_side: Mapping[str, Any] = credit.get("by_side") or {}
     lines: list[str] = [
         f"# 매치 리포트 — {manifest.get('match_id', '?')}",
         "",
@@ -254,6 +274,10 @@ def render_report(
         f"| `human_orders` | {metrics.get('human', {}).get('orders')} | 인간 명령 수 |",
         f"| `decision_timeout` | {metrics.get('decisions', {}).get('timeout', 0)}"
         " | 데드라인 초과로 폐기된 관측 |",
+        f"| `credit.mean_milli` (BLUE) | {credit_by_side.get('BLUE')}"
+        " | 결정 단위 신용 평균(§9.4, 워밍업·절단 제외) |",
+        f"| `credit.mean_milli` (RED) | {credit_by_side.get('RED')}"
+        " | 결정 단위 신용 평균(§9.4, 워밍업·절단 제외) |",
         "",
         "명령 판정:",
         "",

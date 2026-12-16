@@ -5,6 +5,16 @@ from __future__ import annotations
 from .artifacts import ArtifactStore, render_report
 from .budget import BudgetTracker, PriceCard
 from .clock import TickClock
+from .credit import (
+    CREDIT_MAX,
+    CREDIT_MIN,
+    RECORD_SCHEMA,
+    WARMUP_TICKS,
+    WINDOW_LONG_TICKS,
+    WINDOW_SHORT_TICKS,
+    CreditBook,
+    DecisionRecord,
+)
 from .fallback import FALLBACK_STREAK_THRESHOLD, fallback_orders
 from .replay import ReplayVerification, verify_replay
 from .router import DeliveryQueue, OrderRouter
@@ -33,13 +43,21 @@ __all__ = [
     "C2_ORDERS",
     "C2_SEAT_NAME",
     "C2_VALID_TICKS",
+    "CREDIT_MAX",
+    "CREDIT_MIN",
     "DEFAULT_SEAT_MODE",
     "FALLBACK_STREAK_THRESHOLD",
+    "RECORD_SCHEMA",
+    "WARMUP_TICKS",
+    "WINDOW_LONG_TICKS",
+    "WINDOW_SHORT_TICKS",
     "AgentScheduler",
     "AgentSlot",
     "ArtifactStore",
     "BudgetTracker",
+    "CreditBook",
     "Decision",
+    "DecisionRecord",
     "DeliveryQueue",
     "MatchConfig",
     "MatchResult",
