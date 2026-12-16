@@ -15,11 +15,21 @@ import pytest
 from commandgrid.core.ids import TICK_MS
 from commandgrid.evals.gate import RealGate, SuiteBudget
 from commandgrid.evals.opeval.evolver import evolve
-from commandgrid.evals.opeval.gate import early_elimination, evaluate
+from commandgrid.evals.opeval.gate import (
+    early_elimination,
+    evaluate,
+    g3_validity,
+    g4_cost,
+    g8_prompt_cap,
+)
+from commandgrid.evals.opeval.moe import MoeValues
 from commandgrid.evals.opeval.season import (
+    EngagementRow,
     SeasonError,
     SeasonRunner,
     SeasonSpec,
+    credit_mean,
+    entrant_accounting,
     load_rows,
     write_result,
 )
@@ -302,6 +312,151 @@ def test_evolve_builds_a_candidate_from_the_season(tmp_path: Path) -> None:
     summary = evolution.as_dict()
     assert summary["schema"] == "evolution-v1"
     assert len(summary["reflections"]) == 4
+
+
+def _accounting_row(
+    order_validity: float, cost: int, over_cap: int, max_prompt: int
+) -> EngagementRow:
+    moe = MoeValues(
+        objective_attainment=700, force_preservation=800, readiness=900, mission_success=True
+    )
+    return EngagementRow(
+        match_id="m-t-01",
+        season_id="t-s",
+        rung=1,
+        seed=7,
+        seed_set="evol",
+        entrant="blue-anvil",
+        entrant_generation=0,
+        entrant_side="BLUE",
+        anchor="anchor-rulebot-strong",
+        anchor_side="RED",
+        ticks=400,
+        ended="tick limit",
+        winner=None,
+        score={"BLUE": 100, "RED": 100},
+        entrant_moe=moe,
+        anchor_moe=moe,
+        order_validity=order_validity,
+        cost_usd_micro=cost,
+        over_cap_actual=over_cap,
+        max_prompt_tokens=max_prompt,
+        ontology_hash="abc",
+        approval_enabled=False,
+        entrant_reject_rate=None,
+        anchor_reject_rate=None,
+        entrant_modify_rate=0.0,
+        anchor_modify_rate=0.0,
+        entrant_credit_mean_milli=None,
+        anchor_credit_mean_milli=None,
+    )
+
+
+def test_entrant_accounting_ignores_the_anchor() -> None:
+    """앵커의 무효 명령·고비용·초과 프롬프트가 후보 G-3·G-4·G-8을 오염하지 않는다(#28)."""
+    metrics = {
+        "order_validity": 0.3571,
+        "llm": {
+            "BLUE": {"cost_usd_micro": 120, "orders_dropped": 0},
+            "RED": {"cost_usd_micro": 900, "orders_dropped": 3},
+        },
+    }
+    orders = [
+        *({"status": "ACCEPT", "order": {"side": "BLUE"}} for _ in range(4)),
+        {"status": "ACCEPT", "order": {"side": "RED"}},
+        *({"status": "REJECT", "order": {"side": "RED"}} for _ in range(9)),
+    ]
+    routing_rows = [
+        {
+            "side": "BLUE",
+            "chosen_tier": "fast",
+            "prompt_budget": {"estimated_tokens": 1000},
+        },
+        {
+            "side": "BLUE",
+            "chosen_tier": "fast",
+            "prompt_budget": {"estimated_tokens": 2100},
+        },
+        {
+            "side": "RED",
+            "chosen_tier": "deep",
+            "prompt_budget": {"estimated_tokens": 5000},
+        },
+        {
+            "side": "RED",
+            "chosen_tier": "deep",
+            "prompt_budget": {"estimated_tokens": 4500},
+        },
+    ]
+    validity, cost, over_cap, max_prompt = entrant_accounting(
+        metrics=metrics,
+        orders=orders,
+        routing_rows=routing_rows,
+        entrant_side="BLUE",
+        prompt_cap_tokens=2200,
+    )
+    assert (validity, cost, over_cap, max_prompt) == (1.0, 120, 0, 2100)
+    row = _accounting_row(validity, cost, over_cap, max_prompt)
+    assert g3_validity([row]).status == "pass"
+    assert g4_cost([row], 120).status == "pass"
+    assert g8_prompt_cap([row]).status == "pass"
+
+
+def test_entrant_accounting_does_not_mask_a_bad_entrant() -> None:
+    """반대로 앵커가 깨끗해도 후보의 무효 명령·초과 프롬프트는 그대로 드러난다(#28)."""
+    metrics = {
+        "order_validity": 0.75,
+        "llm": {
+            "BLUE": {"cost_usd_micro": 500, "orders_dropped": 0},
+            "RED": {"cost_usd_micro": 10, "orders_dropped": 0},
+        },
+    }
+    orders = [
+        {"status": "ACCEPT", "order": {"side": "BLUE"}},
+        {"status": "REJECT", "order": {"side": "BLUE"}},
+        *({"status": "ACCEPT", "order": {"side": "RED"}} for _ in range(4)),
+    ]
+    routing_rows = [
+        {
+            "side": "BLUE",
+            "chosen_tier": "deep",
+            "prompt_budget": {"estimated_tokens": 3000},
+        },
+        {
+            "side": "RED",
+            "chosen_tier": "fast",
+            "prompt_budget": {"estimated_tokens": 900},
+        },
+    ]
+    validity, cost, over_cap, max_prompt = entrant_accounting(
+        metrics=metrics,
+        orders=orders,
+        routing_rows=routing_rows,
+        entrant_side="BLUE",
+        prompt_cap_tokens=2200,
+    )
+    assert (validity, cost, over_cap, max_prompt) == (0.5, 500, 1, 3000)
+    row = _accounting_row(validity, cost, over_cap, max_prompt)
+    assert g3_validity([row]).status == "fail"
+    assert g4_cost([row], 100).status == "fail"
+    assert g8_prompt_cap([row]).status == "fail"
+
+
+def test_credit_mean_matches_eval_eligible_filter() -> None:
+    """`credit_mean`은 워밍업(300틱 미만)·절단 행을 뺀다 — `harness/credit.py` 기준(#28)."""
+    text = "\n".join(
+        json.dumps(row)
+        for row in (
+            {"tick": 299, "credit_milli": 900, "truncated_short": False, "truncated_long": False},
+            {"tick": 300, "credit_milli": -100, "truncated_short": False, "truncated_long": False},
+            {"tick": 400, "credit_milli": -500, "truncated_short": True, "truncated_long": False},
+            {"tick": 500, "credit_milli": 700, "truncated_short": False, "truncated_long": True},
+            {"tick": 600, "credit_milli": -300, "truncated_short": False, "truncated_long": False},
+        )
+    )
+    assert credit_mean(text) == -200
+    assert credit_mean("") is None
+    assert credit_mean(json.dumps({"tick": 100, "credit_milli": 500})) is None
 
 
 def test_evolve_with_zero_candidates_only_writes_proposals(tmp_path: Path) -> None:

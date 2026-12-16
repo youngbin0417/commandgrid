@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from commandgrid.core.snapshot import FogOfWarSnapshot, build_snapshot
 from commandgrid.harness.approval import (
     ApprovalQueue,
@@ -23,6 +25,7 @@ from commandgrid.scenarios import build_beachhead_scenario
 
 BLUE_UNIT = "BLU-INF-101"
 BLUE_ART = "BLU-ART-101"
+BLUE_SUP = "BLU-SUP-101"
 OBJECTIVE = "OBJ-RG-02"
 ZONE = (9, 7)
 
@@ -392,4 +395,45 @@ def test_reserve_commit_after_approval_and_drain_stops_holding() -> None:
     assert [order.kind for order in queue.drain(1210)] == ["move"]
     later = _consider(queue, payload=_reserve_payload(), tick=1250, seq=1)
     assert [order.kind for order in later.admitted] == ["move"]
+    assert later.held == ()
+
+
+def _reserve_queue_for(unit_id: str) -> ApprovalQueue:
+    spec = ApprovalSpec(
+        enabled=True,
+        policy="A-2",
+        triggers=("reserve_commit",),
+        reserve_units=(unit_id,),
+    )
+    return ApprovalQueue(spec, match_id="m-s7-reserve")
+
+
+@pytest.mark.parametrize(
+    ("action", "reserve_unit", "kind"),
+    [
+        (
+            {"kind": "support_fire", "battery_id": BLUE_ART, "target": {"x": 9, "y": 7}},
+            BLUE_ART,
+            "support_fire",
+        ),
+        (
+            {"kind": "resupply", "supplier_id": BLUE_SUP, "receiver_id": BLUE_UNIT},
+            BLUE_SUP,
+            "resupply",
+        ),
+    ],
+)
+def test_reserve_commit_uses_the_order_target_unit_after_drain(
+    action: dict[str, Any], reserve_unit: str, kind: str
+) -> None:
+    """포격(`battery_id`)·보급(`supplier_id`) 예비대도 승인·집행 후 확정된다(#37)."""
+    queue = _reserve_queue_for(reserve_unit)
+    payload = _envelope(actions=[action])
+    first = _consider(queue, payload=payload, tick=1200, seq=0)
+    assert first.admitted == ()
+    assert [item.triggers for item in first.held] == [("reserve_commit",)]
+    queue.resolve(side="BLUE", coa_id=coa_id_for(1200, 0), action="approve", tick=1210)
+    assert [order.kind for order in queue.drain(1210)] == [kind]
+    later = _consider(queue, payload=payload, tick=1250, seq=1)
+    assert [order.kind for order in later.admitted] == [kind]
     assert later.held == ()

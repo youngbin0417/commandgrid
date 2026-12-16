@@ -46,7 +46,7 @@ from ..agents.league.coa import (
     validate,
 )
 from ..core.ids import Side
-from ..core.orders import Order
+from ..core.orders import Order, target_unit_id
 from ..core.snapshot import FogOfWarSnapshot
 from .budget import SIDES
 
@@ -662,7 +662,9 @@ class ApprovalQueue:
         호출 지점은 둘뿐이다: 미보류로 즉시 실행된 항(`consider`)과 승인·수정 후 `drain`으로
         집행된 항. 보류·기각·만료는 집행이 아니므로 여기에 오지 않는다(N-29, #26).
         """
-        unit_id = getattr(order, "unit_id", None)
+        # `action.unit_id`(트리거 판정)와 같은 함수를 쓴다 — 포격(`battery_id`)·보급(`supplier_id`)
+        # 주문은 `unit_id`가 없어서 `getattr(order, "unit_id")`로는 예비대를 확정하지 못했다(#37).
+        unit_id = target_unit_id(order)
         if isinstance(unit_id, str) and unit_id in self._spec.reserve_units:
             self._committed_reserve.add(unit_id)
 

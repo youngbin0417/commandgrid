@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 from ...core.ids import TICK_MS, Side
+from ...harness.credit import WARMUP_TICKS
 from ...harness.prompt_budget import PROMPT_CAP_TOKENS
 from ...harness.runner import BudgetSpec, MatchConfig, MatchRunner
 from ..gate import ENV_MAX_USD, BudgetExhausted, RealGate, SuiteBudget
@@ -624,19 +625,13 @@ class SeasonRunner:
             "RED": () if store is None else store.read_coa("RED"),
         }
         routing_rows = () if store is None else store.read_routing()
-        over_cap = sum(
-            1
-            for row in routing_rows
-            if row.get("chosen_tier") != "none"
-            and int(row.get("prompt_budget", {}).get("estimated_tokens", 0) or 0)
-            > self.spec.prompt_cap_tokens
-        )
-        max_prompt = max(
-            (
-                int(row.get("prompt_budget", {}).get("estimated_tokens", 0) or 0)
-                for row in routing_rows
-            ),
-            default=0,
+        order_rows = () if store is None else store.read_orders()
+        order_validity, cost, over_cap, max_prompt = entrant_accounting(
+            metrics=metrics,
+            orders=order_rows,
+            routing_rows=routing_rows,
+            entrant_side=entrant_side,
+            prompt_cap_tokens=self.spec.prompt_cap_tokens,
         )
         live = {
             side: sum(unit.strength for unit in runner.world.units if unit.side == side)
@@ -673,14 +668,6 @@ class SeasonRunner:
         anchor_rates = approval_rates(operator_rows, anchor_side)
         credit_entrant = None if store is None else credit_mean(store.read_credit(entrant_side))
         credit_anchor = None if store is None else credit_mean(store.read_credit(anchor_side))
-        cost = sum(
-            int(block.get("cost_usd_micro", 0) or 0)
-            for block in (
-                metrics.get("llm", {}).get("BLUE", {}),
-                metrics.get("llm", {}).get("RED", {}),
-            )
-            if isinstance(block, Mapping)
-        )
         self._charge += cost
         return EngagementRow(
             match_id=match_id,
@@ -702,7 +689,7 @@ class SeasonRunner:
             },
             entrant_moe=entrant_values,
             anchor_moe=anchor_values,
-            order_validity=float(metrics.get("order_validity", 0.0)),
+            order_validity=order_validity,
             cost_usd_micro=cost,
             over_cap_actual=over_cap,
             max_prompt_tokens=max_prompt,
@@ -937,8 +924,66 @@ RESOLVED_EVENTS: Final[frozenset[str]] = frozenset(
 )
 
 
+def _estimated_tokens(row: Mapping[str, Any]) -> int:
+    budget = row.get("prompt_budget")
+    if not isinstance(budget, Mapping):
+        return 0
+    return int(budget.get("estimated_tokens", 0) or 0)
+
+
+def entrant_accounting(
+    *,
+    metrics: Mapping[str, Any],
+    orders: Sequence[Mapping[str, Any]],
+    routing_rows: Sequence[Mapping[str, Any]],
+    entrant_side: Side,
+    prompt_cap_tokens: int,
+) -> tuple[float, int, int, int]:
+    """게이트 계상 4종을 후보 진영 값으로만 계산한다(#28).
+
+    반환은 `(order_validity, cost_usd_micro, over_cap_actual, max_prompt_tokens)`다.
+    `metrics.order_validity`과 `metrics.llm` 비용은 두 진영 합산이라 앵커 숫자가 섞인다 —
+    명령 로그는 `order.side`(없으면 `decision_side`), 라우팅 로그는 `side`로 후보만 고른다.
+    """
+    llm = metrics.get("llm")
+    side_llm = llm.get(entrant_side) if isinstance(llm, Mapping) else None
+    block: Mapping[str, Any] = side_llm if isinstance(side_llm, Mapping) else {}
+    cost = int(block.get("cost_usd_micro", 0) or 0)
+    dropped = int(block.get("orders_dropped", 0) or 0)
+    accepted = 0
+    rejected = 0
+    for row in orders:
+        order = row.get("order")
+        order_block = order if isinstance(order, Mapping) else {}
+        side = order_block.get("side", row.get("decision_side"))
+        if side != entrant_side:
+            continue
+        status = row.get("status")
+        if status == "ACCEPT":
+            accepted += 1
+        elif status == "REJECT":
+            rejected += 1
+    issued = accepted + rejected + max(0, dropped)
+    order_validity = round(accepted / issued, 4) if issued else 1.0
+    own_routing = [row for row in routing_rows if row.get("side") == entrant_side]
+    over_cap = sum(
+        1
+        for row in own_routing
+        if row.get("chosen_tier") != "none" and _estimated_tokens(row) > prompt_cap_tokens
+    )
+    max_prompt = max(
+        (_estimated_tokens(row) for row in own_routing),
+        default=0,
+    )
+    return order_validity, cost, over_cap, max_prompt
+
+
 def credit_mean(text: str) -> int | None:
-    """`credit.{SIDE}.jsonl` 본문 → 그 진영 결정 신용의 평균(‰). 빈 파일은 `None`이다."""
+    """`credit.{SIDE}.jsonl` 본문 → `eval_eligible` 행만의 평균(‰). 빈 표본은 `None`이다.
+
+    `harness/credit.py`의 `DecisionRecord.eval_eligible`와 같은 기준이다 — 워밍업
+    (`tick < WARMUP_TICKS`)과 절단(`truncated_short`/`truncated_long`) 행은 뺀다(#28).
+    """
     values: list[int] = []
     for line in text.splitlines():
         stripped = line.strip()
@@ -946,8 +991,16 @@ def credit_mean(text: str) -> int | None:
             continue
         row = json.loads(stripped)
         value = row.get("credit_milli")
-        if isinstance(value, int):
-            values.append(value)
+        tick = row.get("tick")
+        if (
+            not isinstance(value, int)
+            or not isinstance(tick, int)
+            or tick < WARMUP_TICKS
+            or bool(row.get("truncated_short"))
+            or bool(row.get("truncated_long"))
+        ):
+            continue
+        values.append(value)
     if not values:
         return None
     return sum(values) // len(values)
