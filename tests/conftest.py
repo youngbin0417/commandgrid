@@ -55,6 +55,22 @@ def chat_completion(
     }
 
 
+def first_unit_id(payload: dict[str, Any]) -> str | None:
+    """관측 payload의 **열 지향** 유닛 표(§7.3 L1d)에서 첫 유닛 id. 비었으면 None.
+
+    payload의 `own_units`는 `{"fields": [...], "rows": [[...]]}`다 — 필드 이름이 행마다 반복되지
+    않는다(L1d). 표를 읽는 테스트는 이 함수를 쓴다.
+    """
+    table = payload.get("own_units")
+    if not isinstance(table, dict):
+        return None
+    fields = table.get("fields") or []
+    rows = table.get("rows") or []
+    if not rows or "unit_id" not in fields:
+        return None
+    return str(rows[0][fields.index("unit_id")])
+
+
 class StubOpenAI:
     """OpenAI 호환 `chat/completions` 스텁 — 루프백 HTTP로 실제 `AsyncOpenAI` 왕복을 만든다.
 

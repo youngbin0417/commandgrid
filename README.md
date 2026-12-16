@@ -14,7 +14,7 @@
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-2 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-3 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -73,6 +73,20 @@
     (600틱 두 시나리오·27,000틱 교전을 고정값으로 백지화: `tests/integration/test_legacy_seats.py`).
   - `RuleBot`은 좌석 스펙으로 분기한다 — 통합 좌석에서는 한 관측으로 기동·화력·소티·전자전을 함께
     내고(`move`·`jam`·`hold`까지), 레거시 역할 분기는 그대로 남겼다.
+
+- **P4-3 프롬프트 하드 상한 2,200** — 프롬프트는 상한을 넘겨 나가지 않는다(N-26). 상한을 넘으면 자르고,
+  다 잘라도 넘으면 **호출하지 않는다**(`SKIPPED` + `reason=prompt_over_cap`). v0.1은 두 시나리오 모두
+  상한을 넘고 있었다(east 2,529 · ridge 2,369 토큰).
+  - **`harness/prompt_budget.py`** — 섹션 조립 · 토큰 추정(`ceil(utf8_bytes/4)`, 한국어를 문자 수로
+    세면 과소평가된다) · 압축 사다리 **L0 → L1d → L2 → L3 → L4**. 각 단계는 실제 조립한 바이트로 다시
+    재고, 줄지 않으면 기록하지 않는다. L4는 정직한 포기다.
+  - **온톨로지 요약 재작성(L0)** — 344 → **163** 토큰. 병종마다 적던 `power`(엔진 판정용)를 빼고,
+    무기 7줄을 **능력→표적 영역 1줄** + **상성 1줄**로 접었다. SYSTEM도 787 → **676**(문장 압축).
+  - **payload 압축(L1a·L1c·L1d)** — 공중 영역 50셀 → **직사각형 런 1개**, 섹터 `{x,y}` → `[x,y]`,
+    유닛 행 → **열 지향 표**(`fields`+`rows`, 공통 열은 `constant`). 시작 payload 1,398 → **761**.
+  - **실측(양 진영·틱 0/500/1,500/3,000)** — east **1,644~2,020**, ridge **1,660~2,091** — 전부 2,200 아래다
+    (`tests/unit/test_prompt_sections.py`). 상한을 낮춘 매치에서 `SKIPPED`·폴백·`metrics.prompt_budget`
+    계상을 확인한다(`tests/integration/test_prompt_budget_match.py`).
 
 ```bash
 uv sync

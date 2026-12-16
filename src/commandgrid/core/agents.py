@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -130,6 +131,20 @@ class BudgetUsage(BaseModel):
         return None
 
 
+class PreparedPrompt(BaseModel):
+    """하네스가 예산에 맞춰 **확정한** 프롬프트 한 쌍(정적 prefix + 동적 payload).
+
+    섹션 조립·절삭·상한 판정은 하네스(`harness/prompt_budget.py`)가 소유한다(설계 §7.2·N-26).
+    어댑터는 이 바이트를 **그대로** 보낸다 — 어댑터가 제 접두를 다시 만들면 캐시 키와 예산 계상이
+    갈라져서 "쟀던 것"과 "보낸 것"이 달라진다.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    prefix: str
+    payload: str
+
+
 @runtime_checkable
 class AgentAdapter(Protocol):
     """표준 어댑터. 동기 구현은 하네스가 스레드에서 돌리고 데드라인을 강제한다."""
@@ -146,3 +161,26 @@ class AsyncAgentAdapter(Protocol):
     def describe(self) -> AgentDescriptor: ...
 
     async def observe(self, snapshot: FogOfWarSnapshot) -> list[Order]: ...
+
+
+@runtime_checkable
+class PromptAwareAdapter(Protocol):
+    """자기 프롬프트를 **섹션으로 드러내는** 어댑터(LLM).
+
+    하네스는 이 세 가지로 상한을 강제한다(설계 §7, N-26).
+
+    - `prompt_sections`: 정적 prefix를 섹션 이름 → 텍스트로 나눈 것. 섹션은 예산표(§7.1)의 단위다.
+    - `static_prefix(drop=...)`: 섹션 일부를 뺀 prefix **바이트**. 같은 인자면 언제나 같은
+      문자열이라 프롬프트 캐시가 깨지지 않는다(삭제 집합도 캐시 키의 일부다).
+    - `observe(prompt=...)`: 하네스가 확정한 `PreparedPrompt`를 그대로 보낸다.
+    """
+
+    def describe(self) -> AgentDescriptor: ...
+
+    def prompt_sections(self, snapshot: FogOfWarSnapshot) -> Mapping[str, str]: ...
+
+    def static_prefix(self, snapshot: FogOfWarSnapshot, *, drop: tuple[str, ...] = ()) -> str: ...
+
+    async def observe(
+        self, snapshot: FogOfWarSnapshot, *, prompt: PreparedPrompt | None = None
+    ) -> list[Order]: ...

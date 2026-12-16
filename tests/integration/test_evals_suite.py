@@ -17,7 +17,7 @@ from commandgrid.evals.gate import RealGate
 from commandgrid.evals.matrix import MatchupSpec, SuiteSpec
 from commandgrid.evals.report import write_report
 from commandgrid.evals.runner import EvalRunner
-from conftest import StubOpenAI, chat_completion
+from conftest import StubOpenAI, chat_completion, first_unit_id
 
 
 @pytest.fixture
@@ -37,9 +37,9 @@ def _reply_for_request(request: dict[str, Any]) -> dict[str, Any]:
         payload = json.loads(request["messages"][1]["content"])
     except (KeyError, IndexError, json.JSONDecodeError):
         return chat_completion('{"orders": []}')
-    if not payload.get("own_units"):
+    unit_id = first_unit_id(payload)
+    if unit_id is None:
         return chat_completion('{"orders": []}')
-    unit_id = payload["own_units"][0]["unit_id"]
     return chat_completion(json.dumps({"orders": [{"kind": "hold", "unit_id": unit_id}]}))
 
 
