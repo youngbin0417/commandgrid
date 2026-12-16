@@ -774,3 +774,334 @@ def _execute_suite(
         typer.echo(json.dumps(result.report.model_dump(mode="json"), ensure_ascii=False, indent=2))
         return
     _echo_report(result.report, json_path=json_path, md_path=md_path)
+
+
+# ---------------------------------------------------------------------------
+# 작전 평가(OPEVAL) — 시즌·평가표·진단·게이트·승격·롤백 (설계 §11.5, P4-8)
+# ---------------------------------------------------------------------------
+
+opeval_app = typer.Typer(
+    help="작전 평가(OPEVAL) — 시즌·평가표·진단·게이트·롤백", no_args_is_help=True
+)
+app.add_typer(opeval_app, name="opeval")
+#: `cg league`는 별칭이다(§2.3 — 내부 이름은 두고 말은 지휘통제로).
+app.add_typer(opeval_app, name="league")
+
+DEFAULT_AGENTS_ROOT = Path("opeval/agents")
+DEFAULT_SEASONS_ROOT = Path("opeval/seasons")
+DEFAULT_OPEVAL_RUNS = Path("runs/opeval")
+
+
+def _resolve_season(value: str | Path) -> Path:
+    """`--season`은 시즌 파일 경로이거나 시즌 id다(`s-2026-12-a`)."""
+    path = Path(value)
+    if path.is_file():
+        return path
+    candidate = DEFAULT_SEASONS_ROOT / str(value) / "season.toml"
+    if candidate.is_file():
+        return candidate
+    raise typer.BadParameter(f"season not found: {value}")
+
+
+def _gate_path_for(candidate: str, *, seasons_root: Path = DEFAULT_SEASONS_ROOT) -> Path | None:
+    """후보의 `gate.json` — 시즌 디렉터리에서 유일하게 찾는다(여럿이면 사람이 지정한다)."""
+    matches = sorted(seasons_root.glob(f"*/generations/{candidate}/gate.json"))
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _season_runner(
+    spec: Any,
+    *,
+    agents_root: Path,
+    runs_root: Path,
+    allow_real: bool,
+    max_usd: float | None,
+) -> Any:
+    from .evals.opeval.season import SeasonRunner
+
+    gate = RealGate.resolve(allow_real=True if allow_real else None, max_usd=max_usd)
+    return SeasonRunner(spec, agents_root=agents_root, runs_root=runs_root, gate=gate)
+
+
+def _write_season_artifacts(out: Path, result: Any, report: Any) -> None:
+    """`season.json`·`table.json`·`table.md`·`moe.json` — 모두 벽시계 없는 바이트."""
+    from .evals.opeval.season import write_result
+    from .evals.opeval.table import build_table, write_moe, write_table
+
+    write_result(out, result)
+    write_table(out, build_table(result, report))
+    write_moe(out, result)
+
+
+@opeval_app.command("run")
+def opeval_run(
+    season: Annotated[str, typer.Option("--season", help="시즌 파일 또는 시즌 id")],
+    candidate: Annotated[
+        str | None, typer.Option("--candidate", help="후보 세대 이름(기본은 포인터 세대)")
+    ] = None,
+    agents_root: Annotated[
+        Path, typer.Option("--agents-root", help="번들 루트")
+    ] = DEFAULT_AGENTS_ROOT,
+    runs_root: Annotated[
+        Path, typer.Option("--runs-root", help="교전 아티팩트 루트")
+    ] = DEFAULT_OPEVAL_RUNS,
+    out: Annotated[Path | None, typer.Option("--out", help="시즌 산출물 디렉터리")] = None,
+    allow_real: Annotated[bool, typer.Option("--allow-real", help="실 모델 호출 허용")] = False,
+    max_usd: Annotated[float | None, typer.Option("--max-usd", help="시즌 지출 상한(USD)")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="시즌 요약을 JSON으로 출력")] = False,
+) -> None:
+    """시즌을 돌리고 평가표·MOE를 쓴다(사다리·앵커·짝 시드)."""
+    from .evals.opeval.gate import early_elimination
+    from .evals.opeval.season import SeasonError, SeasonSpec
+
+    path = _resolve_season(season)
+    try:
+        spec = SeasonSpec.from_toml(path)
+        runner = _season_runner(
+            spec,
+            agents_root=agents_root,
+            runs_root=runs_root,
+            allow_real=allow_real,
+            max_usd=max_usd,
+        )
+        result = runner.run(candidate=candidate, early_stop=early_elimination)
+    except (SeasonError, RealGateError, ValueError) as exc:
+        typer.echo(f"시즌을 시작할 수 없습니다: {exc}", err=True)
+        raise typer.Exit(code=2 if isinstance(exc, RealGateError) else 1) from exc
+    target = out or path.parent
+    _write_season_artifacts(target, result, None)
+    if as_json:
+        typer.echo(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"시즌 {spec.id} · provider_mode {spec.provider_mode} · 시나리오 {spec.scenario}")
+    typer.echo(
+        f"  참가자 {result.entrant.bundle_id} g{result.entrant.generation:03d} "
+        f"({result.entrant.bundle_hash})"
+    )
+    for rung in result.rungs:
+        evol = rung.stats("evol")
+        hold = rung.stats("holdout")
+        typer.echo(
+            f"  rung {rung.rung} n={rung.n} | evol n={evol.n} "
+            f"entrant {evol.entrant_rate:.3f} anchor {evol.anchor_rate:.3f} "
+            f"| holdout n={hold.n} entrant {hold.entrant_rate:.3f} "
+            f"anchor {hold.anchor_rate:.3f}"
+        )
+    if result.truncated:
+        typer.echo(f"  예산으로 중단: {result.stopped_reason} — n은 실제로 돈 교전 수다")
+    typer.echo(f"  산출물 {target}/season.json · table.json · table.md · moe.json")
+    typer.echo("  승격 판정은 `cg opeval gate` — 평가표만으로는 승격하지 않는다(N-24).")
+
+
+@opeval_app.command("table")
+def opeval_table(
+    season: Annotated[str, typer.Option("--season", help="시즌 파일 또는 시즌 id")],
+) -> None:
+    """저장된 `table.json`으로 `table.md`를 다시 쓴다."""
+    from .evals.opeval.table import render_markdown
+
+    out = _resolve_season(season).parent
+    json_path = out / "table.json"
+    if not json_path.is_file():
+        typer.echo(f"table.json이 없습니다: {json_path} — 먼저 `cg opeval run`", err=True)
+        raise typer.Exit(code=1)
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    md_path = out / "table.md"
+    md_path.write_text(render_markdown(payload), encoding="utf-8")
+    typer.echo(f"{md_path}")
+
+
+@opeval_app.command("diagnose")
+def opeval_diagnose(
+    season: Annotated[str, typer.Option("--season", help="시즌 파일 또는 시즌 id")],
+    bundle: Annotated[str, typer.Option("--bundle", help="번들 id")],
+    candidate: Annotated[
+        str | None, typer.Option("--candidate", help="진단할 후보 세대(기본은 포인터 세대)")
+    ] = None,
+    apply_count: Annotated[
+        int, typer.Option("--apply", help="제안을 후보 세대로 적용할 개수(0 = 제안만)")
+    ] = 0,
+    agents_root: Annotated[Path, typer.Option("--agents-root")] = DEFAULT_AGENTS_ROOT,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """리플렉터 진단·제안 — `--apply`면 후보 세대를 만든다(적용 또는 거부)."""
+    from .evals.opeval.bundle import BundleError, resolve_bundle
+    from .evals.opeval.evolver import evolve
+    from .evals.opeval.season import load_rows
+
+    out = _resolve_season(season).parent
+    season_json = out / "season.json"
+    if not season_json.is_file():
+        typer.echo(f"season.json이 없습니다: {season_json} — 먼저 `cg opeval run`", err=True)
+        raise typer.Exit(code=1)
+    try:
+        parent = resolve_bundle(agents_root, bundle, candidate)
+    except BundleError as exc:
+        typer.echo(f"번들을 열 수 없습니다: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    evolution = evolve(
+        parent,
+        runs_root=DEFAULT_OPEVAL_RUNS,
+        out_dir=out,
+        rows=load_rows(season_json),
+        candidates=apply_count if apply_count > 0 else 1,
+    )
+    if as_json:
+        typer.echo(json.dumps(evolution.as_dict(), ensure_ascii=False, indent=2))
+        return
+    typer.echo(
+        f"진단 {evolution.bundle_id} g{evolution.generation:03d} · 대표 {evolution.representative}"
+    )
+    for summary in evolution.reflections:
+        detected = summary.get("detected")
+        typer.echo(
+            f"  {summary.get('match_id')} 분류 {detected} 제안 {summary.get('proposals')} "
+            f"{'← 대표' if summary.get('representative') else ''}"
+        )
+    typer.echo(f"  proposals.jsonl {evolution.proposals_path} ({len(evolution.proposals)}건)")
+    if apply_count > 0:
+        for build in evolution.candidates:
+            typer.echo(
+                f"  후보 {build.bundle.generation_name} 적용 {len(build.applied)} "
+                f"거부 {len(build.rejected)} → {build.path}"
+            )
+            for proposal_id, reason in build.rejected:
+                typer.echo(f"    ! {proposal_id} {reason}")
+    else:
+        typer.echo("  적용하지 않았다 — `--apply 1`로 후보 세대를 만든다.")
+
+
+@opeval_app.command("credit")
+def opeval_credit(
+    run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """결정 신용 재계산·저장본 대조(`cg replay credit`과 같은 검사, §9.6)."""
+    recheck = recompute_credit(_open_run(run))
+    if as_json:
+        typer.echo(json.dumps(recheck.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        typer.echo(f"{'OK' if recheck.ok else 'MISMATCH'}  {recheck.reason}")
+        for side, count in sorted(recheck.rows.items()):
+            diff = recheck.mismatched.get(side)
+            typer.echo(f"  {side}  rows {count}  {'match' if diff is None else diff}")
+    if not recheck.ok:
+        raise typer.Exit(code=1)
+
+
+@opeval_app.command("gate")
+def opeval_gate(
+    season: Annotated[str, typer.Option("--season", help="시즌 파일 또는 시즌 id")],
+    bundle: Annotated[str, typer.Option("--bundle", help="번들 id")],
+    candidate: Annotated[str, typer.Option("--candidate", help="후보 세대 이름")],
+    baseline_cost_usd_micro: Annotated[
+        int | None, typer.Option("--baseline-cost-micro", help="G-4 기준선(교전당 µUSD)")
+    ] = None,
+    agents_root: Annotated[Path, typer.Option("--agents-root")] = DEFAULT_AGENTS_ROOT,
+    runs_root: Annotated[Path, typer.Option("--runs-root")] = DEFAULT_OPEVAL_RUNS,
+    allow_real: Annotated[bool, typer.Option("--allow-real")] = False,
+    max_usd: Annotated[float | None, typer.Option("--max-usd")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """후보 세대를 시즌에 넣어 G-1~G-11로 판정하고 `gate.json`을 쓴다(머지·승격은 사람 몫)."""
+    from .evals.opeval import archive
+    from .evals.opeval.bundle import BundleError
+    from .evals.opeval.gate import early_elimination, evaluate
+    from .evals.opeval.season import SeasonError, SeasonSpec
+
+    path = _resolve_season(season)
+    out = path.parent
+    try:
+        spec = SeasonSpec.from_toml(path)
+        runner = _season_runner(
+            spec,
+            agents_root=agents_root,
+            runs_root=runs_root,
+            allow_real=allow_real,
+            max_usd=max_usd,
+        )
+        result = runner.run(candidate=candidate, early_stop=early_elimination)
+    except (SeasonError, BundleError, RealGateError, ValueError) as exc:
+        typer.echo(f"게이트를 시작할 수 없습니다: {exc}", err=True)
+        raise typer.Exit(code=2 if isinstance(exc, RealGateError) else 1) from exc
+    report = evaluate(
+        result,
+        bundle=result.entrant,
+        baseline_cost_micro=baseline_cost_usd_micro,
+    )
+    _write_season_artifacts(out, result, report)
+    gate_path = report.write(out / "generations" / candidate / "gate.json")
+    final_rows = result.rungs[-1].rows if result.rungs else ()
+    success = sum(1 for row in final_rows if row.entrant_success)
+    entry = archive.entry_for(
+        result.entrant,
+        report,
+        mission_success_rate=(success / len(final_rows) if final_rows else None),
+        cost_usd_micro_per_match=(
+            sum(row.cost_usd_micro for row in final_rows) // len(final_rows) if final_rows else None
+        ),
+    )
+    archive.record(out / "generations" / candidate, [entry])
+    if as_json:
+        typer.echo(report.json())
+        return
+    typer.echo("\n".join(report.table_lines()))
+    typer.echo("")
+    typer.echo(f"승격 가능: {'예' if report.promotable else '아니오'}")
+    if report.flags:
+        typer.echo(f"  플래그(탈락 아님): {', '.join(report.flags)}")
+    typer.echo(f"  gate.json {gate_path}")
+    typer.echo("  승격은 사람이 한다: `cg opeval promote --bundle ... --candidate ...`")
+
+
+@opeval_app.command("promote")
+def opeval_promote(
+    bundle: Annotated[str, typer.Option("--bundle", help="번들 id")],
+    candidate: Annotated[str, typer.Option("--candidate", help="승격할 후보 세대")],
+    gate_file: Annotated[
+        Path | None, typer.Option("--gate", help="gate.json 경로(기본은 시즌 디렉터리에서 찾는다)")
+    ] = None,
+    agents_root: Annotated[Path, typer.Option("--agents-root")] = DEFAULT_AGENTS_ROOT,
+    seasons_root: Annotated[Path, typer.Option("--seasons-root")] = DEFAULT_SEASONS_ROOT,
+) -> None:
+    """게이트를 통과한 후보로 포인터를 교체한다(사람 승인, SD-6)."""
+    from .evals.opeval import archive
+    from .evals.opeval.gate import load_verdict
+
+    path = gate_file or _gate_path_for(candidate, seasons_root=seasons_root)
+    if path is None:
+        typer.echo(
+            f"{candidate}의 gate.json을 찾지 못했습니다 — `cg opeval gate`를 먼저 돌리거나 "
+            "`--gate`로 지정하세요.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    verdict = load_verdict(path)
+    try:
+        move = archive.promote(agents_root, bundle, candidate, verdict)
+    except (archive.ArchiveError, FileNotFoundError, ValueError) as exc:
+        typer.echo(f"승격하지 않았습니다: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"승격 {move.to_generation} ← {move.from_generation} ({verdict.provider_mode})")
+    typer.echo(f"  pointer {move.pointer_path}")
+    typer.echo(f"  releases {move.releases_path}")
+
+
+@opeval_app.command("rollback")
+def opeval_rollback(
+    bundle: Annotated[str, typer.Option("--bundle", help="번들 id")],
+    to: Annotated[str, typer.Option("--to", help="되돌릴 세대(g003)")],
+    agents_root: Annotated[Path, typer.Option("--agents-root")] = DEFAULT_AGENTS_ROOT,
+) -> None:
+    """포인터만 되돌린다 — 교전·비용·결과는 되돌아가지 않는다(§10.7)."""
+    from .evals.opeval import archive
+
+    try:
+        move = archive.rollback(agents_root, bundle, to=to)
+    except (archive.ArchiveError, FileNotFoundError, ValueError) as exc:
+        typer.echo(f"롤백하지 않았습니다: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"롤백 {move.to_generation} ← {move.from_generation}")
+    typer.echo(f"  pointer {move.pointer_path}")

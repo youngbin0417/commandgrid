@@ -7270,6 +7270,14 @@ HTTP로 확인한다(§12.4).
 | `pilot.py` | 스크립트 인간 대역(`submit_human_order` 경로, H-1~H-6) | 실사람 대체 주장 |
 | `report.py` | `evals/report.json`(기계)·`evals/report.md`(사람) | 서버 의존 |
 | `opeval/reflector.py` | 진영별 투영 → 실패 분류 17종 → 상한 강제 개선 제안(§10 설계, P4-7) | 번들 직접 수정(제안만)·서버 의존 |
+| `opeval/bundle.py` | `bundle.toml`·플레이북·기억 로드·검증(부록 A)·지문(`bundle_hash`)·세대·포인터·제안 적용(P4-8) | 코드 생성·교전 실행 |
+| `opeval/moe.py` | MOE 벡터(목표 달성·전력 보존·가동률·근거 충실도)와 `moe.toml` 임무 성공 판정(P4-8) | 시뮬레이션 계산·문턱 조정 |
+| `opeval/season.py` | 참가 편성 × 고정 앵커 × 짝 시드 × rung 실행, 진영 스왑, `season.json`(P4-8) | 승격 판정 |
+| `opeval/table.py` | 평가표(`table.json`·`table.md`)와 `moe.json` — `vs_anchor`/`vs_field`·MOE 벡터·CI(P4-8) | 성능 주장 |
+| `opeval/gate.py` | 승격 게이트 G-1~G-11 산식·판정·`gate.json`·조기 탈락(P4-8) | 교전 실행·승격 실행 |
+| `opeval/archive.py` | 아카이브 기술자·포인터·승격·롤백·`releases.md`(P4-8) | 교전 되돌리기(롤백은 포인터만) |
+| `opeval/evolver.py` | 진단 → 제안 → 후보 세대(`propose → build`, P4-8) | 게이트·승격 |
+| `opeval/projection.py` | 전체 `orders`/`events` → 진영별 투영(I-6, P4-8) | 판정·집계 |
 
 규칙:
 
@@ -7298,6 +7306,56 @@ HTTP로 확인한다(§12.4).
 | `evals/t2-gate.toml` | `[T2]` 게이트 확인용 짧은 실측(2시드 × 2좌석, 100틱, 상한 0.05 USD) |
 | `evals/report.json`·`evals/report.md` | 마지막 T0 스위트의 기계/사람 리포트(커밋되는 증거) |
 | `runs/evals/...` | 매치 아티팩트(gitignore). 실측 리포트는 여기로 보낸다 |
+
+#### 8.5.1 작전 평가(OPEVAL) — 시즌·MOE·승격 게이트 (P4-8)
+
+세대를 채택하는 절차는 **고정 앵커 대비 짝 비교**다(설계 §10.6·§11, SD-6). 자기 대전 성과는
+증거가 아니다 — 둘이 같이 약해져도 성공률은 50%다(레드퀸).
+
+| 요소 | 계약 |
+|---|---|
+| 참가 단위 | `[[entrant]]`(번들 1 · 진영 1) × `[[anchor]]`(번들 · 진영 · `id`) — 앵커는 **시즌 내 바이트 동결** |
+| 짝 시드 | `seeds`(진화)와 `holdout`(게이트 전용)을 나누고, `swap = true`면 같은 시드를 양 진영에 한 번씩 앉힌다 |
+| 사다리 | 게이트 표본 `n = 5 → 15 → 20`. 낮춘 사다리(`[gate] rungs`)는 G-6이 **통과하지 않는다** |
+| MOE | `moe.toml`(시나리오별 심판, 학습 금지) — `attainment ≥ 600 & preservation ≥ 600 & readiness ≥ 700`이면 임무 성공. **단일 점수로 접지 않는다** |
+| 실행 모드 | `provider_mode = "fixture"`(룰봇, `[T0]`) / `"real"`(모델 호출, `CG_ALLOW_REAL=1` + `CG_MAX_USD` 필요) |
+
+게이트 11개(`gate.json`의 `gates`):
+
+| # | 조건 | 임계 |
+|---|---|---|
+| G-1 | 구조 무결 — `bundle.toml` 검증·`bundle_hash`·섹션 상한·금지 문자열 | 문제 0 |
+| G-2 | 앵커 대비 짝 임무 성공률 하락 | ≤ 3.0 %p |
+| G-3 | 명령 유효율(가장 나쁜 판) | ≥ 0.95 |
+| G-4 | 교전당 비용 증가(기준선이 없으면 해당 없음) | ≤ 20 % |
+| G-5 | held-out 시드에서도 G-2·G-3 | ≤ 3.0 %p · ≥ 0.95 |
+| G-6 | 표본 — 계약 사다리 `5→15→20` | 최종 `n = 20`, 짝 시드 |
+| G-7 | 노이즈 — 95% CI가 겹치면 순위로 쓰지 않고 더 싼 쪽 | CI 비겹침 또는 더 쌈 |
+| G-8 | 프롬프트 상한 초과 호출 | 0건 |
+| G-9 | 후보·앵커 교전의 `ontology_hash` | 1종 |
+| G-10 | 앵커 대비 기각·수정 비율(넘으면 **사람 검토 플래그**, 탈락 아님) | ≤ +10 %p |
+| G-11 | 근거 품질 — `rationale_coverage ≥ 0.95` & `rationale_dropped = 0`(COA가 없으면 해당 없음) | 위 값 |
+
+규칙:
+
+7. **`truncated`면 승격하지 않는다.** 예산·조기 종료로 사다리를 다 못 올랐으면 성과를 주장할 수 없다.
+   실패 게이트가 하나라도 있으면 `promotable = false`이고, `cg opeval promote`가 거부한다.
+8. **승격은 사람 몫이다**(SD-6). `promote`는 게이트 증거를 요구하고, `rollback`은 **포인터만**
+   되돌린다 — 이미 치른 교전·비용·결과는 되돌아가지 않는다(I-9).
+9. **MOE·신용·개입 변화는 보조 신호다.** 판정은 앵커 임무 성공률이 하고, 전력 보존 급락·신용 회귀·
+   개입 증가는 `flags`(사람 검토)로만 남는다(§10.6·§10.9).
+10. **fixture 결과는 구조 증거다**(I-10). 표·게이트가 `provider_mode`를 항상 함께 쓴다.
+
+파일:
+
+| 경로 | 내용 |
+|---|---|
+| `opeval/agents/{id}/generations/gNNN/` | `bundle.toml`·`playbook.md`·`memory.jsonl` 세대. 후보는 `gNNN-cand-k` |
+| `opeval/agents/{id}/pointer.json`·`releases.md` | 현재 세대 포인터·세대 이력(승격·롤백) |
+| `opeval/scenarios/{scenario}/moe.toml` | 시나리오별 심판 — 성공 문턱·목표 가중치(학습 금지) |
+| `opeval/seasons/{id}/season.toml` | 시즌 정의 — 시나리오·시드·held-out·틱·앵커·예산·`provider_mode` |
+| `opeval/seasons/{id}/season.json`·`table.{json,md}`·`moe.json` | 실행 결과·평가표·MOE 벡터 |
+| `opeval/seasons/{id}/generations/{g}/gate.json`·`proposals.jsonl`·`archive.json` | 게이트 판정·제안·아카이브 |
 
 ---
 
@@ -7446,7 +7504,7 @@ delta_hz = 10
 | **P4-5** | **결정 단위 신용 (완료)** | `harness/credit.py` — +150/+300틱 창·중복 균등 분할·절단·워밍업 300, `credit.{SIDE}.jsonl`(진영 투영), `metrics.credit`, 결정 행에 프롬프트 추정 토큰·토큰·비용(µUSD) | 동일 시드 2회 `credit.{SIDE}.jsonl` **바이트 동일**(행에 벽시계 값 없음) · 행 수 == 결정 수(`SKIPPED` 포함) · **승패 역전 단위 테스트**(패배 판의 좋은 결정 > 0, 승리 판의 나쁜 결정 < 0, 승자만 뒤집으면 행 동일) — `test_harness_credit.py`·`test_credit_match.py`. 재계산 CLI(`cg opeval credit`)는 P4-4 `routing.jsonl` 이후 | `[T0]` |
 | **P4-6** | **COA·승인 (완료)** | `agents/league/coa.py`(봉투·근거 무결성·트리거) · `harness/approval.py`(정책 A-0/A-1/A-2·큐·만료·감사·`verify_approval`) · `harness/scheduler.py`(게이트·`approval_pending` 실연결) · `harness/routing.py`(`coa_id`·`approval_*`) · `coa.{SIDE}.jsonl`·`operator.jsonl` · `GET /matches/{id}/coa`·`POST /matches/{id}/approval` · `cg replay approval` | 근거 참조 무결성(없는 id 거부·`dropped_rationale` 계상) · ROE 트리거 강제(에이전트 신고 무관) · 미보류 항 즉시 실행 · 보류 항 만료가 **틱으로 결정** · 보류 항 하나에 종결 이벤트 1개·`approval_held` 합 == `held` 감사 행 · 같은 시드 두 판 `coa`·`operator` 바이트 동일 · **`core/` 0줄** — `test_league_coa.py`·`test_harness_approval.py`·`test_harness_approval_router.py`·`test_approval_match.py` | `[T0]` |
 | **P4-7** | **리플렉터 (완료)** | `evals/opeval/reflector.py` — 진영별 투영 로더(경로 화이트리스트, I-6) · 결정론 실패 분류 **17종**(설계 §10.3 표 전 행) · 개선 제안 **17종**(§10.4 M-1~M-11·R-1~R-6) · 섹션 상한(§7.1)·파라미터 허용 범위 강제 · `proposals.jsonl`·반영 다이제스트 | 합성 트레이스로 각 분류 1건(17/17) · 각 연산 1건(17/17) · 상한 초과 시 `None`(절 240 초과·절당 2패치·세대당 3패치·티어 2·출력 200·`max_orders` 12·cadence 프리셋 경계·SYSTEM 750) · 오탐 0(정상 트레이스) · 전체 `orders.jsonl`·상대 투영 거부 · 같은 입력 두 번 같은 다이제스트 · **`core/` 0줄** — `test_opeval_reflector.py` | `[T0]` |
-| P4-8 | 작전 평가·게이트 | 시즌·MOE·앵커·rung·`gate.json`·롤백 | fixture 시즌 결정적 재현, G-1~G-11 산식 테스트 | `[T0]` |
+| **P4-8** | **작전 평가·게이트 (완료)** | `evals/opeval/bundle.py`·`moe.py`·`season.py`·`table.py`·`gate.py`·`archive.py`·`evolver.py`·`projection.py` — 번들 세대·MOE 벡터·고정 앵커 짝 비교·rung `5→15→20`·`gate.json`(G-1~G-11)·`pointer.json`·롤백·`cg opeval run/table/diagnose/credit/gate/promote/rollback` | fixture 시즌 1회전 **결정적 재현**(두 번 돌린 `gate.json`·`moe.json`·`table.json` 바이트 동일), G-1~G-11 경계 단위 테스트, 승격 거부·롤백 — `test_opeval_bundle.py`·`test_opeval_moe.py`·`test_opeval_gate.py`·`test_opeval_season.py`·`test_opeval_cli.py`. **`core/` 0줄** | `[T0]` |
 | P4-9 | 오퍼레이터 콘솔 | `ws.py` COA·승인·MOE 블록, 콘솔 패널 6개 | `fog` 뷰 격리, 승인 큐 상호작용 E2E | `[T0]` |
 | P4-10 | 실측 | 실제 모델로 시즌 1회전 + 세대 1회 진화 | C-7~C-13 수치(n·시드·비용 명기), `CG_ALLOW_REAL=1`+`CG_MAX_USD` | `[T2]` |
 

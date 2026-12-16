@@ -1,0 +1,561 @@
+{
+  "budget": {
+    "limit_usd": null,
+    "spent_usd": 0.0,
+    "stopped_early": false
+  },
+  "entrant": {
+    "adapter": "llm",
+    "bundle_hash": "45a2cb8f49f3c3d9",
+    "bundle_id": "blue-anvil",
+    "cadence_ticks": 50,
+    "generation": 1,
+    "generation_name": "g001-cand-1",
+    "max_prompt_tokens": 2200,
+    "schema": "bundle-v1",
+    "tiers": [
+      "fast",
+      "deep"
+    ]
+  },
+  "rows": [
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": 23,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "RED",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -18,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-e07br10",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 7,
+      "seed_set": "evol",
+      "ticks": 400,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": -18,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "BLUE",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": 23,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-e07rr11",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 7,
+      "seed_set": "evol",
+      "ticks": 400,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": 23,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "RED",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -18,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-e08br10",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 8,
+      "seed_set": "evol",
+      "ticks": 400,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": -18,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "BLUE",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": 23,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-e08rr11",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 8,
+      "seed_set": "evol",
+      "ticks": 400,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": 23,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "RED",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -18,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-h27br10",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 27,
+      "seed_set": "holdout",
+      "ticks": 400,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": -18,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "BLUE",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": 23,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-h27rr11",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 27,
+      "seed_set": "holdout",
+      "ticks": 400,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": 23,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "RED",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -18,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-h28br10",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 28,
+      "seed_set": "holdout",
+      "ticks": 400,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": -18,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "BLUE",
+      "approval_enabled": false,
+      "cost_usd_micro": 0,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": 23,
+      "entrant_generation": 1,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-h28rr11",
+      "max_prompt_tokens": 0,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 2000
+      },
+      "season_id": "fixture-s",
+      "seed": 28,
+      "seed_set": "holdout",
+      "ticks": 400,
+      "winner": "RED"
+    }
+  ],
+  "rungs": [
+    {
+      "evol": {
+        "anchor_rate": 0.5,
+        "anchor_success": 2,
+        "entrant_rate": 0.5,
+        "entrant_success": 2,
+        "n": 4,
+        "paired_diff_pp": 0.0,
+        "seed_set": "evol"
+      },
+      "holdout": {
+        "anchor_rate": 0.5,
+        "anchor_success": 2,
+        "entrant_rate": 0.5,
+        "entrant_success": 2,
+        "n": 4,
+        "paired_diff_pp": 0.0,
+        "seed_set": "holdout"
+      },
+      "matches": 8,
+      "n": 2,
+      "rung": 1,
+      "stopped_by_budget": false
+    }
+  ],
+  "schema": "season-v1",
+  "season": {
+    "anchors": [
+      {
+        "bundle": "anchor-rulebot-strong",
+        "id": "anchor-rulebot-strong",
+        "side": "RED"
+      }
+    ],
+    "beachhead_ticks": 400,
+    "cadence_ticks": 50,
+    "entrant": {
+      "bundle": "blue-anvil",
+      "side": "BLUE"
+    },
+    "holdout": [
+      27,
+      28
+    ],
+    "id": "fixture-s",
+    "max_usd": null,
+    "moe_file": "",
+    "notes": [],
+    "prompt_cap_tokens": 2200,
+    "provider_mode": "fixture",
+    "record": true,
+    "rungs": [
+      2
+    ],
+    "scenario": "sc-east-coast-01",
+    "schema": "season-v1",
+    "seeds": [
+      7,
+      8
+    ],
+    "swap": true,
+    "ticks": 400
+  },
+  "stopped_reason": null,
+  "truncated": false
+}

@@ -12,7 +12,8 @@
 | [`AGENTS.md`](./AGENTS.md) | 코딩 규칙·검증 규율·로드맵·PR 규칙 |
 | [`BALANCE.md`](./BALANCE.md) | 밸런스 계수 변경 기록 (P1-8 게이트 근거·측정값) |
 | `design/VERIFICATION.md` | Phase 0 계약 검증 기록 (20/20 통과) |
-| `src/commandgrid/` | 실행 코드 — 코어·시나리오·룰봇(1-A) + 하네스·서버·CLI(1-B-1) + LLM 어댑터(Phase 2) + 온톨로지 카탈로그(PR #6) + 작전 분석 계층 `evals/opeval/`(리플렉터, P4-7) |
+| `src/commandgrid/` | 실행 코드 — 코어·시나리오·룰봇(1-A) + 하네스·서버·CLI(1-B-1) + LLM 어댑터(Phase 2) + 온톨로지 카탈로그(PR #6) + 작전 분석 계층 `evals/opeval/`(리플렉터 P4-7 · 시즌·평가표·게이트 P4-8) |
+| `opeval/` | 번들 세대(`agents/{id}/generations/gNNN`)·시나리오 심판(`scenarios/*/moe.toml`)·시즌(`seasons/`) — 데이터다(N-21) |
 | `src/commandgrid/data/ontology.json` | 병종·무기·능력·상성·제약 카탈로그 (엔진 수치의 출처, `core/bake.py`가 컴파일) |
 | `docs/design/self-evolving-agent-league.md` | Phase 4 설계서 v0.3 (단일 C2·COP·COA·MOE·게이트) |
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
@@ -167,6 +168,28 @@
   - **검증(T0)** — 합성 트레이스로 분류 17/17·연산 17/17, 정상 트레이스 오탐 0, 상한 초과 `None`,
     상대 진영 파일 미요청, 같은 입력 같은 다이제스트(`tests/unit/test_opeval_reflector.py`).
 
+- **P4-8 작전 평가 · 승격 게이트** — 세대를 채택하는 절차를 **고정 앵커 대비 짝 비교**로 고정한다
+  (설계 §10.6·§11, SD-6). 자기 대전 성과는 증거가 아니다(레드퀸). 판정은 `gate.json`의 G-1~G-11이고,
+  승격은 사람이 한다 — 코드는 게이트 증거 없이는 포인터를 옮기지 않는다.
+  - **`evals/opeval/bundle.py`** — `bundle.toml`+`playbook.md`+`memory.jsonl`을 **데이터**로 읽어
+    부록 A 규칙(좌석 1개·`max_orders ≤ 12`·`timeout ≤ deadline`·섹션 상한·금지 문자열)을 검증하고
+    `bundle_hash`(16자)로 세대를 식별한다. 제안은 후보 세대(`gNNN-cand-k`)로 **적용하거나 이유를 남겨
+    거부**한다(프롬프트 SYSTEM 문구 교체는 조립기가 아직 읽지 않으므로 거부 — 무동작을 "학습"으로
+    세지 않는다).
+  - **`evals/opeval/moe.py`** — 목표 달성·전력 보존·보급/통신 가동률·근거 충실도를 **벡터로** 낸다.
+    `moe.toml`(시나리오별 심판, 학습 금지)이 세 문턱(600/600/700)을 정하고, 통신 가동률만 틱 훅에서
+    표본한다(코어에 누적기가 없다 — 코어 0줄).
+  - **`evals/opeval/season.py`** — `[[entrant]]` × `[[anchor]]` × 짝 시드 × 진영 스왑 × rung 사다리
+    (`5→15→20`). 진화 시드(`7-26`)와 held-out(`27-46`)을 분리하고, 예산이 바닥나면 `truncated`다.
+  - **`evals/opeval/gate.py`** — G-1 구조 · G-2 앵커 대비 −3%p 이내 · G-3 유효율 0.95 · G-4 비용 +20% ·
+    G-5 held-out · G-6 표본 · G-7 노이즈(CI 겹치면 싼 쪽) · G-8 상한 초과 0 · G-9 카탈로그 동일 ·
+    G-10 개입 +10%p(플래그) · G-11 근거 0.95/0건. 명령 유효율·상한 위반은 **rung 하나로 조기 탈락**.
+  - **`evals/opeval/archive.py`** — 6x6 로그 빈 아카이브, `pointer.json` 교체, `releases.md` 한 줄,
+    `rollback`은 **포인터만**(교전·비용은 되돌리지 않는다, I-9).
+  - **검증(T0)** — fixture 시즌을 두 번 돌려 `gate.json`·`moe.json`·`table.json`이 **바이트 동일**,
+    G-1~G-11 경계 단위 테스트(3.0%p·0.95·+20%·CI 겹침·근거 0.95), 승격 거부·롤백, 번들 제안 적용/거부
+    (`tests/unit/test_opeval_{bundle,moe,gate,season}.py`·`tests/integration/test_opeval_cli.py`).
+
 ```bash
 uv sync
 uv run pytest                        # Python (unit + determinism + integration)
@@ -218,6 +241,16 @@ curl -s -X POST localhost:8080/matches -H 'content-type: application/json' \
 uv run cg replay serve runs/m-s7-east-coast-01 --port 8081
 
 uv run python scripts/run_balance_gate.py 20 27000   # P1-8 밸런스 게이트
+
+# 작전 평가(OPEVAL) — 시즌 → 평가표 → 진단 → 게이트 → 승격/롤백 (P4-8)
+uv run cg opeval run      --season opeval/seasons/fixture-s/season.toml   # table.json/md·moe.json
+uv run cg opeval table    --season fixture-s                             # table.md 재생성
+uv run cg opeval diagnose --season fixture-s --bundle blue-anvil --apply 1  # 제안 → 후보 세대
+uv run cg opeval credit   runs/opeval/m-fixture-s-e07br10                # 신용 재계산 == 저장본
+uv run cg opeval gate     --season fixture-s --bundle blue-anvil --candidate g001-cand-1
+uv run cg opeval promote  --bundle blue-anvil --candidate g001-cand-1    # 게이트 통과 시에만
+uv run cg opeval rollback --bundle blue-anvil --to g000                  # 포인터만 되돌린다
+
 make check                           # lint + typecheck + test
 ```
 

@@ -1,0 +1,51 @@
+# CommandGrid agent bundle (설계 부록 A v0.3) — 데이터다(N-21).
+id = "anchor-rulebot-strong"
+label = "Anchor — rulebot strong (frozen)"
+generation = 0
+adapter = "rulebot"
+playbook = "playbook.md"
+memory = "memory.jsonl"
+
+[prompt]
+language = "en"
+variant = "c2-v1"
+max_prompt_tokens = 2200
+
+[[seat]]
+role = "COMMANDER"
+per = "side"
+cadence_ticks = 50
+deadline_ms = 2000
+max_orders = 12
+tiers = ["fast"]
+
+[coa]
+require_rationale = false
+max_rationale = 2
+claim_max_chars = 120
+
+[approval]
+enabled = false
+policy = "A-2"
+timeout_ticks = 60
+triggers = []
+
+[fallback]
+mode = "hold_defend"
+
+[legacy]
+seats = []
+
+[tier.fast]
+model = "rulebot-strong"
+max_output_tokens = 800
+timeout_ms = 1800
+
+[routing]
+enabled = false
+policy = "fixed"
+fixed_tier = "fast"
+safety_ms = 250
+min_margin_ms = 150
+deep_min_urgency = 3
+escalate_after_timeouts = 2

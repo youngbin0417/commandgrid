@@ -1,0 +1,30 @@
+# 시즌 s-2026-12-a — 첫 시즌 계획 (설계 §11.1·§11.4, DQ-8 A안: 후보 1 · 앵커 1 · n 5→15 · $10).
+#
+# `provider_mode = "fixture"`는 **모델을 부르지 않는 T0 구조 증거**라는 뜻이다(I-10).
+# 실제 모델로 도는 P4-10 `[T2]` 실행은 이 값을 `"real"`로 바꾸고 `CG_ALLOW_REAL=1` +
+# `CG_MAX_USD`를 함께 준다(AGENTS §6.5). 값이 없으면 한 판도 돌지 않는다.
+[season]
+id = "s-2026-12-a"
+scenario = "sc-east-coast-01"
+seeds = "7-26"
+holdout = "27-46"
+swap = true
+ticks = 6000
+max_usd = 10.00
+prompt_cap_tokens = 2200
+cadence_ticks = 50
+provider_mode = "fixture"
+
+[[entrant]]
+bundle = "blue-anvil"
+side = "BLUE"
+
+[[anchor]]
+bundle = "anchor-rulebot-strong"
+side = "RED"
+id = "anchor-rulebot-strong"
+
+[gate]
+# 첫 시즌은 예산상 rung 하나를 줄인다(§11.4: "시드를 줄이지 말고 rung을 줄인다"가 아니라
+# 여기서는 최종 rung을 빼고 n=5→15까지만 올린다 — DQ-8 A안).
+rungs = [5, 15]

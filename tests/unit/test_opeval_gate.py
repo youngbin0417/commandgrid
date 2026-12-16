@@ -1,0 +1,492 @@
+"""단위: 승격 게이트 G-1~G-11·롤백 — 설계 §10.6·§10.7 (P4-8).
+
+각 게이트는 **경계값**에서 뒤집히는지를 본다(통과/실패가 한 단위 차이로 갈리는 지점). 합성 행을
+쓰므로 교전을 돌리지 않는다 — 산식만 검증하고, 배관(시즌 실행)은 `test_opeval_season.py`가 맡는다.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from commandgrid.evals.opeval.archive import (
+    ArchiveEntry,
+    ArchiveError,
+    log_bin,
+    pointer_history,
+    promote,
+    record,
+    rollback,
+)
+from commandgrid.evals.opeval.bundle import (
+    current_generation,
+    load_bundle,
+    parse_generation,
+    read_pointer,
+    write_pointer,
+)
+from commandgrid.evals.opeval.gate import (
+    CONTRACT_LADDER,
+    GateVerdict,
+    early_elimination,
+    evaluate,
+    g1_structure,
+    g2_noninferiority,
+    g3_validity,
+    g4_cost,
+    g5_holdout,
+    g6_sample,
+    g7_noise,
+    g8_prompt_cap,
+    g9_catalog,
+    g10_operator,
+    g11_rationale,
+    load_verdict,
+)
+from commandgrid.evals.opeval.moe import MoeValues
+from commandgrid.evals.opeval.season import (
+    EngagementRow,
+    Participant,
+    RungResult,
+    SeasonResult,
+    SeasonSpec,
+)
+
+
+def copy_bundle(tmp_path: Path) -> Path:
+    """커밋된 g000 번들을 임시 디렉터리로 복사한다(테스트가 원본을 건드리지 않게)."""
+    import shutil
+
+    target = tmp_path / "agents" / "blue-anvil" / "generations" / "g000"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(BLUE, target)
+    return target
+
+
+BLUE = Path("opeval/agents/blue-anvil/generations/g000")
+ANCHOR = Path("opeval/agents/anchor-rulebot-stub/generations/g000")
+
+
+def moe(
+    *,
+    success: bool = True,
+    coverage: int | None = None,
+    dropped: int = 0,
+) -> MoeValues:
+    return MoeValues(
+        objective_attainment=700,
+        force_preservation=800,
+        readiness=900,
+        mission_success=success,
+        rationale_coverage_milli=coverage,
+        rationale_dropped=dropped,
+    )
+
+
+def row(
+    *,
+    match_id: str = "m-t-01",
+    seed: int = 7,
+    seed_set: str = "evol",
+    entrant_side: str = "BLUE",
+    entrant_success: bool = True,
+    anchor_success: bool = True,
+    order_validity: float = 0.99,
+    cost_usd_micro: int = 100,
+    over_cap_actual: int = 0,
+    max_prompt_tokens: int = 1_900,
+    ontology_hash: str = "abc",
+    approval_enabled: bool = False,
+    entrant_reject_rate: float | None = None,
+    anchor_reject_rate: float | None = None,
+    entrant_modify_rate: float | None = 0.0,
+    anchor_modify_rate: float | None = 0.0,
+    coverage: int | None = None,
+    dropped: int = 0,
+    entrant_credit: int | None = None,
+    anchor_credit: int | None = None,
+) -> EngagementRow:
+    return EngagementRow(
+        match_id=match_id,
+        season_id="t-s",
+        rung=1,
+        seed=seed,
+        seed_set=seed_set,  # type: ignore[arg-type]
+        entrant="blue-anvil",
+        entrant_generation=0,
+        entrant_side=entrant_side,  # type: ignore[arg-type]
+        anchor="anchor-rulebot-stub",
+        anchor_side="RED" if entrant_side == "BLUE" else "BLUE",
+        ticks=400,
+        ended="tick limit",
+        winner=None,
+        score={"BLUE": 100, "RED": 100},
+        entrant_moe=moe(success=entrant_success, coverage=coverage, dropped=dropped),
+        anchor_moe=moe(success=anchor_success),
+        order_validity=order_validity,
+        cost_usd_micro=cost_usd_micro,
+        over_cap_actual=over_cap_actual,
+        max_prompt_tokens=max_prompt_tokens,
+        ontology_hash=ontology_hash,
+        approval_enabled=approval_enabled,
+        entrant_reject_rate=entrant_reject_rate,
+        anchor_reject_rate=anchor_reject_rate,
+        entrant_modify_rate=entrant_modify_rate,
+        anchor_modify_rate=anchor_modify_rate,
+        entrant_credit_mean_milli=entrant_credit,
+        anchor_credit_mean_milli=anchor_credit,
+    )
+
+
+def rung(rows: list[EngagementRow], *, n: int = 1, stopped: bool = False) -> RungResult:
+    return RungResult(rung=1, n=n, rows=tuple(rows), stopped_by_budget=stopped)
+
+
+# ---------------------------------------------------------------------------
+# G-1 구조
+# ---------------------------------------------------------------------------
+
+
+def test_g1_passes_for_a_valid_bundle() -> None:
+    check = g1_structure(load_bundle(BLUE))
+    assert check.status == "pass"
+    assert check.value["bundle_hash"]
+
+
+def test_g1_fails_with_problems() -> None:
+    check = g1_structure(load_bundle(BLUE), ["max_orders_cap: 20 > 12"])
+    assert check.status == "fail"
+    assert "max_orders_cap" in check.detail
+
+
+# ---------------------------------------------------------------------------
+# G-2 비열등 — 3%p 경계
+# ---------------------------------------------------------------------------
+
+
+def _success_rows(entrant: int, anchor: int, n: int = 10) -> list[EngagementRow]:
+    rows: list[EngagementRow] = []
+    for index in range(n):
+        rows.append(
+            row(
+                match_id=f"m-t-{index:02d}",
+                seed=index,
+                entrant_success=index < entrant,
+                anchor_success=index < anchor,
+            )
+        )
+    return rows
+
+
+def test_g2_allows_exactly_three_points() -> None:
+    # 앵커 100/100, 참가자 97/100 → 정확히 -3.0%p — 경계는 통과다.
+    check = g2_noninferiority(_success_rows(97, 100, n=100))
+    assert check.value["drop_pp"] == 3.0
+    assert check.status == "pass"
+
+
+def test_g2_fails_below_three_points() -> None:
+    # 앵커 100/100, 참가자 96/100 → -4.0%p.
+    check = g2_noninferiority(_success_rows(96, 100, n=100))
+    assert check.status == "fail"
+    assert check.value["drop_pp"] == 4.0
+
+
+def test_g2_is_not_applicable_without_rows() -> None:
+    assert g2_noninferiority([]).status == "not_applicable"
+
+
+# ---------------------------------------------------------------------------
+# G-3 유효율 바닥
+# ---------------------------------------------------------------------------
+
+
+def test_g3_boundary() -> None:
+    assert g3_validity([row(order_validity=0.95)]).status == "pass"
+    bad = g3_validity([row(order_validity=0.95), row(match_id="m-t-02", order_validity=0.9499)])
+    assert bad.status == "fail"
+    assert bad.value["min"] == 0.9499
+
+
+# ---------------------------------------------------------------------------
+# G-4 비용
+# ---------------------------------------------------------------------------
+
+
+def test_g4_boundary_and_missing_baseline() -> None:
+    rows = [row(cost_usd_micro=120)]
+    assert g4_cost(rows, None).status == "not_applicable"
+    assert g4_cost(rows, 100).status == "pass"  # +20%
+    assert g4_cost([row(cost_usd_micro=121)], 100).status == "fail"
+
+
+# ---------------------------------------------------------------------------
+# G-5 held-out
+# ---------------------------------------------------------------------------
+
+
+def test_g5_checks_holdout_validity_too() -> None:
+    good = [row(seed=27, seed_set="holdout")]
+    assert g5_holdout(good).status == "pass"
+    bad = [row(seed=27, seed_set="holdout", order_validity=0.5)]
+    assert g5_holdout(bad).status == "fail"
+    assert g5_holdout([]).status == "not_applicable"
+
+
+# ---------------------------------------------------------------------------
+# G-6 표본
+# ---------------------------------------------------------------------------
+
+
+def test_g6_requires_the_contract_ladder() -> None:
+    contract = tuple(
+        RungResult(
+            rung=index,
+            n=size,
+            rows=tuple(
+                row(match_id=f"m-t-{index}-{i}", entrant_side="BLUE" if i % 2 else "RED")
+                for i in range(size * 2)
+            ),
+        )
+        for index, size in enumerate(CONTRACT_LADDER, start=1)
+    )
+    assert g6_sample(contract).status == "pass"
+    short = (RungResult(rung=1, n=2, rows=(row(),)),)
+    assert g6_sample(short).status == "fail"
+
+
+# ---------------------------------------------------------------------------
+# G-7 노이즈
+# ---------------------------------------------------------------------------
+
+
+def test_g7_decisive_when_intervals_separate() -> None:
+    rows = _success_rows(10, 0)
+    assert g7_noise(rows).status == "pass"
+    assert g7_noise(rows).value["ci_overlap"] is False
+
+
+def test_g7_tie_needs_a_baseline_to_break() -> None:
+    rows = _success_rows(5, 5)  # 같은 성공률 — CI가 겹친다
+    assert g7_noise(rows).status == "not_applicable"  # 기준선이 없으면 순위를 정하지 않는다
+    assert g7_noise(rows, baseline_micro=100).status == "fail"  # 동률 + 같거나 비싼 비용
+    assert g7_noise(rows, baseline_micro=200).status == "pass"  # 동률 + 더 싸다
+
+
+# ---------------------------------------------------------------------------
+# G-8·G-9 구조
+# ---------------------------------------------------------------------------
+
+
+def test_g8_counts_over_cap_calls() -> None:
+    assert g8_prompt_cap([row()]).status == "pass"
+    assert g8_prompt_cap([row(over_cap_actual=1)]).status == "fail"
+
+
+def test_g9_requires_one_catalog() -> None:
+    assert g9_catalog([row(), row(match_id="m-t-02")]).status == "pass"
+    check = g9_catalog([row(), row(match_id="m-t-02", ontology_hash="def")])
+    assert check.status == "fail"
+    assert check.value["ontology_hashes"] == ["abc", "def"]
+
+
+# ---------------------------------------------------------------------------
+# G-10 오퍼레이터 개입 — 플래그이지 탈락이 아니다
+# ---------------------------------------------------------------------------
+
+
+def test_g10_is_not_applicable_without_approval() -> None:
+    assert g10_operator([row()]).status == "not_applicable"
+
+
+def test_g10_flags_review_above_ten_points() -> None:
+    ok = [row(approval_enabled=True, entrant_reject_rate=0.10, anchor_reject_rate=0.05)]
+    assert g10_operator(ok).status == "pass"
+    assert g10_operator(ok).review is False
+    flagged = [row(approval_enabled=True, entrant_reject_rate=0.30, anchor_reject_rate=0.05)]
+    check = g10_operator(flagged)
+    assert check.status == "pass"
+    assert check.review is True
+    assert "human review" in check.detail
+
+
+# ---------------------------------------------------------------------------
+# G-11 근거 품질
+# ---------------------------------------------------------------------------
+
+
+def test_g11_not_applicable_without_coa() -> None:
+    assert g11_rationale([row()]).status == "not_applicable"
+
+
+def test_g11_boundary_on_coverage_and_dropped() -> None:
+    assert g11_rationale([row(coverage=950)]).status == "pass"
+    assert g11_rationale([row(coverage=949)]).status == "fail"
+    assert g11_rationale([row(coverage=1000, dropped=1)]).status == "fail"
+
+
+# ---------------------------------------------------------------------------
+# 조기 탈락·전체 판정
+# ---------------------------------------------------------------------------
+
+
+def test_early_elimination_stops_on_contract_breach() -> None:
+    assert early_elimination(rung([row()])) is None
+    assert early_elimination(rung([row(order_validity=0.5)])) is not None
+    assert early_elimination(rung([row(over_cap_actual=2)])) is not None
+
+
+def _season(
+    rows: list[EngagementRow], *, truncated: bool = False, stopped: str | None = None
+) -> SeasonResult:
+    spec = SeasonSpec(
+        id="t-s",
+        scenario="sc-east-coast-01",
+        seeds=(7, 8),
+        holdout=(27, 28),
+        entrant=Participant(bundle="blue-anvil", side="BLUE"),
+        anchors=(
+            Participant(bundle="anchor-rulebot-stub", side="RED", anchor_id="anchor-rulebot-stub"),
+        ),
+        ticks=400,
+    )
+    return SeasonResult(
+        spec=spec,
+        entrant=load_bundle(BLUE),
+        rungs=(rung(rows),),
+        truncated=truncated,
+        stopped_reason=stopped,
+        budget={"limit_usd": None, "spent_usd": 0.0, "stopped_early": False},
+    )
+
+
+def test_evaluate_blocks_promotion_when_truncated() -> None:
+    rows = _success_rows(5, 5)
+    report = evaluate(_season(rows, truncated=True, stopped="budget"), bundle=load_bundle(BLUE))
+    assert report.promotable is False
+    assert report.truncated is True
+
+
+def test_evaluate_moe_and_credit_flags() -> None:
+    rows = [row(entrant_credit=10, anchor_credit=100)]
+    report = evaluate(_season(rows), bundle=load_bundle(BLUE))
+    assert report.credit["regression"] is True
+    assert "credit_regression" in report.flags
+    assert report.moe["entrant"]["objective_attainment"] == 700
+
+
+def test_gate_report_is_deterministic() -> None:
+    rows = _success_rows(5, 5)
+    first = evaluate(_season(rows), bundle=load_bundle(BLUE))
+    second = evaluate(_season(rows), bundle=load_bundle(BLUE))
+    assert first.json() == second.json()
+    assert first.digest() == second.digest()
+
+
+def test_verdict_round_trip(tmp_path: Path) -> None:
+    report = evaluate(_season(_success_rows(5, 5)), bundle=load_bundle(BLUE))
+    path = report.write(tmp_path / "gate.json")
+    verdict = load_verdict(path)
+    assert verdict.promotable == report.promotable
+    assert verdict.failed_ids() == report.failed_ids()
+    assert verdict.digest == report.digest()
+    with pytest.raises(FileNotFoundError):
+        load_verdict(tmp_path / "missing.json")
+    (tmp_path / "bad.json").write_text(json.dumps({"schema": "nope"}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_verdict(tmp_path / "bad.json")
+
+
+# ---------------------------------------------------------------------------
+# 아카이브·승격·롤백
+# ---------------------------------------------------------------------------
+
+
+def test_log_bin_is_logarithmic_for_cost() -> None:
+    assert log_bin(0) == 0
+    assert log_bin(1) == 0
+    assert log_bin(2) == 1
+    assert log_bin(4) == 2
+    assert log_bin(16) == 4
+    assert log_bin(63) == 5
+    assert log_bin(10_000) == 5
+    assert log_bin(1000, maximum=1000) == 5
+
+
+def test_archive_keeps_the_better_entry_per_cell(tmp_path: Path) -> None:
+    weak = ArchiveEntry("g001-cand-1", 1, "aaa", False, 0.9, 0, "t-s")
+    strong = ArchiveEntry("g001-cand-2", 1, "bbb", True, 0.9, 0, "t-s")
+    assert weak.descriptor == strong.descriptor
+    path = record(tmp_path, [weak, strong])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert [cell["candidate"] for cell in payload["cells"]] == ["g001-cand-2"]
+
+
+def test_promote_refuses_without_a_passing_gate(tmp_path: Path) -> None:
+    bundle_dir = copy_bundle(tmp_path)
+    candidate = bundle_dir.parent / "g001-cand-1"
+    candidate.mkdir()
+    for name in ("bundle.toml", "playbook.md", "memory.jsonl"):
+        source = (bundle_dir / name).read_text(encoding="utf-8")
+        (candidate / name).write_text(source, encoding="utf-8")
+    verdict = GateVerdict("g001-cand-1", "blue-anvil", "t-s", "fixture", False, ("G-6",), "x")
+    with pytest.raises(ArchiveError):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+
+
+def test_promote_and_rollback_move_only_the_pointer(tmp_path: Path) -> None:
+    bundle_dir = copy_bundle(tmp_path)
+    parent = load_bundle(bundle_dir)
+    candidate = bundle_dir.parent / "g001-cand-1"
+    candidate.mkdir()
+    for name in ("bundle.toml", "playbook.md", "memory.jsonl"):
+        source = (bundle_dir / name).read_text(encoding="utf-8")
+        (candidate / name).write_text(source, encoding="utf-8")
+    (candidate / "bundle.toml").write_text(
+        (bundle_dir / "bundle.toml")
+        .read_text(encoding="utf-8")
+        .replace("generation = 0", "generation = 1"),
+        encoding="utf-8",
+    )
+    root = tmp_path / "agents" / "blue-anvil"
+    verdict = GateVerdict("g001-cand-1", "blue-anvil", "t-s", "fixture", True, (), "x")
+    move = promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+    assert move.to_generation == "g001-cand-1"
+    assert current_generation(root).name == "g001-cand-1"  # type: ignore[union-attr]
+    pointer = read_pointer(root)
+    assert pointer is not None
+    assert [entry["action"] for entry in pointer["history"]] == ["promote"]
+    # 파일은 지우지 않는다(I-9).
+    assert (bundle_dir / "bundle.toml").is_file()
+
+    back = rollback(tmp_path / "agents", "blue-anvil", to="g000")
+    assert back.to_generation == "g000"
+    assert current_generation(root) == parse_generation("g000")
+    assert [entry["action"] for entry in pointer_history(tmp_path / "agents", "blue-anvil")] == [
+        "promote",
+        "rollback",
+    ]
+    releases = (root / "releases.md").read_text(encoding="utf-8")
+    assert "promote: g001-cand-1 <- g000" in releases
+    assert "rollback: g000 <- g001-cand-1" in releases
+    assert parent.generation == 0
+
+
+def test_rollback_rejects_unknown_generation(tmp_path: Path) -> None:
+    copy_bundle(tmp_path)
+    with pytest.raises(ArchiveError):
+        rollback(tmp_path / "agents", "blue-anvil", to="g009")
+    with pytest.raises(ArchiveError):
+        rollback(tmp_path / "agents", "blue-anvil", to="nope")
+
+
+def test_pointer_write_is_deterministic(tmp_path: Path) -> None:
+    root = tmp_path / "agents" / "blue-anvil"
+    bundle = load_bundle(copy_bundle(tmp_path))
+    write_pointer(root, bundle=bundle, action="promote", previous=None)
+    first = (root / "pointer.json").read_text(encoding="utf-8")
+    write_pointer(root, bundle=bundle, action="promote", previous=None)
+    second = (root / "pointer.json").read_text(encoding="utf-8")
+    assert json.loads(first)["history"] == json.loads(second)["history"][-1:]
