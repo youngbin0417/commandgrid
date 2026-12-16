@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -466,10 +467,31 @@ class SeasonResult:
 STRENGTH_SCALE: Final[int] = 1
 
 
-def _match_id(season_id: str, seed_set: SeedSet, seed: int, side: Side, tag: str) -> str:
-    """`m-{season}-{e|h}{seed}{s|c}{tag}` — 32자 이내, 경로로 안전한 소문자."""
+#: `match_id` 조각 상한 — `m-` 뒤 32자(`MATCH_ID_PATTERN`) 안에 시즌·세대·마커가 들어가야 한다.
+_SEASON_SLUG_LIMIT: Final[int] = 9
+_GENERATION_SLUG_LIMIT: Final[int] = 8
+#: 슬러그가 잘렸을 때 붙는 식별 해시 길이 — 잘린 이름끼리 겹치지 않게 한다(#21).
+_ID_HASH_CHARS: Final[int] = 4
+
+
+def _match_id(
+    season_id: str, seed_set: SeedSet, seed: int, side: Side, tag: str, *, generation: str
+) -> str:
+    """`m-{season}[-hash]-{generation}-{e|h}{seed}{s|c}{tag}` — 경로로 안전하고 겹치지 않는다(#21).
+
+    시즌 슬러그나 세대 이름이 잘리면 `(season, generation)` 해시를 붙인다 — `s-2026-12-a`와
+    `s-2026-12-a-real`이 같은 12자 접두로 겹치던 것을 막는다. 세대를 넣어야 게이트 재실행이
+    이전 세대의 교전 아티팩트를 덮어쓰지 않는다(설계 §13.1 O-4).
+    """
     marker = f"{'e' if seed_set == 'evol' else 'h'}{seed:02d}{side[:1].lower()}{tag}"
-    return f"m-{slug(season_id, limit=12)}-{marker}"
+    season_part = slug(season_id, limit=_SEASON_SLUG_LIMIT)
+    generation_part = slug(generation, limit=_GENERATION_SLUG_LIMIT)
+    if season_part != slug(season_id, limit=1_000) or generation_part != slug(
+        generation, limit=1_000
+    ):
+        digest = hashlib.sha256(f"{season_id}\n{generation}".encode()).hexdigest()
+        season_part = f"{season_part}-{digest[:_ID_HASH_CHARS]}"
+    return f"m-{season_part}-{generation_part}-{marker}"
 
 
 class SeasonRunner:
@@ -597,9 +619,17 @@ class SeasonRunner:
             else (self.spec.entrant.side,)
         )
         rows: list[EngagementRow] = []
+        generation = self.bundle(self.spec.entrant.bundle).generation_name
         for index, entrant_side in enumerate(sides):
             anchor_side = _other(entrant_side)
-            match_id = _match_id(self.spec.id, seed_set, seed, entrant_side, f"{tag}{index}")
+            match_id = _match_id(
+                self.spec.id,
+                seed_set,
+                seed,
+                entrant_side,
+                f"{tag}{index}",
+                generation=generation,
+            )
             rows.append(
                 self.run_one(
                     match_id=match_id,

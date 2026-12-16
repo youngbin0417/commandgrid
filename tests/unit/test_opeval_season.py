@@ -28,6 +28,7 @@ from commandgrid.evals.opeval.season import (
     SeasonError,
     SeasonRunner,
     SeasonSpec,
+    _match_id,
     credit_mean,
     decision_counts,
     entrant_accounting,
@@ -35,6 +36,7 @@ from commandgrid.evals.opeval.season import (
     write_result,
 )
 from commandgrid.evals.opeval.table import build_table, write_moe, write_table
+from commandgrid.harness.artifacts import MATCH_ID_PATTERN
 from commandgrid.harness.runner import MatchRunner
 
 COMMITTED = "opeval/seasons/fixture-s/season.toml"
@@ -541,3 +543,31 @@ def test_decision_counts() -> None:
     )
     assert decision_counts(text) == (3, 2)
     assert decision_counts("") == (0, 0)
+
+
+def test_match_id_keeps_short_names_readable() -> None:
+    """짧은 시즌·세대는 해시 없이 읽히는 이름을 유지한다(#21)."""
+    assert _match_id("t-s", "evol", 7, "BLUE", "r10", generation="g000") == "m-t-s-g000-e07br10"
+
+
+def test_match_id_separates_seasons_generations_and_candidates() -> None:
+    """같은 12자 접두의 시즌·다른 세대·같은 세대의 다른 후보가 겹치지 않는다(#21)."""
+    base = _match_id("s-2026-12-a", "evol", 7, "BLUE", "r10", generation="g000")
+    real = _match_id("s-2026-12-a-real", "evol", 7, "BLUE", "r10", generation="g000")
+    next_gen = _match_id("s-2026-12-a", "evol", 7, "BLUE", "r10", generation="g001-cand-2")
+    other_cand = _match_id("s-2026-12-a", "evol", 7, "BLUE", "r10", generation="g001-cand-3")
+    assert len({base, real, next_gen, other_cand}) == 4
+
+
+def test_match_id_stays_artifact_safe_when_names_are_long() -> None:
+    """잘린 이름에도 해시가 붙어 `runs/{match_id}` 패턴(32자)을 넘지 않는다(#21)."""
+    long_id = _match_id(
+        "s-2026-12-a-real-very-long-season-name",
+        "holdout",
+        100,
+        "RED",
+        "r30",
+        generation="g001-cand-2-extra-long",
+    )
+    assert MATCH_ID_PATTERN.match(long_id) is not None
+    assert len(long_id) <= 34
