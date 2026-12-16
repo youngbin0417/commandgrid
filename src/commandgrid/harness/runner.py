@@ -34,6 +34,14 @@ from ..scenarios import build_beachhead_scenario, build_ridge_defense_scenario
 from .artifacts import HASH_INTERVAL_TICKS, ArtifactStore, render_report
 from .budget import SIDES, BudgetTracker, PriceCard
 from .clock import MAX_SPEED, TickClock
+from .credit import (
+    RECORD_SCHEMA,
+    WARMUP_TICKS,
+    WINDOW_LONG_TICKS,
+    WINDOW_SHORT_TICKS,
+    CreditBook,
+    DecisionInput,
+)
 from .prompt_budget import PROMPT_CAP_TOKENS
 from .prompt_budget import aggregate as aggregate_prompt_tokens
 from .router import DeliveryQueue, OrderRouter, RoutedOrder
@@ -624,6 +632,9 @@ class MatchRunner:
         self._comms_events = 0
         self._hash_entries: list[tuple[int, str]] = []
         self._scenes: list[dict[str, Any]] = []
+        #: 결정 단위 신용 장부(설계 §9) — 틱 시야·결정·창을 받아 `credit.{SIDE}.jsonl`을 낸다.
+        #: `record=False`에도 계속 돈다: `metrics.credit`은 아티팩트와 무관한 지표다.
+        self._credit = CreditBook(self.world.match_id)
 
     # ---------- 실행 ----------
 
@@ -667,6 +678,8 @@ class MatchRunner:
                 return
             world = self.world
             tick = world.tick
+            # 창을 열 수 있게 **판정 틱의 시야**를 먼저 남긴다(지연이 신용에 섞이지 않게, §9.3).
+            self._credit.observe(world)
             decisions: tuple[Decision, ...] = (
                 *self._scheduler.collect(tick),
                 *self._scheduler.trigger(world),
@@ -684,6 +697,7 @@ class MatchRunner:
             for routed in result.routed:
                 self._account(routed)
                 self._log_order(tick, routed)
+            self._record_decisions(tick, decisions, result.routed)
             world = step(world, result.accepted)
             self.world = world
             self._record_events(tick)
@@ -723,6 +737,9 @@ class MatchRunner:
             if self._last_result is not None:
                 return self._last_result
             world = self.world
+            # 마지막 틱의 시야까지 남기고 창을 닫는다 — 절단을 숨기지 않는다(§9.3).
+            self._credit.observe(world)
+            self._credit.finalize()
             alive = {
                 "BLUE": sum(1 for u in world.units if u.side == "BLUE" and u.alive),
                 "RED": sum(1 for u in world.units if u.side == "RED" and u.alive),
@@ -745,6 +762,8 @@ class MatchRunner:
             )
             self._finished = True
             if self._artifacts is not None:
+                for side in SIDES:
+                    self._artifacts.write_credit(side, self._credit.jsonl(side))
                 metrics = self.metrics()
                 self._artifacts.write_hashes(
                     self._hash_entries,
@@ -889,6 +908,10 @@ class MatchRunner:
                 "fallback": self._scheduler.fallback_summary,
                 #: 프롬프트 예산(§7.4) — 호출 수·절삭·초과 계상 + 추정 토큰 분포.
                 "prompt_budget": self.prompt_metrics(),
+                #: 결정 단위 신용(설계 §9). 교전 중에는 행 수만, 끝나면 §9.8 집계·다이제스트.
+                "credit": (
+                    self._credit.summary() if self._finished else self._credit.live_summary()
+                ),
                 "decision_latency_ms": {
                     side: {
                         "p50": round(percentile(self._decision_latency[side], 50), 1),
@@ -1029,6 +1052,14 @@ class MatchRunner:
             ],
             "human_override": {side: self.config.sides[side].human_override for side in SIDES},
             "budget": self.config.budget.model_dump(mode="json"),
+            #: 결정 단위 신용 계약 — 창·워밍업·행 스키마·진영별 파일(설계 §9.3·§9.6).
+            "credit": {
+                "schema": RECORD_SCHEMA,
+                "window_short_ticks": WINDOW_SHORT_TICKS,
+                "window_long_ticks": WINDOW_LONG_TICKS,
+                "warmup_ticks": WARMUP_TICKS,
+                "files": [f"credit.{side}.jsonl" for side in SIDES],
+            },
         }
 
     def _account(self, routed: RoutedOrder) -> None:
@@ -1037,6 +1068,53 @@ class MatchRunner:
             return
         reason = routed.verdict.reason
         self._by_reason[reason] = self._by_reason.get(reason, 0) + 1
+
+    def _record_decisions(
+        self,
+        tick: int,
+        decisions: Sequence[Decision],
+        routed: Sequence[RoutedOrder],
+    ) -> None:
+        """결정 1건 = 신용 행 1건. 판정은 `(진영, decision_seq)`로 결정에 되붙인다.
+
+        `SKIPPED`도 행을 남긴다 — **행 수 == 결정 수**가 계약이다(설계 §9.6). 사람 명령은
+        결정이 아니므로 어느 행에도 붙지 않는다.
+        """
+        verdicts: dict[tuple[Side, int], list[RoutedOrder]] = {}
+        for item in routed:
+            if item.decision_side is None or item.decision_seq is None:
+                continue
+            verdicts.setdefault((item.decision_side, item.decision_seq), []).append(item)
+        for decision in decisions:
+            if decision.decision_seq is None:
+                continue
+            rows = verdicts.get((decision.side, decision.decision_seq), [])
+            rejected: dict[str, int] = {}
+            for item in rows:
+                if not item.verdict.accepted:
+                    rejected[item.verdict.reason] = rejected.get(item.verdict.reason, 0) + 1
+            self._credit.record(
+                DecisionInput(
+                    side=decision.side,
+                    seat_id=decision.seat_id or f"{decision.side}:{decision.role}",
+                    role=str(decision.role),
+                    decision_seq=decision.decision_seq,
+                    tick=tick,
+                    status=decision.status,
+                    issued=len(decision.orders),
+                    accepted=sum(1 for item in rows if item.verdict.accepted),
+                    rejected_by_reason=rejected,
+                    order_ids=tuple(item.order.order_id for item in rows),
+                    prompt_tokens=decision.prompt_tokens,
+                    prompt_trims=decision.prompt_trims,
+                    prompt_over_cap=decision.prompt_over_cap,
+                    tokens_in=decision.tokens_in,
+                    tokens_out=decision.tokens_out,
+                    cached_tokens_in=decision.cached_tokens_in,
+                    cost_usd_micro=decision.cost_usd_micro,
+                    fallback=decision.fallback,
+                )
+            )
 
     def _log_order(self, tick: int, routed: RoutedOrder) -> None:
         if self._artifacts is None:

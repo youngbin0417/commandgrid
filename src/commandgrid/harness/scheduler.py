@@ -20,14 +20,14 @@ import time
 from collections.abc import Awaitable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from ..core.agents import AgentAdapter, AsyncAgentAdapter, PreparedPrompt, PromptAwareAdapter
 from ..core.ids import TICK_MS, Side
 from ..core.orders import Order
 from ..core.snapshot import FogOfWarSnapshot, Role, build_snapshot
 from ..core.world import WorldState
-from .budget import BudgetTracker
+from .budget import SIDES, BudgetTracker
 from .fallback import FALLBACK_STREAK_THRESHOLD, FallbackReason, fallback_orders
 from .prompt_budget import (
     PROMPT_CAP_TOKENS,
@@ -137,7 +137,11 @@ class AgentSlot:
 
 @dataclass(frozen=True)
 class Decision:
-    """관측 1회의 결과. 폐기·오류도 데이터로 남긴다(모의 성공 금지, §6.3)."""
+    """관측 1회의 결과. 폐기·오류도 데이터로 남긴다(모의 성공 금지, §6.3).
+
+    `prompt_tokens`·`tokens_*`·`cost_usd_micro`는 **그 관측 하나의** 계상이다. 결정 단위 신용
+    (`harness/credit.py`)이 행에 그대로 싣고, 벽시계 `latency_ms`는 행에 넣지 않는다(재현).
+    """
 
     agent_id: str
     side: Side
@@ -151,6 +155,17 @@ class Decision:
     seat_id: str | None = None
     #: 이 주문들이 모델이 아니라 **결정론 폴백**에서 나왔는가(성과·비용 분모 제외, §4.11).
     fallback: bool = False
+    #: 그 관측의 프롬프트 추정 토큰·절삭 목록·상한 초과 여부(§7.4). 룰봇은 0/빈 값이다.
+    prompt_tokens: int = 0
+    prompt_trims: tuple[str, ...] = ()
+    prompt_over_cap: bool = False
+    #: 어댑터가 보고한 소비 — 결정 단위 비용의 근거다(µUSD 정수, SD-7).
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cached_tokens_in: int = 0
+    cost_usd_micro: int = 0
+    #: 진영별 결정 번호(0부터, 회수 순서). 신용 행의 조인 키다(설계 §9.2).
+    decision_seq: int | None = None
 
 
 @dataclass
@@ -159,6 +174,7 @@ class _Pending:
     snapshot: FogOfWarSnapshot
     future: Future[list[Order]]
     submitted_at: float
+    plan: PromptPlan | None = None
 
 
 class AgentScheduler:
@@ -201,6 +217,8 @@ class AgentScheduler:
         self._prompt_cap = prompt_cap_tokens
         #: 프롬프트 예산 계상(§7.4). `metrics.prompt_budget`으로 나간다.
         self._prompt = PromptTelemetry()
+        #: 진영별 결정 번호 — 회수(생성) 순서 그대로. 신용 행이 이 번호로 결정을 가리킨다.
+        self._seq: dict[Side, int] = {side: 0 for side in SIDES}
 
     @property
     def mode(self) -> SchedulerMode:
@@ -254,7 +272,13 @@ class AgentScheduler:
                 # L4 — 상한을 넘긴 채로는 부르지 않는다(N-26). 폴백 좌석은 결정론으로 지휘를 잇는다.
                 self._prompt.note(plan, executed=False)
                 immediate.append(
-                    self._skip(slot, world, plan.budget.reason or "", snapshot=snapshot)
+                    self._skip(
+                        slot,
+                        world,
+                        plan.budget.reason or "",
+                        snapshot=snapshot,
+                        plan=plan,
+                    )
                 )
                 continue
             if self._executor is None:
@@ -270,6 +294,7 @@ class AgentScheduler:
                     snapshot=snapshot,
                     future=future,
                     submitted_at=time.perf_counter(),
+                    plan=plan,
                 )
             )
         return tuple(immediate)
@@ -288,8 +313,12 @@ class AgentScheduler:
             if not pending.future.done():
                 if tick > deadline_tick:
                     self._note_call(pending.slot)
-                    decisions.append(self._pending_failed(pending, "TIMEOUT", "deadline exceeded"))
-                    self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
+                    usage, cost = self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
+                    decisions.append(
+                        self._pending_failed(
+                            pending, "TIMEOUT", "deadline exceeded", usage=usage, cost=cost
+                        )
+                    )
                 else:
                     remaining.append(pending)
                 continue
@@ -299,31 +328,45 @@ class AgentScheduler:
                 # 어댑터가 자기 데드라인에서 먼저 포기한 경우(LLM). 대기 시간이 아니라
                 # 결정 시간 초과로 계상한다(§6.3: 타임아웃을 정상으로 계산하지 않는다).
                 self._note_call(pending.slot)
-                decisions.append(self._pending_failed(pending, "TIMEOUT", "adapter timed out"))
-                self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
+                usage, cost = self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
+                decisions.append(
+                    self._pending_failed(
+                        pending, "TIMEOUT", "adapter timed out", usage=usage, cost=cost
+                    )
+                )
                 continue
             except Exception as exc:  # 어댑터 경계: 사유를 데이터로 남긴다
                 self._note_call(pending.slot)
-                decisions.append(self._pending_failed(pending, "ERROR", _error_text(exc)))
-                self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
+                usage, cost = self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
+                decisions.append(
+                    self._pending_failed(pending, "ERROR", _error_text(exc), usage=usage, cost=cost)
+                )
                 continue
             self._note_call(pending.slot)
             if tick > deadline_tick:
+                usage, cost = self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 decisions.append(
                     self._pending_failed(
                         pending,
                         "TIMEOUT",
                         f"late result discarded (deadline {deadline_tick})",
+                        usage=usage,
+                        cost=cost,
                     )
                 )
-                self._charge(pending.slot, _elapsed_ms(pending.submitted_at))
                 continue
             latency_ms = _elapsed_ms(pending.submitted_at)
-            self._charge(pending.slot, latency_ms)
+            usage, cost = self._charge(pending.slot, latency_ms)
             self._failure_streak[pending.slot.seat_key] = 0
             decisions.append(
                 self._decision(
-                    pending, status="OK", orders=tuple(orders), error=None, latency_ms=latency_ms
+                    pending,
+                    status="OK",
+                    orders=tuple(orders),
+                    error=None,
+                    latency_ms=latency_ms,
+                    usage=usage,
+                    cost=cost,
                 )
             )
         self._pending = remaining
@@ -358,6 +401,7 @@ class AgentScheduler:
         reason: str,
         *,
         snapshot: FogOfWarSnapshot | None = None,
+        plan: PromptPlan | None = None,
     ) -> Decision:
         """모델을 부르지 않는다(예산 소진·프롬프트 상한 초과).
 
@@ -382,6 +426,8 @@ class AgentScheduler:
             error=reason,
             seat_id=slot.seat_id,
             fallback=fallback,
+            decision_seq=self._take_seq(slot.side),
+            **self._prompt_fields(plan),
         )
 
     def _run_inline(
@@ -395,16 +441,34 @@ class AgentScheduler:
         except TimeoutError:
             latency_ms = _elapsed_ms(started)
             self._note_call(slot)
-            self._charge(slot, latency_ms)
-            return self._failed(slot, snapshot, latency_ms, "TIMEOUT", "adapter timed out")
+            usage, cost = self._charge(slot, latency_ms)
+            return self._failed(
+                slot,
+                snapshot,
+                latency_ms,
+                "TIMEOUT",
+                "adapter timed out",
+                usage=usage,
+                cost=cost,
+                plan=plan,
+            )
         except Exception as exc:  # 어댑터 경계: 사유를 데이터로 남긴다
             latency_ms = _elapsed_ms(started)
             self._note_call(slot)
-            self._charge(slot, latency_ms)
-            return self._failed(slot, snapshot, latency_ms, "ERROR", _error_text(exc))
+            usage, cost = self._charge(slot, latency_ms)
+            return self._failed(
+                slot,
+                snapshot,
+                latency_ms,
+                "ERROR",
+                _error_text(exc),
+                usage=usage,
+                cost=cost,
+                plan=plan,
+            )
         latency_ms = _elapsed_ms(started)
         self._note_call(slot)
-        self._charge(slot, latency_ms)
+        usage, cost = self._charge(slot, latency_ms)
         self._failure_streak[slot.seat_key] = 0
         return Decision(
             agent_id=slot.agent_id,
@@ -417,6 +481,12 @@ class AgentScheduler:
             latency_ms=latency_ms,
             error=None,
             seat_id=slot.seat_id,
+            tokens_in=usage.tokens_in,
+            tokens_out=usage.tokens_out,
+            cached_tokens_in=usage.cached_tokens_in,
+            cost_usd_micro=cost,
+            decision_seq=self._take_seq(slot.side),
+            **self._prompt_fields(plan),
         )
 
     def _failed(
@@ -426,6 +496,10 @@ class AgentScheduler:
         latency_ms: int,
         status: DecisionStatus,
         error: str,
+        *,
+        usage: UsageDelta,
+        cost: int,
+        plan: PromptPlan | None = None,
     ) -> Decision:
         """실패한 관측 하나. 폴백 좌석은 **연속 임계**를 넘었을 때만 지휘를 이어받는다(§4.11)."""
         streak = self._failure_streak.get(slot.seat_key, 0) + 1
@@ -450,6 +524,12 @@ class AgentScheduler:
             error=error,
             seat_id=slot.seat_id,
             fallback=fallback,
+            tokens_in=usage.tokens_in,
+            tokens_out=usage.tokens_out,
+            cached_tokens_in=usage.cached_tokens_in,
+            cost_usd_micro=cost,
+            decision_seq=self._take_seq(slot.side),
+            **self._prompt_fields(plan),
         )
 
     def _fallback(
@@ -466,6 +546,12 @@ class AgentScheduler:
         key = slot.seat_key
         self._calls_by_seat[key] = self._calls_by_seat.get(key, 0) + 1
 
+    def _take_seq(self, side: Side) -> int:
+        """결정 하나에 진영별 번호를 매긴다. 생성 순서가 곧 번호다(결정론)."""
+        value = self._seq[side]
+        self._seq[side] = value + 1
+        return value
+
     def _decision(
         self,
         pending: _Pending,
@@ -475,7 +561,10 @@ class AgentScheduler:
         error: str | None,
         latency_ms: int | None = None,
         fallback: bool = False,
+        usage: UsageDelta | None = None,
+        cost: int = 0,
     ) -> Decision:
+        meter = usage if usage is not None else UsageDelta()
         return Decision(
             agent_id=pending.slot.agent_id,
             side=pending.slot.side,
@@ -488,9 +577,23 @@ class AgentScheduler:
             error=error,
             seat_id=pending.slot.seat_id,
             fallback=fallback,
+            tokens_in=meter.tokens_in,
+            tokens_out=meter.tokens_out,
+            cached_tokens_in=meter.cached_tokens_in,
+            cost_usd_micro=cost,
+            decision_seq=self._take_seq(pending.slot.side),
+            **self._prompt_fields(pending.plan),
         )
 
-    def _pending_failed(self, pending: _Pending, status: DecisionStatus, error: str) -> Decision:
+    def _pending_failed(
+        self,
+        pending: _Pending,
+        status: DecisionStatus,
+        error: str,
+        *,
+        usage: UsageDelta,
+        cost: int,
+    ) -> Decision:
         """스레드에서 돌아온 관측의 실패. 폴백 좌석은 연속 임계 뒤에 지휘를 이어받는다."""
         slot = pending.slot
         streak = self._failure_streak.get(slot.seat_key, 0) + 1
@@ -509,13 +612,28 @@ class AgentScheduler:
             orders=orders,
             error=error,
             fallback=fallback,
+            usage=usage,
+            cost=cost,
         )
 
-    def _charge(self, slot: AgentSlot, latency_ms: int) -> None:
-        """모델 호출 1회를 진영 예산에 계상한다. 실패한 호출도 소비는 기록한다(D-7)."""
-        if self._tracker is None:
-            return
+    def _prompt_fields(self, plan: PromptPlan | None) -> dict[str, Any]:
+        """결정 행에 싣는 프롬프트 계상(§7.4). 룰봇처럼 조립이 없으면 0/빈 값이다."""
+        if plan is None:
+            return {}
+        return {
+            "prompt_tokens": plan.budget.estimated_tokens,
+            "prompt_trims": plan.budget.trims,
+            "prompt_over_cap": plan.budget.over_cap,
+        }
+
+    def _charge(self, slot: AgentSlot, latency_ms: int) -> tuple[UsageDelta, int]:
+        """모델 호출 1회를 진영 예산에 계상한다. 실패한 호출도 소비는 기록한다(D-7).
+
+        그 호출의 토큰·비용을 돌려준다 — 결정 단위 행이 그 관측 하나의 비용을 싣는다.
+        """
         usage = _take_usage(slot.agent)
+        if self._tracker is None:
+            return usage, 0
         self._tracker.charge(
             slot.side,
             tokens_in=usage.tokens_in,
@@ -525,6 +643,12 @@ class AgentScheduler:
             orders_dropped=usage.orders_dropped,
             retries=usage.retries,
         )
+        cost = self._tracker.price.cost_micro(
+            tokens_in=usage.tokens_in,
+            tokens_out=usage.tokens_out,
+            cached_tokens_in=usage.cached_tokens_in,
+        )
+        return usage, cost
 
 
 def _call_adapter(

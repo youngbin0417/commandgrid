@@ -52,6 +52,7 @@ RUNTIME_MODULES = frozenset(
         "commandgrid/harness/artifacts.py",
         "commandgrid/harness/budget.py",
         "commandgrid/harness/clock.py",
+        "commandgrid/harness/credit.py",
         "commandgrid/harness/replay.py",
         "commandgrid/harness/router.py",
         "commandgrid/harness/prompt_budget.py",

@@ -131,6 +131,8 @@ class MatchRow(BaseModel):
     msr_uptime: dict[str, float] = Field(default_factory=dict)
     comms_severing_events: int = 0
     comms_resilience: float | None = None
+    #: 결정 단위 신용 평균(§9.4) — 진영별. 순위·근거용이고 승패의 대체가 아니다.
+    credit_mean_milli: dict[str, int] = Field(default_factory=dict)
     friendly_fire_rate: float | None = None
     human: OverrideMetrics = Field(default_factory=OverrideMetrics)
     llm: dict[str, SideUsage] = Field(default_factory=dict)
@@ -421,6 +423,11 @@ def match_row(
         decision_timeouts=_int(_get(metrics, "decisions", "TIMEOUT")),
         msr_uptime=msr,
         comms_severing_events=_int(_get(metrics, "comms_severing_events")),
+        credit_mean_milli={
+            str(side): int(value)
+            for side, value in (_get(metrics, "credit", "by_side") or {}).items()
+            if isinstance(value, int | float)
+        },
         human=_override_metrics(orders, formations or {}),
         llm=llm,
         tactical_efficiency=efficiency,
@@ -459,6 +466,8 @@ class MatchupSummary(BaseModel):
     ticks: Stat = Field(default_factory=lambda: Stat(n=0))
     order_validity: Stat = Field(default_factory=lambda: Stat(n=0))
     msr_uptime: dict[str, Stat] = Field(default_factory=dict)
+    #: 진영별 `credit.mean_milli` 분포(설계 §9.8). 표에는 참고로 병기하고 단독 인용은 금지다.
+    credit_mean_milli: dict[str, Stat] = Field(default_factory=dict)
     comms_severing_events: Stat = Field(default_factory=lambda: Stat(n=0))
     human_orders: int = 0
     override_alignment: Stat = Field(default_factory=lambda: Stat(n=0))
@@ -553,6 +562,12 @@ def summarize_matchup(
             for side in ("BLUE", "RED")
         },
         comms_severing_events=summarize([float(row.comms_severing_events) for row in rows]),
+        credit_mean_milli={
+            side: summarize([float(row.credit_mean_milli[side]) for row in rows])
+            if any(side in row.credit_mean_milli for row in rows)
+            else Stat(n=0)
+            for side in ("BLUE", "RED")
+        },
         human_orders=sum(row.human.orders for row in rows),
         override_alignment=summarize(
             [

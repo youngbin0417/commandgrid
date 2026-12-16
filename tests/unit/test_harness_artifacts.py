@@ -30,6 +30,9 @@ def test_store_creates_standard_layout(tmp_path: Path) -> None:
     store.write_result({"winner": "BLUE"})
     store.write_metrics({"order_validity": 1.0})
     store.write_report("# report\n")
+    # 결정 단위 신용 — 진영별 투영 파일(설계 §9.6).
+    store.write_credit("BLUE", '{"decision_seq": 0}\n')
+    store.write_credit("RED", '{"decision_seq": 0}\n')
 
     root = tmp_path / "m-test-0001"
     assert (root / "replay" / "events.jsonl").is_file()

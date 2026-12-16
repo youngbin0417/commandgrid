@@ -14,7 +14,7 @@
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-3 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-5 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -87,6 +87,20 @@
   - **실측(양 진영·틱 0/500/1,500/3,000)** — east **1,644~2,020**, ridge **1,660~2,091** — 전부 2,200 아래다
     (`tests/unit/test_prompt_sections.py`). 상한을 낮춘 매치에서 `SKIPPED`·폴백·`metrics.prompt_budget`
     계상을 확인한다(`tests/integration/test_prompt_budget_match.py`).
+
+- **P4-5 결정 단위 신용** — 승패 1비트 대신 **결정 직후 창**의 국지 델타로 신용을 낸다(설계 §9, F-5).
+  가치함수가 아니라 **순위·근거 신호**다.
+  - **`harness/credit.py`** — 결정마다 `+150`/`+300`틱 창을 열고, 교환·목표·보급·통신·유효명령률·지연을
+    정수 `credit_milli`(∈[-1000, 1000])로 접는다. 창이 겹치면 **균등 분할**하고, 교전 종료로 잘리면
+    `truncated`로 남겨 집계에서 뺀다. `tick < 300`은 워밍업으로 집계에서만 뺀다.
+  - **정직한 계상** — `issued=0` 결정은 남의 성과를 받지 않고(교환·목표 항 0, `validity_milli` 0),
+    `SKIPPED`·`TIMEOUT`도 행을 남긴다(행 수 == 결정 수). 상대 손실의 **크기**는 읽지 않고 접촉 기반
+    확인 격추 수만 센다(§9.5).
+  - **아티팩트** — `runs/{id}/credit.BLUE.jsonl`·`credit.RED.jsonl`(진영별 투영, §9.6)과
+    `metrics.credit`(평균·p10/p50/p90·상태/티어별·표본·제외 수·sha256). 결정 행에는 프롬프트 추정
+    토큰·토큰·비용(µUSD)을 싣고 **벽시계 지연은 싣지 않는다** — 같은 시드 두 판이 바이트 수준으로 같다.
+  - **승패 역전** — 패배한 판에도 좋은 결정은 양수, 승리한 판에도 나쁜 결정은 음수다. 같은 델타에
+    승자만 뒤집은 두 장부가 같은 행을 내는 것을 단위 테스트로 고정했다(`tests/unit/test_harness_credit.py`).
 
 ```bash
 uv sync

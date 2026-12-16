@@ -36,6 +36,10 @@ class RoutedOrder:
     verdict: OrderVerdict
     source: OrderSource
     reidentified: bool = False
+    #: 어느 결정의 주문인가 — 신용 행과 명령을 `(side, decision_seq)`로 이어 붙이는 키다.
+    #: 사람 명령은 결정이 없으므로 `None`이다(설계 §9.2).
+    decision_side: Side | None = None
+    decision_seq: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,10 +79,10 @@ class OrderRouter:
         decisions: tuple[Decision, ...],
         human_orders: tuple[Order, ...],
     ) -> RouteResult:
-        candidates: list[tuple[OrderSource, Order]] = [
-            ("agent", order) for decision in decisions for order in decision.orders
+        candidates: list[tuple[OrderSource, Order, Decision | None]] = [
+            ("agent", order, decision) for decision in decisions for order in decision.orders
         ]
-        candidates.extend(("human", order) for order in human_orders)
+        candidates.extend(("human", order, None) for order in human_orders)
         if not candidates:
             return RouteResult(
                 accepted=(),
@@ -94,7 +98,7 @@ class OrderRouter:
         locks = self._active_locks(world)
         fire_targets: set[tuple[Side, int, int]] = set()
 
-        for source, order in ordered:
+        for source, order, decision in ordered:
             context = contexts.get(order.side)
             if context is None:
                 context = order_context(world, order.side)
@@ -116,6 +120,8 @@ class OrderRouter:
                     verdict=verdict,
                     source=source,
                     reidentified=order.order_id in reidentified,
+                    decision_side=None if decision is None else decision.side,
+                    decision_seq=None if decision is None else decision.decision_seq,
                 )
             )
             if not verdict.accepted:
@@ -192,13 +198,13 @@ class OrderRouter:
 
     def _unique_orders(
         self,
-        candidates: list[tuple[OrderSource, Order]],
+        candidates: list[tuple[OrderSource, Order, Decision | None]],
         reidentified: set[str],
-    ) -> tuple[tuple[OrderSource, Order], ...]:
+    ) -> tuple[tuple[OrderSource, Order, Decision | None], ...]:
         used: set[str] = set()
         next_seq = REASSIGNED_SEQ_START
-        ordered: list[tuple[OrderSource, Order]] = []
-        for source, order in sorted(
+        ordered: list[tuple[OrderSource, Order, Decision | None]] = []
+        for source, order, decision in sorted(
             candidates,
             key=lambda item: (
                 item[0] != "human",  # 인간 명령이 먼저 잡히도록(우선순위 0과 함께)
@@ -216,7 +222,7 @@ class OrderRouter:
                 order = order.model_copy(update={"order_id": candidate})
                 reidentified.add(candidate)
             used.add(order.order_id)
-            ordered.append((source, order))
+            ordered.append((source, order, decision))
         return tuple(ordered)
 
 
