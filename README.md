@@ -1,6 +1,10 @@
 # CommandGrid
 
-100 ms 결정론적 틱으로 육군 작전 단위 전투를 돌리는 **실시간 C2 워게임**이자, 그 위에 룰봇·인간·LLM 지휘관을 교체해 꽂을 수 있는 **모델 비의존 벤치마크**.
+100 ms 결정론적 틱으로 육군 작전 단위 전투를 돌리는 **실시간 C2 워게임**이자, 그 위에 룰봇·LLM 지휘
+에이전트를 교체해 꽂을 수 있는 **모델 비의존 벤치마크**다. **부대·장비의 지휘와 작전 조작은 AI
+에이전트(`TOC-C2`)가 진영당 하나로 전담**하고, **사람(오퍼레이터)은 부대를 직접 조종하지 않는다** —
+시나리오 변수(제한 구역·승인 정책 `A-0`/`A-1`/`A-2`·예산·라우팅 설정)와 **COA 승인 큐**(승인·기각·
+수정)로만 개입한다.
 
 | 문서 | 내용 |
 |---|---|
@@ -8,23 +12,27 @@
 | [`AGENTS.md`](./AGENTS.md) | 코딩 규칙·검증 규율·로드맵·PR 규칙 |
 | [`BALANCE.md`](./BALANCE.md) | 밸런스 계수 변경 기록 (P1-8 게이트 근거·측정값) |
 | `design/VERIFICATION.md` | Phase 0 계약 검증 기록 (20/20 통과) |
-| `src/commandgrid/` | 실행 코드 — 코어·시나리오·룰봇(1-A) + 하네스·서버·CLI(1-B-1) + LLM 어댑터(Phase 2) + 온톨로지 카탈로그(PR #6) |
+| `src/commandgrid/` | 실행 코드 — 코어·시나리오·룰봇(1-A) + 하네스·서버·CLI(1-B-1) + LLM 어댑터(Phase 2) + 온톨로지 카탈로그(PR #6) + 작전 분석 계층 `evals/opeval/`(리플렉터, P4-7) |
 | `src/commandgrid/data/ontology.json` | 병종·무기·능력·상성·제약 카탈로그 (엔진 수치의 출처, `core/bake.py`가 컴파일) |
 | `docs/design/self-evolving-agent-league.md` | Phase 4 설계서 v0.3 (단일 C2·COP·COA·MOE·게이트) |
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-4·P4-5·P4-6 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-0~P4-7 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
-- **하네스(`harness/`)** — 실시간·가속 틱 클록, cadence·데드라인 스케줄러, 명령 라우팅·인간 잠금,
-  예산 추적, `runs/{id}/` 아티팩트, `ReplayPlayer`(스크러빙)·리플레이 해시 검증.
+- **하네스(`harness/`)** — 실시간·가속 틱 클록, cadence·데드라인 스케줄러(진영당 `TOC-C2` 1좌석),
+  모멘트 라우팅·명령 판정, **COA 승인 큐**, 예산 추적, 결정 단위 신용, `runs/{id}/` 진영별 아티팩트,
+  `ReplayPlayer`(스크러빙)·리플레이 해시 검증. **부대 지휘는 AI가 소유**하고 오퍼레이터 개입은 승인
+  큐로만 들어온다 — 승인은 부대를 잠그지 않는다(직권 지휘가 아니다).
 - **서버(`server/`)** — FastAPI REST + WebSocket 스트림(전체 1 Hz·델타 10 Hz·이벤트),
   정적 지도(`/matches/{id}/map`), `web/dist` 정적 서빙, 리플레이 앱(`/replay/*`).
-- **웹(`web/`)** — Canvas 2D 전술 지도(지형·MSR·목표·부대·접촉·항공·효과), 지휘 패널에서
-  이동/공격/방어/포격/보급/재밍/정찰/철수/사수 명령과 부대 잠금, 매치 컨트롤, 리플레이 타임라인과
-  AI 의사결정·이벤트·비용 패널. 프레임워크 없음, 규칙 계산 없음(N-18).
+- **웹(`web/`)** — Canvas 2D 전술 지도(지형·MSR·목표·부대·접촉·항공·효과), 매치 컨트롤, 리플레이
+  타임라인과 AI 의사결정·이벤트·비용 패널. 화면의 부대 직접 조종(이동/공격/…/잠금)은 **레거시 3좌석
+  대조군용**이고, 운영 화면은 **P4-9에서 오퍼레이터 콘솔**(COP 지도·COA 패널·승인 큐·잠금·MOE 시계열)로
+  전환한다 — 사람은 부대를 조종하지 않고 시나리오 변수와 승인으로 개입한다. 프레임워크 없음,
+  규칙 계산 없음(N-18).
 - **온톨로지 카탈로그(`core/ontology.py` + `data/ontology.json`)** — 병종·무기·능력·상성·제약이
   데이터다. 엔진은 병종 이름이 아니라 **능력**(`DIRECT_FIRE`, `INDIRECT_FIRE`, `JAMMING`,
   `AIR_DEFENSE`, `MSR_REPAIR`, `SPOTTER`, …)으로 판정하고, 사거리·전투력·기동·관측을 카탈로그에서
@@ -143,12 +151,28 @@
     (오퍼레이터 없음), A-0는 504 전부 보류되어 수락 0. 같은 시드 두 판의 `coa`·`operator` 파일은
     바이트 동일하다. **기본값은 꺼짐** — 켜면 룰봇 기준선의 수락 수·해시가 바뀌기 때문이다(SPEC §12.10).
 
+- **P4-7 리플렉터** — 교전이 끝나면 진영별 아티팩트만 읽어 **결정론적으로 실패를 분류**하고(17종),
+  그 실패를 겨냥한 **개선 제안**을 낸다(17종, `proposals.jsonl`). 승패 1비트 대신 판단 단위로 고친다.
+  - **`evals/opeval/reflector.py`** — `credit.{SIDE}`·`coa.{SIDE}`·`orders.{SIDE}`·`events.{SIDE}`와
+    자기 진영 행만 남긴 `routing.jsonl`·`operator.jsonl`이 입력이다. 전체 `orders.jsonl`·
+    `events.jsonl`·상대 투영 파일은 **경로 화이트리스트가 거부**한다(I-6, 정보 격리).
+  - **분류 17종** — 타임아웃(계획/어댑터)·스키마 폐기 · 거부 사유 5종(사거리·플랫폼·통신·잠금·중복) ·
+    무명령 · 의도 미기재 · 보급로 방치 · 소티 손실 · 티어 불일치 · 신용 음수 군집 · 기각 반복 ·
+    **승인 만료** · **근거 미검증**. 판정은 정수 임계값 비교이고 LLM 판정이 아니다.
+  - **제안 17종** — 티어 추가 · 타임아웃/출력/임계값/cadence/`max_orders`/승인 정책 조정 ·
+    플레이북 절 교정(M-5~M-8) · 지연 사전 재보정 · 스키마 재시도 문구 · 기억 정리 · 프롬프트 배분 ·
+    근거 규율. 모든 제안은 `evidence`에 표본 수와 **신용 하위 5건**을 싣고, 상한(절 240·절당 2패치·
+    세대당 3패치·SYSTEM 750·총합 2,200·티어 2·출력 200·`max_orders` 6..12)을 넘으면 **`None`**이다 —
+    상한을 올려 "예산 준수"를 만드는 경로가 없다(N-23).
+  - **검증(T0)** — 합성 트레이스로 분류 17/17·연산 17/17, 정상 트레이스 오탐 0, 상한 초과 `None`,
+    상대 진영 파일 미요청, 같은 입력 같은 다이제스트(`tests/unit/test_opeval_reflector.py`).
+
 ```bash
 uv sync
 uv run pytest                        # Python (unit + determinism + integration)
 uv run ruff check . && uv run ruff format --check .
 uv run mypy --strict src
-uv run lint-imports                  # 계층 경계 계약 6개 (라우터 순수성 포함)
+uv run lint-imports                  # 계층 경계 계약 7개 (라우터·리플렉터의 결정론 포함)
 uv run python scripts/verify_spec.py # SPEC 계약 코드 == src, 런타임 계층 등재 확인
 
 make web                             # 웹: npm ci → tsc --noEmit → vitest → vite build
