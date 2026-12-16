@@ -406,9 +406,10 @@ class ApprovalQueue:
         self._coverage_sum += verdict.coverage_milli
         self._coverage_n += 1
         self._priorities[side] = coa.intent.priorities
-        for action in coa.actions:
-            if action.unit_id is not None and action.unit_id in self._spec.reserve_units:
-                self._committed_reserve.add(action.unit_id)
+        # 예비대 투입은 **집행된 항**에서만 확정된다(N-29, #26). 제출 시점에 넣으면 보류 중·기각 후
+        # ·만료 후 재제출된 같은 부대가 `reserve_commit`을 못 받고 승인 없이 엔진에 닿는다.
+        for order in admitted:
+            self._commit_reserve(order)
         self._coa_rows[side].append(
             {
                 "schema": COA_SCHEMA,
@@ -527,6 +528,8 @@ class ApprovalQueue:
             return ()
         self._deliveries = [item for item in self._deliveries if item[0] > tick]
         due.sort(key=lambda item: (item[0], item[1]))
+        for item in due:
+            self._commit_reserve(item[2])
         return tuple(item[2] for item in due)
 
     def close(self, tick: int) -> None:
@@ -651,6 +654,17 @@ class ApprovalQueue:
         }
 
     # ---------- 내부 ----------
+
+    def _commit_reserve(self, order: Order) -> None:
+        """집행된 항의 부대가 예비대면 첫 투입으로 확정한다 — 이후 COA는 `reserve_commit`을
+        받지 않는다.
+
+        호출 지점은 둘뿐이다: 미보류로 즉시 실행된 항(`consider`)과 승인·수정 후 `drain`으로
+        집행된 항. 보류·기각·만료는 집행이 아니므로 여기에 오지 않는다(N-29, #26).
+        """
+        unit_id = getattr(order, "unit_id", None)
+        if isinstance(unit_id, str) and unit_id in self._spec.reserve_units:
+            self._committed_reserve.add(unit_id)
 
     def _next_seq(self) -> int:
         self._seq += 1

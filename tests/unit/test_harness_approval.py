@@ -323,3 +323,73 @@ def test_pending_count_is_the_router_input() -> None:
     _consider(queue, tick=1250, seq=1)
     assert queue.pending_count("BLUE") == 2
     assert queue.pending_count("RED") == 0
+
+
+# ---------- 예비대 `reserve_commit` 승인 우회 (#26, N-29) ----------
+
+
+def _reserve_queue(*, policy: str = "A-2") -> ApprovalQueue:
+    """`reserve_commit`만 켠 큐 — 다른 트리거(제한 구역 화력)가 섞이지 않게 한다."""
+    spec = ApprovalSpec(
+        enabled=True,
+        policy=policy,  # type: ignore[arg-type]
+        triggers=("reserve_commit",),
+        reserve_units=(BLUE_UNIT,),
+    )
+    return ApprovalQueue(spec, match_id="m-s7-reserve")
+
+
+def _reserve_payload() -> dict[str, Any]:
+    """예비대 한 부대의 이동 하나 — 이 항이 붙잡히면 엔진에 한 발도 닿지 않는다."""
+    return _envelope(actions=[{"kind": "move", "unit_id": BLUE_UNIT, "to": {"x": 6, "y": 10}}])
+
+
+def test_reserve_commit_is_reheld_while_the_first_submission_is_pending() -> None:
+    queue = _reserve_queue()
+    first = _consider(queue, payload=_reserve_payload(), tick=1200, seq=0)
+    assert first.admitted == ()
+    assert first.held[0].triggers == ("reserve_commit",)
+    # 보류 중에 같은 부대를 다시 참조해도 승인 없이 통과하지 않는다(#26 재현 1).
+    second = _consider(queue, payload=_reserve_payload(), tick=1250, seq=1)
+    assert second.admitted == ()
+    assert [item.triggers for item in second.held] == [("reserve_commit",)]
+    assert queue.pending_count("BLUE") == 2
+
+
+def test_reserve_commit_is_reheld_after_the_operator_rejects() -> None:
+    queue = _reserve_queue()
+    first = _consider(queue, payload=_reserve_payload(), tick=1200, seq=0)
+    assert first.held[0].triggers == ("reserve_commit",)
+    queue.resolve(
+        side="BLUE",
+        coa_id=coa_id_for(1200, 0),
+        action="reject",
+        tick=1210,
+        reject_reason="roe_violation",
+    )
+    assert queue.pending_count("BLUE") == 0
+    # 기각은 집행이 아니다 — 다음 지휘 주기도 다시 물어야 한다(#26 재현 2).
+    second = _consider(queue, payload=_reserve_payload(), tick=1250, seq=1)
+    assert second.admitted == ()
+    assert [item.triggers for item in second.held] == [("reserve_commit",)]
+
+
+def test_reserve_commit_is_reheld_after_the_hold_expires() -> None:
+    queue = _reserve_queue()
+    _consider(queue, payload=_reserve_payload(), tick=1200, seq=0)
+    assert [item.coa_id for item in queue.expire(1260)] == [coa_id_for(1200, 0)]
+    # 만료도 집행이 아니다(#26 재현 3).
+    second = _consider(queue, payload=_reserve_payload(), tick=1300, seq=1)
+    assert second.admitted == ()
+    assert [item.triggers for item in second.held] == [("reserve_commit",)]
+
+
+def test_reserve_commit_after_approval_and_drain_stops_holding() -> None:
+    """승인 → `drain` 집행이 끝나면 그 부대는 투입된 것이다 — 다음 COA는 묻지 않는다."""
+    queue = _reserve_queue()
+    _consider(queue, payload=_reserve_payload(), tick=1200, seq=0)
+    queue.resolve(side="BLUE", coa_id=coa_id_for(1200, 0), action="approve", tick=1210)
+    assert [order.kind for order in queue.drain(1210)] == ["move"]
+    later = _consider(queue, payload=_reserve_payload(), tick=1250, seq=1)
+    assert [order.kind for order in later.admitted] == ["move"]
+    assert later.held == ()

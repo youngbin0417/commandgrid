@@ -13,6 +13,8 @@ import pytest
 from typer.testing import CliRunner
 
 from commandgrid.cli import app
+from commandgrid.evals.opeval.bundle import load_bundle
+from commandgrid.evals.opeval.gate import GateReport
 
 runner = CliRunner()
 
@@ -203,21 +205,19 @@ def test_promote_and_rollback_through_the_cli(workspace: dict[str, Path]) -> Non
     )
     gate_dir = seasons / "cli-s" / "generations" / "g001-cand-1"
     gate_dir.mkdir(parents=True)
-    (gate_dir / "gate.json").write_text(
-        json.dumps(
-            {
-                "schema": "gate-v1",
-                "bundle_id": "blue-anvil",
-                "candidate": "g001-cand-1",
-                "season_id": "cli-s",
-                "provider_mode": "fixture",
-                "promotable": True,
-                "summary": {"failed": []},
-                "digest": "test",
-            }
-        ),
-        encoding="utf-8",
-    )
+    # 이 테스트는 승격 배관(포인터·릴리스·롤백)만 본다. 증거는 실제 리포트 모양으로 만들되,
+    # 증거가 **그 후보의 그 번들**에 묶여 있어야 한다는 계약(#27)은 그대로 지킨다.
+    GateReport(
+        bundle_id="blue-anvil",
+        candidate="g001-cand-1",
+        generation=1,
+        parent_generation=0,
+        season_id="cli-s",
+        provider_mode="real",
+        bundle_hash=load_bundle(candidate).bundle_hash,
+        gates=(),
+        rungs=(),
+    ).write(gate_dir / "gate.json")
     promoted = _run(
         workspace,
         "opeval",
