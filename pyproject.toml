@@ -113,3 +113,20 @@ name = "scenarios are data only"
 type = "forbidden"
 source_modules = ["commandgrid.scenarios"]
 forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server"]
+
+[[tool.importlinter.contracts]]
+name = "the moment router is a pure function (no clock, randomness, env or network)"
+type = "forbidden"
+source_modules = ["commandgrid.agents.league.router"]
+forbidden_modules = [
+    "time",
+    "random",
+    "os",
+    "secrets",
+    "asyncio",
+    "socket",
+    "httpx",
+    "openai",
+    "commandgrid.harness",
+    "commandgrid.server",
+]
