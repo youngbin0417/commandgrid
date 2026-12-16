@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-16 (P4-7 — 리플렉터 `evals/opeval/reflector.py`: 실패 분류 17종·제안 17종·섹션 상한 강제) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) → **P4-6 완료**(COA 봉투·근거 참조 무결성·ROE 트리거 강제·승인 큐 A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`·`approval_pending` 실연결) → **P4-7 완료**(리플렉터 `evals/opeval/reflector.py` — 진영별 투영 경로 화이트리스트·실패 분류 17종·제안 17종·`None` 상한 강제) |
+| 최종 갱신 | 2026-12-16 (P4-8 — 작전 평가·승격 게이트 `evals/opeval/`: 번들 세대·MOE·앵커 짝 비교·`gate.json` G-1~G-11·롤백·`cg opeval`) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) → **P4-6 완료**(COA 봉투·근거 참조 무결성·ROE 트리거 강제·승인 큐 A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`·`approval_pending` 실연결) → **P4-7 완료**(리플렉터 `evals/opeval/reflector.py` — 진영별 투영 경로 화이트리스트·실패 분류 17종·제안 17종·`None` 상한 강제) → **P4-8 완료**(작전 평가·승격 게이트 — 번들 세대·`bundle_hash`·MOE 벡터·고정 앵커 짝 비교·rung `5→15→20`·`gate.json` G-1~G-11·`pointer.json`·롤백·`cg opeval run/table/diagnose/credit/gate/promote/rollback`) |
 
 ---
 
@@ -100,7 +100,11 @@ projects/commandgrid/
 │   │                         map_api.py, static.py, replay_app.py
 │   ├── evals/              ← matrix.py runner.py metrics.py gate.py pilot.py report.py
 │   │                         opeval/reflector.py (진영별 투영 → 실패 분류 → 상한 강제 제안, P4-7)
-│   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay, report, eval run/compare)
+│   │                         opeval/bundle.py (번들·세대·지문·제안 적용) moe.py (MOE 벡터·임무 성공)
+│   │                         opeval/season.py (앵커·짝 시드·rung) table.py (평가표·moe.json)
+│   │                         opeval/gate.py (G-1~G-11·gate.json) archive.py (승격·롤백)
+│   │                         opeval/evolver.py (진단→제안→후보) projection.py (진영 투영, I-6)
+│   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay, report, eval, opeval)
 ├── web/                    ← TypeScript + Canvas 2D (Vite 빌드 → web/dist)
 │   ├── index.html · package.json · tsconfig.json · vite.config.ts
 │   ├── src/                ← main protocol store render hud commands api geometry style
@@ -113,6 +117,7 @@ projects/commandgrid/
 │   └── real/               ← pytest -m real (LLM, 비용)
 ├── bench/                  ← tick_bench.json, match_bench.json
 ├── evals/                  ← 스위트 TOML(smoke·t2-gate)·balance.json·report.json/md
+├── opeval/                 ← 번들 세대(agents/)·시나리오 심판(scenarios/*/moe.toml)·시즌(seasons/)
 └── runs/                   ← gitignore. 매치 아티팩트
 ```
 

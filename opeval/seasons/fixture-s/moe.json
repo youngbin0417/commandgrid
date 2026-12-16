@@ -1,0 +1,323 @@
+{
+  "aggregate": {
+    "anchor": {
+      "force_preservation": 992,
+      "mission_success_rate": 0.5,
+      "n": 8,
+      "objective_attainment": 357,
+      "rationale_coverage_milli": 0,
+      "rationale_dropped": 0,
+      "readiness": 1000
+    },
+    "entrant": {
+      "force_preservation": 992,
+      "mission_success_rate": 0.5,
+      "n": 8,
+      "objective_attainment": 357,
+      "rationale_coverage_milli": 0,
+      "rationale_dropped": 0,
+      "readiness": 1000
+    }
+  },
+  "provider_mode": "fixture",
+  "rows": [
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-e07br10",
+      "rung": 1,
+      "seed": 7,
+      "seed_set": "evol"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-e07rr11",
+      "rung": 1,
+      "seed": 7,
+      "seed_set": "evol"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-e08br10",
+      "rung": 1,
+      "seed": 8,
+      "seed_set": "evol"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-e08rr11",
+      "rung": 1,
+      "seed": 8,
+      "seed_set": "evol"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-h27br10",
+      "rung": 1,
+      "seed": 27,
+      "seed_set": "holdout"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-h27rr11",
+      "rung": 1,
+      "seed": 27,
+      "seed_set": "holdout"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "BLUE",
+      "match_id": "m-fixture-s-h28br10",
+      "rung": 1,
+      "seed": 28,
+      "seed_set": "holdout"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_moe": {
+        "force_preservation": 984,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 400
+        }
+      },
+      "entrant": "blue-anvil",
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 2000,
+          "ticks": 400
+        }
+      },
+      "entrant_side": "RED",
+      "match_id": "m-fixture-s-h28rr11",
+      "rung": 1,
+      "seed": 28,
+      "seed_set": "holdout"
+    }
+  ],
+  "schema": "moe-table-v1",
+  "season_id": "fixture-s"
+}

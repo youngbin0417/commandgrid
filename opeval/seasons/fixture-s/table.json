@@ -1,0 +1,93 @@
+{
+  "bundle_hash": "45a2cb8f49f3c3d9",
+  "entrant_generation": 1,
+  "evidence": "T0",
+  "gates": {
+    "failed": [
+      "G-6",
+      "G-11"
+    ],
+    "not_applicable": [
+      "G-4",
+      "G-7",
+      "G-10"
+    ],
+    "promotable": false
+  },
+  "holdout": [
+    27,
+    28
+  ],
+  "notes": [],
+  "provider_mode": "fixture",
+  "rows": [
+    {
+      "ci95": [
+        0.2152,
+        0.7848
+      ],
+      "cost_usd_micro_per_match": 0,
+      "credit_mean_milli": 2.5,
+      "generation": 1,
+      "kind": "bundle",
+      "mission_success_rate": 0.5,
+      "moe": {
+        "force_preservation": 992,
+        "mission_success_rate": 0.5,
+        "n": 8,
+        "objective_attainment": 357,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000
+      },
+      "n": 8,
+      "order_validity": 0.9682,
+      "participant": "blue-anvil",
+      "rationale_coverage": 0.0,
+      "reject_rate": null,
+      "side": "BLUE",
+      "vs_anchor_pp": 0.0,
+      "vs_field_pp": 0.0
+    },
+    {
+      "ci95": [
+        0.2152,
+        0.7848
+      ],
+      "cost_usd_micro_per_match": null,
+      "credit_mean_milli": null,
+      "generation": null,
+      "kind": "rulebot",
+      "mission_success_rate": 0.5,
+      "moe": {
+        "force_preservation": 992,
+        "mission_success_rate": 0.5,
+        "n": 8,
+        "objective_attainment": 357,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000
+      },
+      "n": 8,
+      "order_validity": 0.9682,
+      "participant": "anchor-rulebot-strong",
+      "rationale_coverage": 0.0,
+      "reject_rate": null,
+      "side": "RED",
+      "vs_anchor_pp": null,
+      "vs_field_pp": 0.0
+    }
+  ],
+  "rungs": [
+    2
+  ],
+  "scenario": "sc-east-coast-01",
+  "schema": "opeval-table-v1",
+  "season_id": "fixture-s",
+  "seeds": [
+    7,
+    8
+  ],
+  "ticks": 400,
+  "truncated": false
+}

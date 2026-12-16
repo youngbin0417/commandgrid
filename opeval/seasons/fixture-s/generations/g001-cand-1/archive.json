@@ -1,0 +1,19 @@
+{
+  "bins": 6,
+  "cells": [
+    {
+      "bundle_hash": "45a2cb8f49f3c3d9",
+      "candidate": "g001-cand-1",
+      "cost_usd_micro_per_match": 0,
+      "descriptor": [
+        0,
+        2
+      ],
+      "generation": 1,
+      "mission_success_rate": 0.5,
+      "promotable": false,
+      "season_id": "fixture-s"
+    }
+  ],
+  "schema": "archive-v1"
+}

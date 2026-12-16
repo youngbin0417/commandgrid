@@ -1,0 +1,26 @@
+# fixture 시즌 — `[T0]` 구조 증거를 짧게 재현한다(`cg opeval run --season opeval/seasons/fixture-s/season.toml`).
+#
+# 사다리를 계약(5→15→20)보다 짧게 잡았으므로 G-6은 통과하지 않는다 — 승격 판정용이 아니라
+# 배관·산식·결정론을 확인하는 시즌이다. 표·게이트가 그 사실을 `provider_mode`와 함께 적는다.
+[season]
+id = "fixture-s"
+scenario = "sc-east-coast-01"
+seeds = "7-8"
+holdout = "27-28"
+swap = true
+ticks = 400
+prompt_cap_tokens = 2200
+cadence_ticks = 50
+provider_mode = "fixture"
+
+[[entrant]]
+bundle = "blue-anvil"
+side = "BLUE"
+
+[[anchor]]
+bundle = "anchor-rulebot-strong"
+side = "RED"
+id = "anchor-rulebot-strong"
+
+[gate]
+rungs = [2]

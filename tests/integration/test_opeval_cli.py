@@ -1,0 +1,287 @@
+"""통합: `cg opeval` CLI — 시즌 실행·평가표·진단·게이트·승격 거부·롤백 (설계 §11.5, P4-8).
+
+CLI는 파일 계약(`season.json`·`table.json`·`gate.json`·`pointer.json`)으로만 확인한다.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from commandgrid.cli import app
+
+runner = CliRunner()
+
+SEASON = """
+[season]
+id = "cli-s"
+scenario = "sc-east-coast-01"
+seeds = "7"
+holdout = "27"
+swap = true
+ticks = 150
+prompt_cap_tokens = 2200
+cadence_ticks = 50
+provider_mode = "fixture"
+
+[[entrant]]
+bundle = "blue-anvil"
+side = "BLUE"
+
+[[anchor]]
+bundle = "anchor-rulebot-strong"
+side = "RED"
+id = "anchor-rulebot-strong"
+
+[gate]
+rungs = [1]
+"""
+
+
+@pytest.fixture(autouse=True)
+def clean_gate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CG_ALLOW_REAL", raising=False)
+    monkeypatch.delenv("CG_MAX_USD", raising=False)
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> dict[str, Path]:
+    # 커밋된 g000만 옮긴다 — 후보·포인터 같은 실행 산출물은 테스트가 스스로 만든다.
+    agents = tmp_path / "opeval" / "agents"
+    for bundle in ("blue-anvil", "anchor-rulebot-strong"):
+        target = agents / bundle / "generations" / "g000"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(Path("opeval/agents") / bundle / "generations" / "g000", target)
+    seasons = tmp_path / "opeval" / "seasons"
+    for scenario in ("sc-east-coast-01", "sc-ridge-defense-01"):
+        target = tmp_path / "opeval" / "scenarios" / scenario
+        target.mkdir(parents=True)
+        shutil.copy(Path("opeval/scenarios") / scenario / "moe.toml", target / "moe.toml")
+    season = seasons / "cli-s" / "season.toml"
+    season.parent.mkdir(parents=True)
+    season.write_text(SEASON, encoding="utf-8")
+    runs = tmp_path / "runs"
+    return {
+        "root": tmp_path,
+        "agents": agents,
+        "seasons": seasons,
+        "season": season,
+        "runs": runs,
+        "moe": tmp_path / "opeval" / "scenarios" / "sc-east-coast-01" / "moe.toml",
+    }
+
+
+def _run(workspace: dict[str, Path], *args: str) -> object:
+    # `moe.toml`은 cwd 기준 상대 경로로 찾는다 — 시즌 파일에 명시해 cwd와 무관하게 만든다.
+    season = workspace["season"]
+    text = season.read_text(encoding="utf-8")
+    if "moe_file" not in text:
+        text = text.replace(
+            'provider_mode = "fixture"',
+            f'provider_mode = "fixture"\nmoe_file = "{workspace["moe"]}"',
+        )
+        season.write_text(text, encoding="utf-8")
+    return runner.invoke(app, list(args))
+
+
+def test_run_gate_and_promote_refusal(workspace: dict[str, Path]) -> None:
+    season = str(workspace["season"])
+    agents = str(workspace["agents"])
+    runs = str(workspace["runs"])
+
+    result = _run(
+        workspace,
+        "opeval",
+        "run",
+        "--season",
+        season,
+        "--agents-root",
+        agents,
+        "--runs-root",
+        runs,
+    )
+    assert result.exit_code == 0, result.output
+    assert "provider_mode fixture" in result.output
+    out = workspace["season"].parent
+    for name in ("season.json", "table.json", "table.md", "moe.json"):
+        assert (out / name).is_file(), name
+    table = json.loads((out / "table.json").read_text(encoding="utf-8"))
+    assert table["rows"][0]["n"] == 4
+
+    diagnoses = _run(
+        workspace,
+        "opeval",
+        "diagnose",
+        "--season",
+        season,
+        "--bundle",
+        "blue-anvil",
+        "--apply",
+        "1",
+        "--agents-root",
+        agents,
+    )
+    assert diagnoses.exit_code == 0, diagnoses.output
+    assert (out / "generations" / "g000" / "proposals.jsonl").is_file()
+    candidate = workspace["agents"] / "blue-anvil" / "generations" / "g001-cand-1"
+    assert candidate.is_dir()
+
+    gate = _run(
+        workspace,
+        "opeval",
+        "gate",
+        "--season",
+        season,
+        "--bundle",
+        "blue-anvil",
+        "--candidate",
+        "g001-cand-1",
+        "--agents-root",
+        agents,
+        "--runs-root",
+        runs,
+    )
+    assert gate.exit_code == 0, gate.output
+    gate_path = out / "generations" / "g001-cand-1" / "gate.json"
+    payload = json.loads(gate_path.read_text(encoding="utf-8"))
+    assert payload["schema"] == "gate-v1"
+    assert payload["candidate"] == "g001-cand-1"
+    assert set(payload["gates"]) == {
+        "G-1",
+        "G-2",
+        "G-3",
+        "G-4",
+        "G-5",
+        "G-6",
+        "G-7",
+        "G-8",
+        "G-9",
+        "G-10",
+        "G-11",
+    }
+    assert payload["promotable"] is False
+    assert (out / "generations" / "g001-cand-1" / "archive.json").is_file()
+
+    # 게이트가 막은 후보는 승격되지 않고, 포인터도 생기지 않는다.
+    refused = _run(
+        workspace,
+        "opeval",
+        "promote",
+        "--bundle",
+        "blue-anvil",
+        "--candidate",
+        "g001-cand-1",
+        "--agents-root",
+        agents,
+        "--seasons-root",
+        str(workspace["seasons"]),
+    )
+    assert refused.exit_code == 1
+    assert "승격하지 않았습니다" in refused.output
+    assert not (workspace["agents"] / "blue-anvil" / "pointer.json").exists()
+
+
+def test_promote_and_rollback_through_the_cli(workspace: dict[str, Path]) -> None:
+    agents = workspace["agents"]
+    seasons = workspace["seasons"]
+    bundle_dir = agents / "blue-anvil"
+    source = bundle_dir / "generations" / "g000"
+    candidate = bundle_dir / "generations" / "g001-cand-1"
+    candidate.mkdir()
+    for name in ("bundle.toml", "playbook.md", "memory.jsonl"):
+        text = (source / name).read_text(encoding="utf-8")
+        (candidate / name).write_text(text, encoding="utf-8")
+    (candidate / "bundle.toml").write_text(
+        (source / "bundle.toml")
+        .read_text(encoding="utf-8")
+        .replace("generation = 0", "generation = 1"),
+        encoding="utf-8",
+    )
+    gate_dir = seasons / "cli-s" / "generations" / "g001-cand-1"
+    gate_dir.mkdir(parents=True)
+    (gate_dir / "gate.json").write_text(
+        json.dumps(
+            {
+                "schema": "gate-v1",
+                "bundle_id": "blue-anvil",
+                "candidate": "g001-cand-1",
+                "season_id": "cli-s",
+                "provider_mode": "fixture",
+                "promotable": True,
+                "summary": {"failed": []},
+                "digest": "test",
+            }
+        ),
+        encoding="utf-8",
+    )
+    promoted = _run(
+        workspace,
+        "opeval",
+        "promote",
+        "--bundle",
+        "blue-anvil",
+        "--candidate",
+        "g001-cand-1",
+        "--agents-root",
+        str(agents),
+        "--seasons-root",
+        str(seasons),
+    )
+    assert promoted.exit_code == 0, promoted.output
+    pointer = json.loads((bundle_dir / "pointer.json").read_text(encoding="utf-8"))
+    assert pointer["generation_name"] == "g001-cand-1"
+    assert (bundle_dir / "releases.md").is_file()
+
+    rolled = _run(
+        workspace,
+        "opeval",
+        "rollback",
+        "--bundle",
+        "blue-anvil",
+        "--to",
+        "g000",
+        "--agents-root",
+        str(agents),
+    )
+    assert rolled.exit_code == 0, rolled.output
+    pointer = json.loads((bundle_dir / "pointer.json").read_text(encoding="utf-8"))
+    assert pointer["generation_name"] == "g000"
+    assert [entry["action"] for entry in pointer["history"]] == ["promote", "rollback"]
+
+
+def test_season_missing_and_real_gate(workspace: dict[str, Path]) -> None:
+    missing = _run(
+        workspace,
+        "opeval",
+        "run",
+        "--season",
+        "no-such-season",
+        "--agents-root",
+        str(workspace["agents"]),
+    )
+    assert missing.exit_code != 0
+
+    real = workspace["season"]
+    real.write_text(
+        real.read_text(encoding="utf-8").replace(
+            'provider_mode = "fixture"', 'provider_mode = "real"'
+        ),
+        encoding="utf-8",
+    )
+    blocked = _run(
+        workspace,
+        "opeval",
+        "run",
+        "--season",
+        str(real),
+        "--agents-root",
+        str(workspace["agents"]),
+        "--runs-root",
+        str(workspace["runs"]),
+    )
+    assert blocked.exit_code == 2
+    assert "CG_ALLOW_REAL" in blocked.output

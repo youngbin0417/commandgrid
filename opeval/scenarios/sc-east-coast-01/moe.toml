@@ -1,0 +1,10 @@
+# 작전 효과 심판 — sc-east-coast-01 (설계 부록 D-2, DQ-11).
+# **학습 금지 대상이다**(§10.8). 문턱·가중치를 바꾸려면 새 시즌·새 설계다.
+[success]
+objective_attainment_min = 600
+force_preservation_min = 600
+readiness_min = 700
+
+[objective_weight]
+OBJ-BH-01 = 2
+OBJ-RG-02 = 5

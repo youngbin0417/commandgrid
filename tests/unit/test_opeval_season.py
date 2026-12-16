@@ -1,0 +1,229 @@
+"""단위: 시즌 실행·사다리·결정적 재현·진화 — 설계 §11.1·§11.4·§10.1 (P4-8).
+
+이 파일이 `fixture 시즌 1회전 결정적 재현`의 증거다: 같은 입력을 두 번 돌리면 `gate.json`·
+`moe.json`·`table.json`이 **바이트로 같다**.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from commandgrid.evals.gate import SuiteBudget
+from commandgrid.evals.opeval.evolver import evolve
+from commandgrid.evals.opeval.gate import early_elimination, evaluate
+from commandgrid.evals.opeval.season import (
+    SeasonError,
+    SeasonRunner,
+    SeasonSpec,
+    load_rows,
+    write_result,
+)
+from commandgrid.evals.opeval.table import build_table, write_moe, write_table
+
+COMMITTED = "opeval/seasons/fixture-s/season.toml"
+
+TINY_SEASON = """
+[season]
+id = "t-s"
+scenario = "sc-east-coast-01"
+seeds = "7"
+holdout = "27"
+swap = true
+ticks = 150
+prompt_cap_tokens = 2200
+cadence_ticks = 50
+provider_mode = "fixture"
+
+[[entrant]]
+bundle = "blue-anvil"
+side = "BLUE"
+
+[[anchor]]
+bundle = "anchor-rulebot-strong"
+side = "RED"
+id = "anchor-rulebot-strong"
+
+[gate]
+rungs = [1]
+"""
+
+
+def write_season(tmp_path: Path, text: str = TINY_SEASON) -> Path:
+    path = tmp_path / "seasons" / "t-s" / "season.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_committed_fixture_season_parses() -> None:
+    spec = SeasonSpec.from_toml(COMMITTED)
+    assert spec.id == "fixture-s"
+    assert spec.provider_mode == "fixture"
+    assert spec.seeds == (7, 8)
+    assert spec.holdout == (27, 28)
+    assert spec.rungs == (2,)
+    assert spec.fixture_ladder is True
+    assert [anchor.label for anchor in spec.anchors] == ["anchor-rulebot-strong"]
+    payload = spec.as_dict()
+    assert payload["entrant"] == {"bundle": "blue-anvil", "side": "BLUE"}
+
+
+def test_planned_season_parses() -> None:
+    spec = SeasonSpec.from_toml("opeval/seasons/s-2026-12-a/season.toml")
+    assert spec.rungs == (5, 15)
+    assert spec.max_usd == 10.0
+    assert spec.ticks == 6_000
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (TINY_SEASON.replace('seeds = "7"', 'seeds = "7-8"'), None),
+        ("[season]\nid='x'\n", "entrant"),
+    ],
+)
+def test_season_spec_errors(tmp_path: Path, text: str, message: str | None) -> None:
+    if message is None:
+        spec = SeasonSpec.from_toml(write_season(tmp_path, text))
+        assert spec.seeds == (7, 8)
+        return
+    with pytest.raises(SeasonError):
+        SeasonSpec.from_toml(write_season(tmp_path, text))
+
+
+def test_season_spec_rejects_bad_values(tmp_path: Path) -> None:
+    with pytest.raises(SeasonError):
+        SeasonSpec.from_toml(
+            write_season(tmp_path, TINY_SEASON.replace("rungs = [1]", "rungs = [3, 2]"))
+        )
+    with pytest.raises(SeasonError):
+        SeasonSpec.from_toml(
+            write_season(
+                tmp_path,
+                TINY_SEASON.replace("prompt_cap_tokens = 2200", "prompt_cap_tokens = 4200"),
+            )
+        )
+    with pytest.raises(SeasonError):
+        SeasonSpec.from_toml(
+            write_season(tmp_path, TINY_SEASON.replace('side = "RED"', 'side = "GREEN"'))
+        )
+    runner = SeasonRunner(SeasonSpec.from_toml(write_season(tmp_path)))
+    with pytest.raises(SeasonError):
+        runner.spec.seeds_for("holdout", 3)
+
+
+def test_run_pair_swaps_sides(tmp_path: Path) -> None:
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    runner = SeasonRunner(spec, runs_root=tmp_path / "runs")
+    pair = runner.run_pair(seed=7, seed_set="evol", rung=1, tag="r1")
+    assert len(pair) == 2
+    assert {row.entrant_side for row in pair} == {"BLUE", "RED"}
+    assert [row.anchor_side for row in pair] == ["RED", "BLUE"]
+    assert pair[0].match_id != pair[1].match_id
+    assert all(row.match_id.startswith("m-t-s-") for row in pair)
+    assert all(row.entrant == "blue-anvil" for row in pair)
+    assert all(row.approval_enabled is False for row in pair)
+    # 룰봇끼리의 fixture 교전은 비용이 0이다(모델 호출 없음).
+    assert all(row.cost_usd_micro == 0 for row in pair)
+
+
+def test_run_rung_is_deterministic(tmp_path: Path) -> None:
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    first = SeasonRunner(spec, runs_root=tmp_path / "runs-a").run_rung(1, 1)
+    second = SeasonRunner(spec, runs_root=tmp_path / "runs-b").run_rung(1, 1)
+    assert [row.as_dict() for row in first.rows] == [row.as_dict() for row in second.rows]
+    assert first.stats("evol").n == 2
+    assert first.stats("holdout").n == 2
+
+
+def test_run_rung_stops_when_the_budget_is_gone(tmp_path: Path) -> None:
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    budget = SuiteBudget(1)
+    budget.charge(2)
+    result = SeasonRunner(spec, runs_root=tmp_path / "runs").run_rung(1, 1, budget=budget)
+    assert result.stopped_by_budget is True
+    assert result.rows == ()
+
+
+def test_fixture_season_reproduces_gate_and_moe(tmp_path: Path) -> None:
+    """fixture 시즌 1회전 결정적 재현 — gate.json·moe.json·table.json이 바이트로 같다."""
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    outputs: list[dict[str, bytes]] = []
+    for label in ("a", "b"):
+        out = tmp_path / label
+        result = SeasonRunner(spec, runs_root=tmp_path / f"runs-{label}").run(
+            early_stop=early_elimination
+        )
+        report = evaluate(result, bundle=result.entrant)
+        write_result(out, result)
+        write_table(out, build_table(result, report))
+        write_moe(out, result)
+        report.write(out / "generations" / result.entrant.generation_name / "gate.json")
+        outputs.append(
+            {
+                name: (out / name).read_bytes()
+                for name in ("season.json", "table.json", "table.md", "moe.json")
+            }
+        )
+        gate_path = out / "generations" / result.entrant.generation_name / "gate.json"
+        gate_bytes = gate_path.read_bytes()
+        outputs[-1]["gate.json"] = gate_bytes
+    assert outputs[0] == outputs[1]
+
+    gate = json.loads(outputs[0]["gate.json"])
+    assert gate["schema"] == "gate-v1"
+    assert gate["provider_mode"] == "fixture"
+    assert gate["sample"]["n"] == 1
+    assert gate["sample"]["engagements"] == 4
+    # 계약 사다리를 낮춘 시즌은 승격할 수 없다(G-6).
+    assert "G-6" in gate["summary"]["failed"]
+    assert gate["promotable"] is False
+    table = json.loads(outputs[0]["table.json"])
+    assert table["evidence"] == "T0"
+    assert table["rows"][0]["participant"] == "blue-anvil"
+    assert table["rows"][0]["n"] == 4
+    moe = json.loads(outputs[0]["moe.json"])
+    assert len(moe["rows"]) == 4
+    assert moe["aggregate"]["entrant"]["n"] == 4
+
+
+def test_season_json_round_trips_rows(tmp_path: Path) -> None:
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    result = SeasonRunner(spec, runs_root=tmp_path / "runs").run()
+    out = tmp_path / "out"
+    path = write_result(out, result)
+    rows = load_rows(path)
+    assert len(rows) == 4
+    assert rows[0].as_dict() == result.rungs[0].rows[0].as_dict()
+
+
+def test_evolve_builds_a_candidate_from_the_season(tmp_path: Path) -> None:
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    agents = tmp_path / "agents"
+    shutil.copytree(Path("opeval/agents/blue-anvil"), agents / "blue-anvil")
+    shutil.copytree(Path("opeval/agents/anchor-rulebot-strong"), agents / "anchor-rulebot-strong")
+    runner = SeasonRunner(spec, agents_root=agents, runs_root=tmp_path / "runs")
+    result = runner.run()
+    out = tmp_path / "out"
+    write_result(out, result)
+    evolution = evolve(
+        result.entrant,
+        runs_root=tmp_path / "runs",
+        out_dir=out,
+        rows=result.rungs[0].rows,
+    )
+    assert evolution.proposals_path.is_file()
+    assert evolution.representative
+    assert len(evolution.reflections) == 4
+    assert len(evolution.candidates) == 1
+    build = evolution.candidates[0]
+    assert build.bundle.generation == 1
+    assert build.bundle.generation_name == "g001-cand-1"
+    assert build.path.is_dir()
+    summary = evolution.as_dict()
+    assert summary["schema"] == "evolution-v1"
+    assert len(summary["reflections"]) == 4
