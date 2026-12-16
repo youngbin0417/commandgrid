@@ -393,6 +393,14 @@ def test_early_elimination_stops_on_contract_breach() -> None:
     assert early_elimination(rung([row(over_cap_actual=2)])) is not None
 
 
+def test_early_elimination_stops_on_a_fallback_heavy_rung() -> None:
+    """폴백이 절반 이상이면 다음 rung에 예산을 쓰지 않는다(#19, G-12)."""
+    assert early_elimination(rung([row(entrant_fallback_decisions=4)])) is None
+    stopped = early_elimination(rung([row(entrant_fallback_decisions=5)]))
+    assert stopped is not None
+    assert "G-12" in stopped
+
+
 def _season(
     rows: list[EngagementRow], *, truncated: bool = False, stopped: str | None = None
 ) -> SeasonResult:

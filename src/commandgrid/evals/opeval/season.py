@@ -277,7 +277,7 @@ class EngagementRow:
     cost_usd_micro: int
     over_cap_actual: int
     max_prompt_tokens: int
-    #: 후보 진영의 결정 수와 그중 폴백(하네스 안전망) 결정 수 — G-12의 입력(#19).
+    #: 후보 진영의 집계 대상 결정 수(워밍업·절단 제외)와 그중 폴백 결정 수 — G-12의 입력(#19).
     entrant_decisions: int
     entrant_fallback_decisions: int
     #: 후보 진영이 모델을 부른 횟수와 `no_tier_fits`로 못 부른 횟수 — 기록·검토 플래그용(#19).
@@ -1010,9 +1010,24 @@ def _credit_rows(text: str) -> list[Mapping[str, Any]]:
     return rows
 
 
+def _counted(row: Mapping[str, Any]) -> bool:
+    """집계 대상 행인가 — 워밍업·절단 행은 뺀다(`harness/credit.py`의 `eval_eligible` 기준, #28)."""
+    tick = row.get("tick")
+    return (
+        isinstance(tick, int)
+        and tick >= WARMUP_TICKS
+        and not bool(row.get("truncated_short"))
+        and not bool(row.get("truncated_long"))
+    )
+
+
 def decision_counts(text: str) -> tuple[int, int]:
-    """`credit.{SIDE}.jsonl` 본문 → (결정 수, 폴백 결정 수). G-12의 입력(#19)."""
-    rows = _credit_rows(text)
+    """`credit.{SIDE}.jsonl` 본문 → (집계 대상 결정 수, 그중 폴백 결정 수). G-12의 입력(#19).
+
+    분모는 `credit_mean`과 같은 기준이다 — 워밍업·절단 행은 뺀다. 폴백 행은 **분자에 들어가므로**
+    뺄 수 없다(그것이 G-12가 재는 값이다).
+    """
+    rows = [row for row in _credit_rows(text) if _counted(row)]
     return len(rows), sum(1 for row in rows if bool(row.get("fallback")))
 
 
@@ -1026,15 +1041,7 @@ def credit_mean(text: str) -> int | None:
     values: list[int] = []
     for row in _credit_rows(text):
         value = row.get("credit_milli")
-        tick = row.get("tick")
-        if (
-            not isinstance(value, int)
-            or not isinstance(tick, int)
-            or tick < WARMUP_TICKS
-            or bool(row.get("truncated_short"))
-            or bool(row.get("truncated_long"))
-            or bool(row.get("fallback"))
-        ):
+        if not isinstance(value, int) or not _counted(row) or bool(row.get("fallback")):
             continue
         values.append(value)
     if not values:

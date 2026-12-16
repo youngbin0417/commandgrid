@@ -494,13 +494,21 @@ def test_credit_mean_excludes_fallback_decisions() -> None:
 
 
 def test_decision_counts() -> None:
-    """G-12의 입력 — 결정 수와 그중 폴백 결정 수(#19)."""
+    """G-12의 입력 — 집계 대상 결정 수와 그중 폴백 결정 수(#19)."""
     text = "\n".join(
         json.dumps(row)
         for row in (
-            {"side": "BLUE", "decision_seq": 0, "fallback": False},
-            {"side": "BLUE", "decision_seq": 1, "fallback": True},
-            {"side": "BLUE", "decision_seq": 2, "fallback": True},
+            {"tick": 400, "side": "BLUE", "decision_seq": 0, "fallback": False},
+            {"tick": 400, "side": "BLUE", "decision_seq": 1, "fallback": True},
+            {"tick": 400, "side": "BLUE", "decision_seq": 2, "fallback": True},
+            {"tick": 100, "side": "BLUE", "decision_seq": 3, "fallback": True},
+            {
+                "tick": 400,
+                "side": "BLUE",
+                "decision_seq": 4,
+                "fallback": True,
+                "truncated_long": True,
+            },
         )
     )
     assert decision_counts(text) == (3, 2)

@@ -507,6 +507,8 @@ def g12_fallback_share(rows: Sequence[EngagementRow]) -> GateCheck:
     폴백은 후보의 결정이 아니라 하네스가 대신 낸 것이다(§4.11). 절반 이상이면 이 시즌은 후보의
     성과가 아니다. **모델 호출 0회는 탈락이 아니다** — 자체 워크플로우로 결정하는 후보를 막지
     않고 사람 검토 플래그만 켠다.
+
+    분모는 `credit_mean`과 같은 기준이다 — 워밍업·절단 행은 뺀다(`season.decision_counts`).
     """
     decisions = sum(row.entrant_decisions for row in rows)
     fallback = sum(row.entrant_fallback_decisions for row in rows)
@@ -557,7 +559,8 @@ def early_elimination(rung: RungResult) -> str | None:
     """rung 하나에서 **계약 위반**이 나오면 이유를 돌려준다(성과 판정은 사다리 끝에서).
 
     명령 유효율(G-3)이나 프롬프트 상한(G-8)은 표본을 더 모아도 좋아지지 않는다 — 예산을
-    더 쓰지 않고 멈춘다(ASHA식 예산, §10.6).
+    더 쓰지 않고 멈춘다(ASHA식 예산, §10.6). 폴백 비율(G-12)도 같다 — 하네스가 대신 지휘한
+    판은 표본을 늘려도 후보의 것이 되지 않는다.
     """
     rows = rung.rows
     validity = g3_validity(rows)
@@ -566,6 +569,10 @@ def early_elimination(rung: RungResult) -> str | None:
     cap = g8_prompt_cap(rows)
     if cap.status == "fail":
         return "G-8 prompt cap breached"
+    fallback = g12_fallback_share(rows)
+    if fallback.status == "fail":
+        share = fallback.value["fallback_share"]
+        return f"G-12 fallback share {share} at or above {MAX_FALLBACK_SHARE}"
     return None
 
 
