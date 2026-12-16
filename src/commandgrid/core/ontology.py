@@ -417,11 +417,19 @@ class OntologyCatalog(BaseModel):
 
         경기 내 불변이므로 캐시 히트율을 깎지 않는다(§3.7). 모델이 `WRONG_PLATFORM`·
         `OUT_OF_RANGE`를 내지 않도록 능력·사거리·제약을 먼저 보여 준다.
+
+        **토큰 상한 165**(설계 §7.1·§7.3 L0). v0.1 요약은 344토큰이었다 — 병종마다 `power`(엔진
+        판정용, 명령 정당성과 무관)를 적고, 무기 7종을 한 줄씩 나열하고, 상성을 무기 id로 적었기
+        때문이다. 지금은 중복을 접는다.
+
+        - 병종 1행: 사거리(직사·간접)·센서·능력. `power`는 뺀다.
+        - 무기 표 → **능력→표적 영역 1줄** + **상성 1줄**(무기 id가 아니라 능력 이름으로 —
+          모델은 무기를 고르지 않고 능력을 쓴다).
+        - 지형은 기본값(100%)이 아닌 보정만, MSR 복구·함포는 한 줄.
         """
         lines: list[str] = [
-            f"CATALOG {self.catalog_id} (hash {self.catalog_hash()[:12]})"
-            " — authoritative for legality",
-            "UNIT TYPES (fire ranges in sectors; omitted = no such capability)",
+            f"CATALOG {self.catalog_id} (hash {self.catalog_hash()[:12]})",
+            "UNIT TYPES: range in sectors; missing = cannot",
         ]
         redundant = {"DIRECT_FIRE", "INDIRECT_FIRE", "SPOTTER"}
         for unit in self.unit_types:
@@ -433,7 +441,6 @@ class OntologyCatalog(BaseModel):
             if indirect:
                 stats.append(f"indirect {indirect}")
             stats.append(f"sensor {unit.sensor_range_sectors}")
-            stats.append(f"power {unit.base_power}")
             abilities: list[str] = []
             for capability in unit.capabilities:
                 if capability in redundant:
@@ -444,41 +451,76 @@ class OntologyCatalog(BaseModel):
                     abilities.append(capability)
             row = f"- {unit.unit_type}: {', '.join(stats)}"
             if abilities:
-                row += f"; abilities {', '.join(abilities)}"
+                row += f"; {', '.join(abilities)}"
             lines.append(row)
-        lines.append("WEAPONS (target domain, range, ammo per shot, granted capability)")
-        for weapon in self.weapons:
-            lines.append(
-                f"- {weapon.weapon_id}: {'/'.join(weapon.targets)} within "
-                f"{weapon.range_sectors}, ammo {weapon.ammo_cost}, {weapon.capability}"
-            )
-        counters = [
-            f"- {row.subject} counters {row.object}"
-            for row in self.relations()
-            if row.predicate == "COUNTERS"
-        ]
+        targets = self._target_line()
+        if targets:
+            lines.append(targets)
+        counters = self._counter_line()
         if counters:
-            lines.append("COUNTERS")
-            lines.extend(counters)
-        lines.append("TERRAIN MODIFIERS (not listed = 100%)")
+            lines.append(counters)
+        terrain = self._terrain_line()
+        if terrain:
+            lines.append(terrain)
+        lines.append(
+            f"MSR_REPAIR: ENGINEER within {self.msr_repair.engineer_radius_sectors} adds "
+            f"{self.msr_repair.bonus_per_tick}/tick"
+        )
+        lines.append(f"NAVAL: gunfire x<={self.naval.gunline_x + self.naval_range()} H_HOUR")
+        return "\n".join(lines)
+
+    def _target_line(self) -> str:
+        """무기 표 → `능력->표적 영역` 한 줄. 같은 영역을 쓰는 능력은 `/`로 묶는다."""
+        domains: dict[str, list[str]] = {}
+        for weapon in self.weapons:
+            domains.setdefault(weapon.capability, [])
+            for target in weapon.targets:
+                if target not in domains[weapon.capability]:
+                    domains[weapon.capability].append(target)
+        grouped: dict[tuple[str, ...], list[str]] = {}
+        for capability in sorted(domains):
+            grouped.setdefault(tuple(domains[capability]), []).append(capability)
+        parts = [
+            f"{'/'.join(_short(cap) for cap in caps)}->{'/'.join(area)}"
+            for area, caps in grouped.items()
+            if area
+        ]
+        return "TARGETS: " + ", ".join(parts) if parts else ""
+
+    def _counter_line(self) -> str:
+        """상성 1줄. 무기 id를 능력 이름으로 바꿔 적는다 — 모델은 능력만 고른다."""
+        capability_of = {weapon.weapon_id: weapon.capability for weapon in self.weapons}
+        countered: dict[str, list[str]] = {}
+        for row in self.relations():
+            if row.predicate != "COUNTERS":
+                continue
+            capability = _short(capability_of.get(row.subject, row.subject))
+            countered.setdefault(row.object, [])
+            if capability not in countered[row.object]:
+                countered[row.object].append(capability)
+        parts = [f"COUNTERS {obj}: {'/'.join(caps)}" for obj, caps in countered.items()]
+        return "; ".join(parts)
+
+    def _terrain_line(self) -> str:
+        """지형 보정 1줄 — 기본값(100%)이 아닌 것만. 없으면 빈 문자열(줄을 만들지 않는다)."""
+        parts: list[str] = []
         for modifier in self.terrain_modifiers:
             if modifier.range_milli == 1000 and modifier.effectiveness_milli == 1000:
                 continue
-            lines.append(
-                f"- {modifier.terrain}: {modifier.capability} range "
-                f"{modifier.range_milli // 10}%, effectiveness "
-                f"{modifier.effectiveness_milli // 10}%"
-            )
-        lines.append(
-            f"MSR REPAIR: a live, linked ENGINEER within "
-            f"{self.msr_repair.engineer_radius_sectors} sectors of the MSR adds "
-            f"{self.msr_repair.bonus_per_tick}/tick to interdiction decay"
-        )
-        lines.append(
-            f"NAVAL: gunfire covers x <= {self.naval.gunline_x + self.naval_range()}"
-            " (gunline + range), H_HOUR only"
-        )
-        return "\n".join(lines)
+            detail = f"{modifier.terrain} {modifier.capability}"
+            if modifier.range_milli != 1000:
+                detail += f" range {modifier.range_milli // 10}%"
+            detail += f" effect {modifier.effectiveness_milli // 10}%"
+            parts.append(detail)
+        return f"TERRAIN: {', '.join(parts)} (else 100%)" if parts else ""
+
+
+def _short(capability: str) -> str:
+    """능력 이름을 요약용으로 줄인다 — `DIRECT_FIRE`→`DIRECT`, `AIR_DEFENSE`는 그대로.
+
+    `_FIRE` 접미사만 떼는 규칙 하나뿐이다(새 능력이 와도 규칙이 늘지 않는다).
+    """
+    return capability.removesuffix("_FIRE")
 
 
 def unit_power_of(strength: int, morale: int, suppression: int, base_power: int) -> int:

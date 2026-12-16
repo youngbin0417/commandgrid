@@ -22,13 +22,19 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from ..core.agents import AgentAdapter, AsyncAgentAdapter
+from ..core.agents import AgentAdapter, AsyncAgentAdapter, PreparedPrompt, PromptAwareAdapter
 from ..core.ids import TICK_MS, Side
 from ..core.orders import Order
 from ..core.snapshot import FogOfWarSnapshot, Role, build_snapshot
 from ..core.world import WorldState
 from .budget import BudgetTracker
 from .fallback import FALLBACK_STREAK_THRESHOLD, FallbackReason, fallback_orders
+from .prompt_budget import (
+    PROMPT_CAP_TOKENS,
+    PromptPlan,
+    PromptTelemetry,
+    assemble,
+)
 
 Agent = AgentAdapter | AsyncAgentAdapter
 SchedulerMode = Literal["inline", "threaded"]
@@ -165,6 +171,7 @@ class AgentScheduler:
         mode: SchedulerMode = "inline",
         tracker: BudgetTracker | None = None,
         max_workers: int | None = None,
+        prompt_cap_tokens: int = PROMPT_CAP_TOKENS,
     ) -> None:
         self._slots: tuple[AgentSlot, ...] = tuple(
             sorted(
@@ -190,6 +197,10 @@ class AgentScheduler:
         self._failure_streak: dict[str, int] = {}
         self._fallback_by_seat: dict[str, int] = {}
         self._fallback_reasons: dict[str, int] = {}
+        #: 프롬프트 상한(§7.1). 설정으로 낮출 수만 있다 — 2,200을 넘길 수는 없다(G-1).
+        self._prompt_cap = prompt_cap_tokens
+        #: 프롬프트 예산 계상(§7.4). `metrics.prompt_budget`으로 나간다.
+        self._prompt = PromptTelemetry()
 
     @property
     def mode(self) -> SchedulerMode:
@@ -206,6 +217,15 @@ class AgentScheduler:
     @property
     def calls_by_seat(self) -> dict[str, int]:
         return dict(sorted(self._calls_by_seat.items()))
+
+    @property
+    def prompt_telemetry(self) -> PromptTelemetry:
+        """프롬프트 예산 계상기 — 러너가 `metrics.prompt_budget`으로 옮긴다."""
+        return self._prompt
+
+    @property
+    def prompt_cap_tokens(self) -> int:
+        return self._prompt_cap
 
     @property
     def fallback_summary(self) -> dict[str, object]:
@@ -229,10 +249,21 @@ class AgentScheduler:
                 immediate.append(self._skip(slot, world, blocked))
                 continue
             snapshot = slot.snapshot(world)
-            if self._executor is None:
-                immediate.append(self._run_inline(slot, snapshot))
+            plan = self._plan_prompt(slot, snapshot)
+            if plan is not None and plan.skipped:
+                # L4 — 상한을 넘긴 채로는 부르지 않는다(N-26). 폴백 좌석은 결정론으로 지휘를 잇는다.
+                self._prompt.note(plan, executed=False)
+                immediate.append(
+                    self._skip(slot, world, plan.budget.reason or "", snapshot=snapshot)
+                )
                 continue
-            future = self._executor.submit(_call_adapter, slot.agent, snapshot)
+            if self._executor is None:
+                immediate.append(self._run_inline(slot, snapshot, plan))
+                continue
+            if plan is not None:
+                # 스레드에 던지는 순간이 곧 "모델을 부른" 순간이다(결과 회수는 다음 틱).
+                self._prompt.note(plan, executed=True)
+            future = self._executor.submit(_call_adapter, slot.agent, snapshot, plan)
             self._pending.append(
                 _Pending(
                     slot=slot,
@@ -303,19 +334,48 @@ class AgentScheduler:
             self._executor.shutdown(wait=False, cancel_futures=True)
             self._executor = None
 
-    def _skip(self, slot: AgentSlot, world: WorldState, reason: str) -> Decision:
-        """예산 소진 — 모델을 부르지 않는다. 폴백 좌석은 무료·결정론 주문으로 지휘를 잇는다."""
+    def _plan_prompt(self, slot: AgentSlot, snapshot: FogOfWarSnapshot) -> PromptPlan | None:
+        """이 관측의 프롬프트를 조립하고 상한을 강제한다(§7). 규칙 엔진(룰봇)은 대상이 아니다.
+
+        어댑터가 섹션을 드러내면(`PromptAwareAdapter`) 조립·추정·절삭을 여기서 하고, 그 바이트를
+        `PreparedPrompt`로 돌려준다 — 어댑터가 따로 조립하면 "잰 것"과 "보낸 것"이 갈라진다.
+        """
+        agent = slot.agent
+        if not isinstance(agent, PromptAwareAdapter):
+            return None
+        sections = agent.prompt_sections(snapshot)
+        return assemble(
+            sections=sections,
+            payload=snapshot.payload(),
+            build_prefix=lambda drop: agent.static_prefix(snapshot, drop=drop),
+            cap_tokens=self._prompt_cap,
+        )
+
+    def _skip(
+        self,
+        slot: AgentSlot,
+        world: WorldState,
+        reason: str,
+        *,
+        snapshot: FogOfWarSnapshot | None = None,
+    ) -> Decision:
+        """모델을 부르지 않는다(예산 소진·프롬프트 상한 초과).
+
+        폴백 좌석은 무료·결정론 주문으로 지휘를 잇는다 — 건너뛴 호출은 모델 결정으로 세지 않는다
+        (§4.11·§7.4).
+        """
+        view = snapshot if snapshot is not None else slot.snapshot(world)
         orders: tuple[Order, ...] = ()
         fallback = False
         if slot.fallback:
-            orders = self._fallback(slot, slot.snapshot(world), "budget_exhausted")
+            orders = self._fallback(slot, view, _fallback_reason(reason))
             fallback = bool(orders)
         return Decision(
             agent_id=slot.agent_id,
             side=slot.side,
             role=slot.role,
             formation_id=slot.formation_id,
-            snapshot_tick=world.tick,
+            snapshot_tick=view.tick,
             orders=orders,
             status="SKIPPED",
             latency_ms=0,
@@ -324,10 +384,14 @@ class AgentScheduler:
             fallback=fallback,
         )
 
-    def _run_inline(self, slot: AgentSlot, snapshot: FogOfWarSnapshot) -> Decision:
+    def _run_inline(
+        self, slot: AgentSlot, snapshot: FogOfWarSnapshot, plan: PromptPlan | None = None
+    ) -> Decision:
         started = time.perf_counter()
+        if plan is not None:
+            self._prompt.note(plan, executed=True)
         try:
-            orders = _call_adapter(slot.agent, snapshot)
+            orders = _call_adapter(slot.agent, snapshot, plan)
         except TimeoutError:
             latency_ms = _elapsed_ms(started)
             self._note_call(slot)
@@ -463,9 +527,22 @@ class AgentScheduler:
         )
 
 
-def _call_adapter(agent: Agent, snapshot: FogOfWarSnapshot) -> list[Order]:
-    """동기·비동기 어댑터 모두 지금 스레드 안에서 끝까지 돌린다."""
-    result = cast("list[Order] | Awaitable[list[Order]]", agent.observe(snapshot))
+def _call_adapter(
+    agent: Agent, snapshot: FogOfWarSnapshot, plan: PromptPlan | None = None
+) -> list[Order]:
+    """동기·비동기 어댑터 모두 지금 스레드 안에서 끝까지 돌린다.
+
+    `plan`이 있으면 하네스가 예산을 맞춘 바이트를 `PreparedPrompt`로 넘긴다 —
+    어댑터는 그대로 보낸다.
+    """
+    result: list[Order] | Awaitable[list[Order]]
+    if plan is None:
+        result = agent.observe(snapshot)
+    else:
+        prepared = cast("PromptAwareAdapter", agent)
+        result = prepared.observe(
+            snapshot, prompt=PreparedPrompt(prefix=plan.prefix, payload=plan.payload)
+        )
     if inspect.isawaitable(result):
         return asyncio.run(_await_orders(result))
     return result
@@ -498,6 +575,11 @@ async def _await_orders(awaitable: Awaitable[list[Order]]) -> list[Order]:
 
 def _elapsed_ms(started: float) -> int:
     return max(0, int((time.perf_counter() - started) * 1000))
+
+
+def _fallback_reason(reason: str) -> FallbackReason:
+    """건너뛰기 사유 → 폴백 사유. 상한 초과는 `prompt_over_cap`, 나머지는 예산 소진이다."""
+    return "prompt_over_cap" if reason == "prompt_over_cap" else "budget_exhausted"
 
 
 def _error_text(exc: BaseException) -> str:

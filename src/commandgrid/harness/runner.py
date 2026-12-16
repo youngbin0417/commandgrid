@@ -34,6 +34,8 @@ from ..scenarios import build_beachhead_scenario, build_ridge_defense_scenario
 from .artifacts import HASH_INTERVAL_TICKS, ArtifactStore, render_report
 from .budget import SIDES, BudgetTracker, PriceCard
 from .clock import MAX_SPEED, TickClock
+from .prompt_budget import PROMPT_CAP_TOKENS
+from .prompt_budget import aggregate as aggregate_prompt_tokens
 from .router import DeliveryQueue, OrderRouter, RoutedOrder
 from .scheduler import AgentScheduler, AgentSlot, Decision, SchedulerMode
 from .seat import (
@@ -212,6 +214,9 @@ class MatchConfig(BaseModel):
     scheduler_mode: SchedulerMode = "inline"
     #: 좌석 모드(N-27). 기본은 진영당 하나의 C2 좌석이고, `legacy`는 3좌석 **옵트인 대조군**이다.
     seat_mode: SeatMode = DEFAULT_SEAT_MODE
+    #: 프롬프트 하드 상한(§7.1). 2,200이 계약이고, 설정으로는 **낮출 수만 있다**(G-1) —
+    #: 상한을 올려 초과를 통과시키는 길은 없다(N-26).
+    prompt_cap_tokens: int = Field(default=PROMPT_CAP_TOKENS, ge=1, le=PROMPT_CAP_TOKENS)
     sides: dict[Side, SideSpec] = Field(default_factory=_default_sides)
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     server: ServerSpec = Field(default_factory=ServerSpec)
@@ -237,6 +242,7 @@ class MatchConfig(BaseModel):
             pacing_ms=match.get("pacing_ms", TICK_MS),
             scheduler_mode=match.get("scheduler_mode", "inline"),
             seat_mode=match.get("seat_mode", DEFAULT_SEAT_MODE),
+            prompt_cap_tokens=match.get("prompt_cap_tokens", PROMPT_CAP_TOKENS),
             sides=sides,
             budget=BudgetSpec.model_validate(data.get("budget", {})),
             server=ServerSpec.model_validate(data.get("server", {})),
@@ -585,7 +591,10 @@ class MatchRunner:
                 "small pacing_ms (for example --pacing-ms 20) and --ticks to bound the run."
             )
         self._scheduler = AgentScheduler(
-            self._build_slots(), mode=self.scheduler_mode, tracker=self.tracker
+            self._build_slots(),
+            mode=self.scheduler_mode,
+            tracker=self.tracker,
+            prompt_cap_tokens=config.prompt_cap_tokens,
         )
         self._artifacts: ArtifactStore | None = None
         if config.record:
@@ -878,6 +887,8 @@ class MatchRunner:
                 #: 좌석 계약과 실측 호출 수(N-27·설계 §4.9). cadence x 길이가 곧 호출 수다.
                 "seats": self.seat_metrics(),
                 "fallback": self._scheduler.fallback_summary,
+                #: 프롬프트 예산(§7.4) — 호출 수·절삭·초과 계상 + 추정 토큰 분포.
+                "prompt_budget": self.prompt_metrics(),
                 "decision_latency_ms": {
                     side: {
                         "p50": round(percentile(self._decision_latency[side], 50), 1),
@@ -896,6 +907,20 @@ class MatchRunner:
             }
 
     # ---------- 내부 ----------
+
+    def prompt_metrics(self) -> dict[str, Any]:
+        """`metrics.prompt_budget` — 예산 계상과 추정 토큰 분포(§7.4).
+
+        `skipped`는 **모델을 부르지 않은 관측 수**다(`prompt_over_cap`).
+        `order_validity`의 분자·분모에 넣지 않는다 — 부르지 않은 호출을 지킨 것으로 세지 않는다.
+        """
+        summary = self._scheduler.prompt_telemetry.summary()
+        estimates = summary.pop("estimates")
+        return {
+            **summary,
+            "cap_tokens": self.config.prompt_cap_tokens,
+            "estimated_tokens": aggregate_prompt_tokens(estimates),
+        }
 
     def seat_metrics(self) -> dict[str, Any]:
         """좌석 계약 + 좌석별 실측 호출 수.

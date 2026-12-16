@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from commandgrid.server.app import create_app
-from conftest import StubOpenAI, chat_completion
+from conftest import StubOpenAI, chat_completion, first_unit_id
 
 
 @pytest.fixture
@@ -26,10 +26,9 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 def _reply_for_request(request: dict[str, Any]) -> dict[str, Any]:
     payload = json.loads(request["messages"][1]["content"])
-    units = payload.get("own_units") or []
-    if not units:
+    unit_id = first_unit_id(payload)
+    if unit_id is None:
         return chat_completion('{"orders": []}')
-    unit_id = units[0]["unit_id"]
     return chat_completion(
         json.dumps({"orders": [{"kind": "move", "unit_id": unit_id, "to": {"x": 10, "y": 8}}]})
     )

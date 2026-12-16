@@ -21,6 +21,33 @@ Role = Literal["COMMANDER", "BATTALION", "SORTIE"]
 #: 기본 매치의 좌석 스펙(§4.1). 좌석 스펙 오버라이드가 없을 때 쓰는 값이다.
 DEFAULT_VALID_TICKS: dict[Role, int] = {"COMMANDER": 150, "BATTALION": 10, "SORTIE": 10}
 CONTACT_MEMORY_TICKS: int = 900
+#: 유닛 행의 열 순서(설계 §7.3 L1d). payload는 **열 지향**이다 — 필드 이름이 행마다
+#: 반복되지 않는다. `unit_id`가 첫 열이라는 것이 계약이고, 빠진 열은 `"fields"` 목록에 없다.
+UNIT_ROW_FIELDS: tuple[str, ...] = (
+    "unit_id",
+    "name",
+    "kind",
+    "sector",
+    "strength",
+    "morale",
+    "ammo",
+    "fuel",
+    "suppression",
+    "posture",
+    "task",
+    "comms",
+    "formation_id",
+    "waypoint",
+)
+
+
+def estimate_tokens(text: str) -> int:
+    """프롬프트 토큰 추정 — `ceil(utf8_bytes / 4)`(설계 §7.2).
+
+    문자 수로 세면 한국어가 과소평가된다(UTF-8에서 한글은 1자 = 3바이트). 추정과 상한 판정은
+    **한 곳**(`harness/prompt_budget.py`)만 하고, 이 함수가 그 식의 유일한 정의다.
+    """
+    return -(-len(text.encode()) // 4)
 
 
 class UnitView(BaseModel):
@@ -146,15 +173,94 @@ class FogOfWarSnapshot(BaseModel):
     baked: SkipValidation[BakedOntology | None] = Field(default=None, exclude=True, repr=False)
 
     def payload(self) -> str:
-        """프롬프트에 그대로 넣는 압축 JSON. snapshot_id는 빼서 캐시 키를 안정시킨다."""
-        data = self.model_dump(mode="json", exclude={"snapshot_id"})
-        return json.dumps(data, sort_keys=True, separators=(",", ":"))
+        """프롬프트에 그대로 넣는 압축 JSON. snapshot_id는 빼서 캐시 키를 안정시킨다.
+
+        설계 §7.3의 **L1a·L1c·L1d를 조립 시점에 이미 적용**한다(항상 켜짐, 순수 함수).
+
+        - **L1a**: `air.own_airspace`의 셀 나열 → 같은 통제의 연속 셀을 **직사각형 런**
+          `[x0, y0, x1, y1, control]`으로 접는다. 정보 손실 0(50셀 = 사각형 1개).
+        - **L1c**: `{x, y}` 섹터 → `[x, y]` (모든 섹터, 어느 깊이에서든).
+        - **L1d**: 유닛 행을 **열 지향 표**로 낸다(`{"fields": [...], "rows": [[...]]}`) —
+          필드 이름을 행마다 반복하지 않는다. 열 순서는 `UNIT_ROW_FIELDS`다.
+
+        경기 중 같은 세계 → 같은 바이트다(캐시·digest·결정론의 전제).
+        """
+        data = self.model_dump(mode="json", exclude={"snapshot_id", "own_units"})
+        data["own_units"] = _unit_table(self.own_units)
+        air = data.get("air")
+        if isinstance(air, dict):
+            air["own_airspace"] = _air_rect_runs(self.air.own_airspace)
+        return json.dumps(_compact(data), sort_keys=True, separators=(",", ":"))
 
     def digest(self) -> str:
         return hashlib.blake2b(self.payload().encode(), digest_size=8).hexdigest()
 
     def token_estimate(self) -> int:
-        return len(self.payload()) // 4
+        return estimate_tokens(self.payload())
+
+
+def _compact(value: object) -> object:
+    """L1c — `{x, y}` 섹터를 `[x, y]`로 접는다. 그 모양의 딕셔너리는 섹터뿐이다.
+
+    키 순서는 호출자가 이미 고정했고(`sort_keys=True`), 이 함수는 모양만 바꾼다.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"x", "y"}:
+            return [value["x"], value["y"]]
+        return {key: _compact(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_compact(item) for item in value]
+    return value
+
+
+def _unit_table(units: tuple[UnitView, ...]) -> dict[str, object]:
+    """L1d — 유닛 행을 열 지향 표로. 열 순서는 `UNIT_ROW_FIELDS`, 값은 `model_dump`와 같은 JSON 값.
+
+    모든 행이 같은 `formation_id`를 가지면 그 열은 **표 머리에서 한 번**만 말한다(행마다 15자를
+    반복하지 않는다). 제대가 둘 이상인 COP에서는 열이 그대로 남는다.
+    """
+    fields = list(UNIT_ROW_FIELDS)
+    dumped = [unit.model_dump(mode="json") for unit in units]
+    formations = {row["formation_id"] for row in dumped}
+    if len(formations) == 1 and "formation_id" in fields:
+        fields.remove("formation_id")
+    table: dict[str, object] = {
+        "fields": fields,
+        "rows": [[row[field] for field in fields] for row in dumped],
+    }
+    if len(formations) == 1 and dumped:
+        # 빠진 열의 값은 표 머리에 한 번 적는다 — 정보 손실 0.
+        table["formation_id"] = next(iter(formations))
+    return table
+
+
+def _air_rect_runs(cells: tuple[tuple[Sector, AirControl], ...]) -> list[list[object]]:
+    """L1a — 같은 통제의 연속 셀을 직사각형 런으로 접는다(§7.3).
+
+    결정론: 앵커는 `(y, x)` 오름차순으로 고르고, x로 먼저 늘린 뒤 그 폭 전체가 같은 통제인 동안
+    y로 늘린다. 같은 셀 집합이면 언제나 같은 런 목록이 나온다.
+    """
+    grid = {(sector.x, sector.y): control for sector, control in cells}
+    used: set[tuple[int, int]] = set()
+    runs: list[list[object]] = []
+    for x0, y0 in sorted(grid, key=lambda point: (point[1], point[0])):
+        if (x0, y0) in used:
+            continue
+        control = grid[(x0, y0)]
+        x1 = x0
+        while (x1 + 1, y0) in grid and grid[(x1 + 1, y0)] == control and (x1 + 1, y0) not in used:
+            x1 += 1
+        y1 = y0
+        while all(
+            (x, y1 + 1) in grid and grid[(x, y1 + 1)] == control and (x, y1 + 1) not in used
+            for x in range(x0, x1 + 1)
+        ):
+            y1 += 1
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                used.add((x, y))
+        runs.append([x0, y0, x1, y1, control])
+    return runs
 
 
 def _visible_by_ground(
