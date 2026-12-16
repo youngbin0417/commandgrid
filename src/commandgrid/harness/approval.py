@@ -98,7 +98,6 @@ DEFAULT_TIMEOUT_TICKS: Final[int] = 60
 TERMINAL_EVENTS: Final[frozenset[str]] = frozenset({"approved", "modified", "rejected", "expired"})
 
 
-
 class ApprovalSpec(BaseModel):
     """`match.toml`의 `[approval]` (설계 부록 A bundle `[approval]`의 하네스 몫).
 
