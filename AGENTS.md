@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-16 (P4-6 — COA 봉투 `agents/league/coa.py`·승인 큐 `harness/approval.py`·A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) → **P4-6 완료**(COA 봉투·근거 참조 무결성·ROE 트리거 강제·승인 큐 A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`·`approval_pending` 실연결) |
+| 최종 갱신 | 2026-12-16 (P4-7 — 리플렉터 `evals/opeval/reflector.py`: 실패 분류 17종·제안 17종·섹션 상한 강제) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) → **P4-6 완료**(COA 봉투·근거 참조 무결성·ROE 트리거 강제·승인 큐 A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`·`approval_pending` 실연결) → **P4-7 완료**(리플렉터 `evals/opeval/reflector.py` — 진영별 투영 경로 화이트리스트·실패 분류 17종·제안 17종·`None` 상한 강제) |
 
 ---
 
@@ -174,6 +174,14 @@ projects/commandgrid/
 > 대조군의 수락 수·해시가 바뀐다(SPEC §12.10 표). COA 봉투·근거 검증·`coa.{SIDE}.jsonl` 기록은
 > 설정과 무관하게 항상 켜진다. 콘솔(P4-9)의 운영 기본값을 A-2로 뒤집는 일은 기준선 재측정과 함께
 > 별도 PR이다.
+>
+> **P4-7이 켜는 것**: **N-23**의 리플렉터 몫 — 진단(`diagnose`)과 제안(`propose`)이
+> `core/`·`scenarios/`·`data/ontology.json`·밸런스·평가 시드·신용 가중치·프롬프트 **섹션 상한**을
+> 건드리지 못한다. 상한은 `harness/prompt_budget.SECTION_CAPS`를 복제 없이 재사용하고, 모든 연산이
+> 스스로 검사해 넘으면 **`None`**을 돌려준다(절 240·절당 2패치·세대당 3패치·티어 2·출력 200·
+> `max_orders` 6..12·cadence 30/50/75·SYSTEM 750). 결정론은 import 계약으로 강제한다 —
+> `commandgrid.evals.opeval.reflector`는 `time`·`random`·`os`·`secrets`·`asyncio`·`socket`·`httpx`·
+> `openai`·`commandgrid.server`를 import하지 않는다(계약 7개).
 
 ### 2.1 비밀·로그 가드레일
 
@@ -297,6 +305,14 @@ name = "scenarios are data only"
 type = "forbidden"
 source_modules = ["commandgrid.scenarios"]
 forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server"]
+
+# N-23 — 리플렉터의 진단·제안은 결정론이다 (P4-7)
+[[tool.importlinter.contracts]]
+name = "the reflector is deterministic (no clock, randomness, env or network)"
+type = "forbidden"
+source_modules = ["commandgrid.evals.opeval.reflector"]
+forbidden_modules = ["time", "random", "os", "secrets", "asyncio", "socket", "httpx", "openai",
+                     "commandgrid.server"]
 
 # N-22 — 모멘트 라우터는 순수 함수다 (P4-4)
 [[tool.importlinter.contracts]]

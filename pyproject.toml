@@ -114,6 +114,23 @@ type = "forbidden"
 source_modules = ["commandgrid.scenarios"]
 forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server"]
 
+# N-23 — 리플렉터의 진단·제안은 결정론이다 (P4-7)
+[[tool.importlinter.contracts]]
+name = "the reflector is deterministic (no clock, randomness, env or network)"
+type = "forbidden"
+source_modules = ["commandgrid.evals.opeval.reflector"]
+forbidden_modules = [
+    "time",
+    "random",
+    "os",
+    "secrets",
+    "asyncio",
+    "socket",
+    "httpx",
+    "openai",
+    "commandgrid.server",
+]
+
 [[tool.importlinter.contracts]]
 name = "the moment router is a pure function (no clock, randomness, env or network)"
 type = "forbidden"

@@ -70,6 +70,7 @@ RUNTIME_MODULES = frozenset(
         "commandgrid/evals/pilot.py",
         "commandgrid/evals/report.py",
         "commandgrid/evals/runner.py",
+        "commandgrid/evals/opeval/reflector.py",
         "commandgrid/server/app.py",
         "commandgrid/server/human_api.py",
         "commandgrid/server/map_api.py",
