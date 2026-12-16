@@ -220,6 +220,16 @@ def verify_replay(store: ArtifactStore) -> ReplayVerification:
     entries = timeline.hash_entries
     final_tick = timeline.final_tick
     final_hash = timeline.final_hash
+    if not entries and final_hash is None:
+        return ReplayVerification(
+            ok=False,
+            checked_hashes=0,
+            ticks=world.tick,
+            first_mismatch_tick=None,
+            expected=None,
+            actual=None,
+            reason="no recorded hashes to verify",
+        )
 
     checked = 0
     for tick in range(final_tick):
@@ -256,6 +266,17 @@ def verify_replay(store: ArtifactStore) -> ReplayVerification:
                 actual=actual,
                 reason="final state hash mismatch",
             )
+
+    if checked == 0:
+        return ReplayVerification(
+            ok=False,
+            checked_hashes=0,
+            ticks=world.tick,
+            first_mismatch_tick=None,
+            expected=None,
+            actual=None,
+            reason="no recorded hashes to verify",
+        )
 
     return ReplayVerification(
         ok=True,

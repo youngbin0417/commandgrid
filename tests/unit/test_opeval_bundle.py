@@ -177,12 +177,42 @@ def test_generation_names_and_pointer(tmp_path: Path) -> None:
         "bundle_id": "blue-anvil",
         "generation": 0,
         "generation_name": "g000",
-        "bundle_hash": "x",
+        "bundle_hash": load_bundle(generations_dir(root) / "g000").bundle_hash,
         "history": [],
     }
     (root / "pointer.json").write_text(json.dumps(pointer), encoding="utf-8")
     assert current_generation(root) == parse_generation("g000")
     assert resolve_bundle(tmp_path / "agents", "blue-anvil").generation == 0
+
+
+@pytest.mark.parametrize("target", ["playbook.md", "bundle.toml"])
+def test_resolve_bundle_rejects_tampered_bundle_after_promotion(
+    tmp_path: Path, target: str
+) -> None:
+    """포인터의 bundle_hash와 실제 번들 해시가 다르면 해석을 거부한다(#34)."""
+    root = copy_bundle(tmp_path).parent.parent
+    bundle = load_bundle(generations_dir(root) / "g000")
+    pointer = {
+        "schema": "pointer-v1",
+        "bundle_id": "blue-anvil",
+        "generation": 0,
+        "generation_name": "g000",
+        "bundle_hash": bundle.bundle_hash,
+        "history": [],
+    }
+    (root / "pointer.json").write_text(json.dumps(pointer), encoding="utf-8")
+    assert resolve_bundle(tmp_path / "agents", "blue-anvil").bundle_hash == bundle.bundle_hash
+
+    path = generations_dir(root) / "g000" / target
+    text = path.read_text(encoding="utf-8")
+    if target == "bundle.toml":
+        text = text.replace("cadence_ticks = 50", "cadence_ticks = 51", 1)
+    else:
+        text += "\nKeep the ridge.\n"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(BundleError, match="bundle_hash"):
+        resolve_bundle(tmp_path / "agents", "blue-anvil")
 
 
 def test_bundle_context_matches_manifest() -> None:

@@ -294,6 +294,13 @@ def event_message(event: Any) -> dict[str, Any]:
     }
 
 
+def _event_visible(event: Any, *, side: Side, view: View) -> bool:
+    """`fog`는 자기 진영 이벤트와 공개(중립) 이벤트만 — 상대 이벤트는 위치·요약을 숨긴다(I-6)."""
+    if view == "spectator":
+        return True
+    return event.side is None or event.side == side
+
+
 class StreamSession:
     """연결 하나의 진행 상태. 같은 틱을 두 번 보내지 않고, 바뀐 부대만 델타로 보낸다."""
 
@@ -340,10 +347,12 @@ class StreamSession:
             ]
             if changed:
                 messages.append({"type": "delta", "tick": world.tick, "units": changed})
+        last_event_tick = self._last_event_tick
         for event in world.events:
-            if event.tick > self._last_event_tick:
-                messages.append(event_message(event))
+            if event.tick > last_event_tick:
                 self._last_event_tick = max(self._last_event_tick, event.tick)
+                if _event_visible(event, side=self._side, view=self._view):
+                    messages.append(event_message(event))
         self._units = current
         return messages
 
