@@ -58,6 +58,12 @@ ENVELOPE_FIELDS: Final[frozenset[str]] = frozenset(
 )
 #: 모델 응답의 명령은 이만큼만 살아 있다(틱).
 ORDER_LIFETIME_TICKS: Final[int] = 60
+#: COA(작전 목록) 봉투가 명령 항목에 더하는 키 — 명령 스키마 검증 전에 걷어낸다(설계 §4.3, P4-6).
+COA_ACTION_KEYS: Final[frozenset[str]] = frozenset({"ref"})
+#: COA 봉투의 키 — 어댑터가 이 모양을 보면 원문을 붙잡아 두고 `take_coa()`로 내준다(§4.12).
+COA_ENVELOPE_KEYS: Final[frozenset[str]] = frozenset(
+    {"coa_id", "intent", "actions", "rationale", "risk", "expected_moe", "approval"}
+)
 #: 한 응답에서 읽는 폐기 사유 길이 상한(로그·프롬프트에 전문을 남기지 않는다).
 PROBLEM_LIMIT: Final[int] = 160
 #: 압축 스키마 힌트 — 모델이 채울 필드만 적는다.
@@ -266,8 +272,8 @@ def _formation_of_target(snapshot: FogOfWarSnapshot, fields: Mapping[str, Any]) 
     return snapshot.formation_id
 
 
-def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
-    """응답 텍스트에서 명령 배열을 꺼낸다. 코드펜스·앞뒤 잡담·객체 래퍼를 견딘다."""
+def _json_value(text: str) -> tuple[object | None, str | None]:
+    """응답에서 첫 JSON 값(객체·배열)을 꺼낸다. 코드펜스·앞뒤 잡담을 건넌다."""
     body = text.strip()
     if not body:
         return None, "empty response"
@@ -275,17 +281,45 @@ def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
     if candidate is None:
         return None, "no JSON object in response"
     try:
-        value = json.loads(candidate)
+        return json.loads(candidate), None
     except json.JSONDecodeError as exc:
         return None, f"invalid JSON: {exc.msg}"[:PROBLEM_LIMIT]
+
+
+def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
+    """응답 텍스트에서 명령 배열을 꺼낸다. 코드펜스·앞뒤 잡담·객체 래퍼를 견딘다.
+
+    COA 봉투(`{"coa_id": …, "actions": […]}`)도 받는다 — 명령은 `actions`이고, 근거·리스크는
+    하네스가 `take_coa()`로 따로 읽는다(설계 §4.12 전환기 호환, P4-6).
+    """
+    value, problem = _json_value(text)
+    if problem is not None:
+        return None, problem
     if isinstance(value, list):
         return value, None
     if isinstance(value, dict):
-        items = value.get("orders")
-        if isinstance(items, list):
-            return items, None
-        return None, "JSON object has no 'orders' array"
+        for key in ("orders", "actions"):
+            items = value.get(key)
+            if isinstance(items, list):
+                return items, None
+        return None, "JSON object has no 'orders' or 'actions' array"
     return None, f"unexpected JSON {type(value).__name__}"
+
+
+def extract_coa(text: str) -> dict[str, Any] | None:
+    """응답이 COA 봉투면 그 객체를, 아니면 `None`을 돌려준다(설계 §4.3·§4.12, P4-6).
+
+    어댑터는 이 원문을 버리지 않고 `take_coa()`로 하네스에 내준다 — 근거·리스크·승인요구는
+    명령 배열로는 표현되지 않는다.
+    """
+    value, problem = _json_value(text)
+    if problem is not None or not isinstance(value, dict):
+        return None
+    if not COA_ENVELOPE_KEYS & set(value):
+        return None
+    if not isinstance(value.get("actions"), list):
+        return None
+    return value
 
 
 def parse_orders(
@@ -305,7 +339,11 @@ def parse_orders(
         if not isinstance(item, dict):
             problems.append(f"#{index}: not an object")
             continue
-        fields = {key: value for key, value in item.items() if key not in ENVELOPE_FIELDS}
+        fields = {
+            key: value
+            for key, value in item.items()
+            if key not in ENVELOPE_FIELDS and key not in COA_ACTION_KEYS
+        }
         payload = {**envelope_for(snapshot, role=role, index=index), **fields}
         payload["formation_id"] = _formation_of_target(snapshot, fields)
         try:
@@ -395,6 +433,9 @@ class OpenAICompatibleAdapter:
         #: 같은 어댑터가 사령관·소티 두 슬롯을 맡을 수 있다. 관측마다 소비를 큐에 쌓고
         #: 하네스가 하나씩 가져가므로, 동시 호출에서도 소비가 사라지지 않는다.
         self._usage: list[CallUsage] = []
+        #: 관측별 COA 봉투 원문(없으면 `None`). `observe` 순서대로 쌓이고 `take_coa()`가 비운다.
+        #: P4-6.
+        self._coa: list[dict[str, Any] | None] = []
         self._lock = threading.Lock()
 
     def describe(self) -> AgentDescriptor:
@@ -413,6 +454,18 @@ class OpenAICompatibleAdapter:
             if not self._usage:
                 return None
             return self._usage.pop(0)
+
+    def take_coa(self) -> dict[str, Any] | None:
+        """가장 오래된 관측의 **COA 봉투 원문**(없으면 `None`)을 넘기고 비운다.
+
+        어댑터는 명령만 돌려주는 경계 계약(`list[Order]`)을 지키므로, 근거·리스크·승인요구는
+        이 부수 통로로 하네스에 전달된다. 관측 순서대로 쌓이므로 스레드 모드에서도 짝이 맞는다.
+        하네스가 없으면 그냥 버려진다(설계 §4.12, P4-6).
+        """
+        with self._lock:
+            if not self._coa:
+                return None
+            return self._coa.pop(0)
 
     def prompt_sections(self, snapshot: FogOfWarSnapshot) -> Mapping[str, str]:
         """정적 prefix의 섹션들. 같은 `static_context_id`·진영·역할이면 같은 텍스트다(캐시).
@@ -465,6 +518,7 @@ class OpenAICompatibleAdapter:
         latency_ms = 0
         orders: list[Order] = []
         problems: list[str] = ["no response"]
+        envelope: dict[str, Any] | None = None
         for attempt in range(self.settings.retry_limit + 1):
             started = time.perf_counter()
             text, usage = await self._call(messages)
@@ -473,6 +527,7 @@ class OpenAICompatibleAdapter:
             tokens_out += usage.tokens_out
             cached_tokens += usage.cached_tokens_in
             orders, problems = parse_orders(text, snapshot=snapshot, role=snapshot.role)
+            envelope = extract_coa(text) if not problems else None
             if not problems:
                 break
             if attempt < self.settings.retry_limit:
@@ -483,6 +538,7 @@ class OpenAICompatibleAdapter:
                     {"role": "user", "content": repair_message(problems)},
                 ]
         with self._lock:
+            self._coa.append(envelope)
             self._usage.append(
                 CallUsage(
                     tokens_in=tokens_in,

@@ -14,6 +14,9 @@ runs/{match_id}/
 ├── credit.BLUE.jsonl      결정 단위 신용(설계 §9) — BLUE 투영만
 ├── credit.RED.jsonl       결정 단위 신용 — RED 투영만
 ├── routing.jsonl          결정별 라우팅·프롬프트 예산(설계 §8.6, P4-4)
+├── coa.BLUE.jsonl         결정별 COA 전문 — 의도·작전목록·근거·리스크·승인(설계 §4.3, P4-6)
+├── coa.RED.jsonl          결정별 COA — RED 투영
+├── operator.jsonl         승인·기각·수정·만료·사후 검토·통보 감사(설계 §4.5, P4-6)
 ├── result.json            승자·점수·소요 틱
 ├── metrics.json           지표 + 표본 수
 └── report.md              사람이 읽는 결과
@@ -43,6 +46,9 @@ ARTIFACT_NAMES: tuple[str, ...] = (
     "credit.BLUE.jsonl",
     "credit.RED.jsonl",
     "routing.jsonl",
+    "coa.BLUE.jsonl",
+    "coa.RED.jsonl",
+    "operator.jsonl",
     "replay/events.jsonl",
     "replay/orders.jsonl",
     "replay/locks.jsonl",
@@ -163,6 +169,26 @@ class ArtifactStore:
     def read_routing(self) -> tuple[dict[str, Any], ...]:
         """라우팅 행. 없으면 빈 튜플(라우팅 이전 아티팩트)."""
         return self._read_jsonl("routing.jsonl")
+
+    def write_coa(self, side: str, text: str) -> Path:
+        """진영별 COA 행 파일(설계 §12.1). `coa_id`가 라우팅·신용·감사 행의 조인 키다."""
+        target = self.path(f"coa.{side}.jsonl")
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def read_coa(self, side: str) -> tuple[dict[str, Any], ...]:
+        """COA 행. 없으면 빈 튜플(P4-6 이전 아티팩트)."""
+        return self._read_jsonl(f"coa.{side}.jsonl")
+
+    def write_operator(self, text: str) -> Path:
+        """오퍼레이터 개입 감사 행(설계 §4.5·§12.1). 매치 종료에 한 번 쓴다."""
+        target = self.path("operator.jsonl")
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def read_operator(self) -> tuple[dict[str, Any], ...]:
+        """감사 행. 없으면 빈 튜플(P4-6 이전 아티팩트)."""
+        return self._read_jsonl("operator.jsonl")
 
     def read_credit(self, side: str) -> str:
         """신용 행 파일 본문. 없으면 빈 문자열(구 아티팩트)."""

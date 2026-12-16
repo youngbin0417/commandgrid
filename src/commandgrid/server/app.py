@@ -14,6 +14,8 @@
 | `/matches/{id}/stop` | POST | 종료 |
 | `/matches/{id}/orders` | POST | 인간 명령 접수 |
 | `/matches/{id}/override` | POST | 부대 잡기/놓기 |
+| `/matches/{id}/coa` | GET | 최신 COA·승인 큐(설계 §4.8, P4-6) |
+| `/matches/{id}/approval` | POST | 보류 항 승인·기각·수정 |
 | `/matches/{id}/snapshot` | GET | 지휘관 관측(Fog of War) |
 | `/matches/{id}/state` | GET | 관전자 상태(최신 틱) |
 | `/matches/{id}/map` | GET | 정적 지도(지형·목표·보급로·공역) |
@@ -365,6 +367,24 @@ def create_app(
         except MatchStateError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/matches/{match_id}/coa")
+    def get_coa(match_id: str, side: Side | None = None) -> dict[str, Any]:
+        """최신 COA와 승인 큐 — 보류 항·만료 시각·트리거 사유(설계 §4.8 ②·③)."""
+        return human_api.coa_state(_runtime(registry, match_id).runner, side=side)
+
+    @app.post("/matches/{match_id}/approval")
+    def post_approval(match_id: str, request: human_api.ApprovalRequest) -> dict[str, Any]:
+        """보류 항 승인·기각·수정(§4.5). 승인된 항은 다음 틱의 명령 대기열로 들어간다."""
+        runtime = _runtime(registry, match_id)
+        try:
+            return human_api.resolve_approval(runtime.runner, request)
+        except MatchStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/matches/{match_id}/snapshot")

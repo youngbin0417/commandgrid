@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-16 (P4-5 — 결정 단위 신용 `harness/credit.py`·+150/+300 창·분할·절단·`credit.{SIDE}.jsonl`) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) |
+| 최종 갱신 | 2026-12-16 (P4-6 — COA 봉투 `agents/league/coa.py`·승인 큐 `harness/approval.py`·A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) → **P4-6 완료**(COA 봉투·근거 참조 무결성·ROE 트리거 강제·승인 큐 A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`·`approval_pending` 실연결) |
 
 ---
 
@@ -93,8 +93,9 @@ projects/commandgrid/
 │   ├── scenarios/          ← ontology.py(카탈로그 로더) east_coast.py ridge_defense.py (데이터)
 │   ├── agents/             ← rulebot.py, llm.py, human.py, replay.py, registry.py
 │   │                         league/router.py (순수 모멘트 라우터, N-22)
+│   │                         league/coa.py (COA 봉투·근거 참조 무결성, N-28)
 │   ├── harness/            ← clock.py scheduler.py router.py budget.py artifacts.py
-│   │                         runner.py replay.py tier.py routing.py verify.py
+│   │                         runner.py replay.py tier.py routing.py verify.py approval.py
 │   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py,
 │   │                         map_api.py, static.py, replay_app.py
 │   ├── evals/              ← matrix.py runner.py metrics.py gate.py pilot.py report.py
@@ -165,6 +166,14 @@ projects/commandgrid/
 > 측정 + L4 `SKIPPED` 계상), **N-27**(좌석 1개 + `seat_id` 기록 + 로컬 테스트)와 N-20의 변경 크기
 > 규율이다. 계약 문서 일부는 "레거시 전용"으로
 > 이름을 바꿔 남겼다 — 레거시 대조군이 P4-2 이전과 같은 코드를 지나야 비교가 성립한다(§4.7).
+>
+> **P4-6이 켜는 것**: **N-28**(COA 근거 참조 무결성 — `coa.validate`, 없는 참조만 버리고
+> `dropped_rationale`에 계상)과 **N-29**(고영향 작전 승인 — `harness/approval.py`의 트리거·큐·감사).
+> 단 승인 **게이트**는 매치·번들 설정 `[approval] enabled`로 켜며 **기본값은 꺼짐**이다: 켜면 고영향
+> 항(소티·재밍·제한 구역 화력)이 오프레이터 없는 해드리스 판에서 만료되어 룰봇 기준선·레거시 3좌석
+> 대조군의 수락 수·해시가 바뀐다(SPEC §12.10 표). COA 봉투·근거 검증·`coa.{SIDE}.jsonl` 기록은
+> 설정과 무관하게 항상 켜진다. 콘솔(P4-9)의 운영 기본값을 A-2로 뒤집는 일은 기준선 재측정과 함께
+> 별도 PR이다.
 
 ### 2.1 비밀·로그 가드레일
 
@@ -318,7 +327,7 @@ forbidden_modules = ["time", "random", "os", "secrets", "asyncio", "socket", "ht
 | `scenarios/` | 전장 데이터·편성·목표 | 규칙 구현, 엔진 상태 변경 |
 | `agents/` | 룰봇·LLM·인간 브리지 | 세계 직접 수정, 명령 집행 |
 | `harness/` | 틱 클록, 스케줄, 전달, 예산, **티어 라우팅 배관**, 아티팩트 | 규칙 재구현, 라우팅 **판정** |
-| `agents/league/` | 순수 결정 모듈 — 모멘트 라우터(`RouterContext` → `TierPlan`) | 세계 읽기, 클록·환경변수·네트워크 |
+| `agents/league/` | 순수 결정 모듈 — 모멘트 라우터(`RouterContext` → `TierPlan`) · COA 봉투 검증(`Coa` → `CoaVerdict`) | 세계 읽기, 클록·환경변수·네트워크 |
 | `evals/` | 스위트 실행·§8.2 지표·비교 리포트·`[T2]` 게이트 | 시뮬레이션 계산, 서버 의존 |
 | `server/` | HTTP/WS, 수명주기, 관전 팬아웃 | 시뮬레이션 계산 |
 | `web/` | 렌더·입력·상태 보관(보간) | 규칙·판정·사거리 계산 |

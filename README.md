@@ -14,7 +14,7 @@
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-4·P4-5 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-4·P4-5·P4-6 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -122,6 +122,27 @@
   - **승패 역전** — 패배한 판에도 좋은 결정은 양수, 승리한 판에도 나쁜 결정은 음수다. 같은 델타에
     승자만 뒤집은 두 장부가 같은 행을 내는 것을 단위 테스트로 고정했다(`tests/unit/test_harness_credit.py`).
 
+- **P4-6 COA 봉투 · 승인 큐** — 지휘 결정을 **코스 오브 액션 하나**로 구조화하고, 고영향 작전은
+  오퍼레이터 승인 없이 엔진에 닿지 않게 한다(설계 §4.3·§4.4, N-28·N-29, SD-10).
+  - **`agents/league/coa.py`** — `coa_id`·의도·작전목록·근거·리스크·기대 MOE·승인요구. 근거는 COP·
+    baked에 **실재하는 참조**여야 하고(없는 ref는 그 근거만 버리고 `dropped_rationale`에 센다),
+    승인 요구는 에이전트가 **올릴 수만** 있다. 명령 상한 초과는 우선순위가 낮은 항부터 자르고,
+    같은 부대 중복 명령은 마지막 것만 남긴다. 명령 배열만 오는 응답도 받는다(전환기 호환).
+  - **`harness/approval.py`** — 트리거 6종(제한 구역 화력·소티·재밍·제대 철수·예비대 투입·우선순위
+    변경), 정책 `A-0`(모두 승인)/`A-1`(자동+사후 검토)/`A-2`(고영향만, 기본), 보류 항은 60틱 뒤
+    `EXPIRED`(또는 `on_timeout="auto_approve"`면 실행). **미보류 항은 같은 틱에 실행**된다(I-15).
+  - **아티팩트** — `runs/{id}/coa.BLUE.jsonl`·`coa.RED.jsonl`(결정별 봉투 + 검증 결과),
+    `operator.jsonl`(승인·기각·수정·만료·사후 검토·통보 감사). `routing.jsonl` 행에 `coa_id`·
+    `coa_rationale`·`approval_required`·`approval_held`가 붙고, `RouterContext.approval_pending`이
+    **실제 보류 수**로 연결된다 — 승인 대기 중에는 라우터가 `deep`로 올리지 않는다.
+  - **개입 경로** — `GET /matches/{id}/coa`(최신 COA·큐), `POST /matches/{id}/approval`(approve·
+    reject·modify), `cg replay approval runs/{id}`(감사 행 수 일치 검증). 승인된 항은 `issuer=HUMAN`·
+    `priority=0`으로 주입되지만 **부대를 잠그지 않는다** — 승인은 직권 지휘가 아니다.
+  - **실측(T0, 룰봇 1,200틱·seed 7)** — 기본값(게이트 꺼짐)은 종전과 같고(`cf5811e05e6f`),
+    A-1은 보류 0·사후 검토 26건으로 **해시가 동일**하다. A-2는 action 482 중 59 보류·59 만료
+    (오퍼레이터 없음), A-0는 504 전부 보류되어 수락 0. 같은 시드 두 판의 `coa`·`operator` 파일은
+    바이트 동일하다. **기본값은 꺼짐** — 켜면 룰봇 기준선의 수락 수·해시가 바뀌기 때문이다(SPEC §12.10).
+
 ```bash
 uv sync
 uv run pytest                        # Python (unit + determinism + integration)
@@ -150,11 +171,18 @@ commander = { adapter = "rulebot" }
 [routing]                  # 2티어 모멘트 라우팅 (기본 켜짐)
 policy = "deadline_first"  # 또는 "fixed" + fixed_tier = "fast"|"deep" (대조군)
 prior_p95_ms = { fast = 300, deep = 900 }   # 생략 시 데드라인 60%/95%
+
+[approval]                 # COA 승인 게이트 (기본 꺼짐, P4-6)
+enabled = true             # 켜면 A-2 — 고영향만 사전 승인
+policy = "A-2"             # A-0(모두 승인) / A-1(자동+사후) / A-2(고영향만)
+timeout_ticks = 60         # 보류 항 만료 = 6초
+restricted_zones = [[9, 7]]  # ROE 제한 구역 — 이 안을 겨누는 화력은 사전 승인
 TOML
 uv run cg match run --config match.toml
 uv run cg replay verify runs/m-s7-east-coast-01
 uv run cg replay routing runs/m-s7-east-coast-01   # 라우팅·명령·신용 조인
 uv run cg replay credit  runs/m-s7-east-coast-01   # 신용 재계산 == 저장 바이트
+uv run cg replay approval runs/m-s7-east-coast-01  # 승인 감사: 보류 1 : 종결 1
 
 # 관전·개입: 브라우저에서 http://127.0.0.1:8080/ — 화면에서 새 매치를 만들거나
 uv run cg match serve --config match.toml

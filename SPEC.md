@@ -104,6 +104,14 @@ deep_min_urgency     = 3
 escalate_after_timeouts = 2
 prior_p95_ms         = { fast = 300, deep = 900 }  # 생략 시 데드라인 60%/95%(보수적)
 # 티어 모델은 환경변수 이름 규격 `CG_{SIDE}_{FAST|DEEP}_LLM_MODEL`이 고른다(부록 A).
+
+[approval]                        # COA 승인 게이트(§6.10·§7.6, 설계 §4.4, P4-6). 기본은 꺼짐
+enabled              = false      # 켜면 정책 기본값 A-2 — 고영향만 사전 승인(DQ-10)
+policy               = "A-2"      # A-0(모두 승인) / A-1(자동+사후 검토) / A-2(고영향만)
+timeout_ticks        = 60         # 보류 항 만료 = 6초. 남은 항의 기본 처리는 EXPIRED
+ton_timeout           = "expire"   # "expire" | "auto_approve"(시간 내 미응답 시 실행)
+restricted_zones     = [[9, 7]]   # ROE 제한 구역(섹터) — 이 안을 겨누는 화력은 사전 승인
+reserve_units        = []         # 예비대 지정 부대 — 첫 투입이 reserve_commit
 ```
 
 **출력** — `runs/{match_id}/`
@@ -117,6 +125,9 @@ runs/m-2026-12-15T11-30-00-blue-vs-rulebot/
 │   ├── orders.jsonl       # 수락/거부된 모든 명령 + 판정 사유
 │   └── hashes.json        # 계약 v2 헤더 + 100틱마다 상태 해시 (무결성 체인)
 ├── routing.jsonl          # 결정별 티어·긴급도·여유·프롬프트 예산·비용 (§8.6, P4-4)
+├── coa.BLUE.jsonl         # 결정별 COA 전문 — 의도·작전목록·근거·리스크·승인(설계 §4.3, P4-6)
+├── coa.RED.jsonl          # 같은 파일의 RED 투영
+├── operator.jsonl         # 승인·기각·수정·만료·사후 검토·통보 감사(설계 §4.5, P4-6)
 ├── result.json            # 승자·점수·지표·소요 틱
 ├── metrics.json           # §8.2 지표 전체 + 표본 수
 └── report.md              # 사람이 읽는 결과 (지표 + 대표 장면 + 한계)
@@ -5080,6 +5091,12 @@ ENVELOPE_FIELDS: Final[frozenset[str]] = frozenset(
 )
 #: 모델 응답의 명령은 이만큼만 살아 있다(틱).
 ORDER_LIFETIME_TICKS: Final[int] = 60
+#: COA(작전 목록) 봉투가 명령 항목에 더하는 키 — 명령 스키마 검증 전에 걷어낸다(설계 §4.3, P4-6).
+COA_ACTION_KEYS: Final[frozenset[str]] = frozenset({"ref"})
+#: COA 봉투의 키 — 어댑터가 이 모양을 보면 원문을 붙잡아 두고 `take_coa()`로 내준다(§4.12).
+COA_ENVELOPE_KEYS: Final[frozenset[str]] = frozenset(
+    {"coa_id", "intent", "actions", "rationale", "risk", "expected_moe", "approval"}
+)
 #: 한 응답에서 읽는 폐기 사유 길이 상한(로그·프롬프트에 전문을 남기지 않는다).
 PROBLEM_LIMIT: Final[int] = 160
 #: 압축 스키마 힌트 — 모델이 채울 필드만 적는다.
@@ -5288,8 +5305,8 @@ def _formation_of_target(snapshot: FogOfWarSnapshot, fields: Mapping[str, Any]) 
     return snapshot.formation_id
 
 
-def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
-    """응답 텍스트에서 명령 배열을 꺼낸다. 코드펜스·앞뒤 잡담·객체 래퍼를 견딘다."""
+def _json_value(text: str) -> tuple[object | None, str | None]:
+    """응답에서 첫 JSON 값(객체·배열)을 꺼낸다. 코드펜스·앞뒤 잡담을 건넌다."""
     body = text.strip()
     if not body:
         return None, "empty response"
@@ -5297,17 +5314,45 @@ def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
     if candidate is None:
         return None, "no JSON object in response"
     try:
-        value = json.loads(candidate)
+        return json.loads(candidate), None
     except json.JSONDecodeError as exc:
         return None, f"invalid JSON: {exc.msg}"[:PROBLEM_LIMIT]
+
+
+def extract_items(text: str) -> tuple[list[Any] | None, str | None]:
+    """응답 텍스트에서 명령 배열을 꺼낸다. 코드펜스·앞뒤 잡담·객체 래퍼를 견딘다.
+
+    COA 봉투(`{"coa_id": …, "actions": […]}`)도 받는다 — 명령은 `actions`이고, 근거·리스크는
+    하네스가 `take_coa()`로 따로 읽는다(설계 §4.12 전환기 호환, P4-6).
+    """
+    value, problem = _json_value(text)
+    if problem is not None:
+        return None, problem
     if isinstance(value, list):
         return value, None
     if isinstance(value, dict):
-        items = value.get("orders")
-        if isinstance(items, list):
-            return items, None
-        return None, "JSON object has no 'orders' array"
+        for key in ("orders", "actions"):
+            items = value.get(key)
+            if isinstance(items, list):
+                return items, None
+        return None, "JSON object has no 'orders' or 'actions' array"
     return None, f"unexpected JSON {type(value).__name__}"
+
+
+def extract_coa(text: str) -> dict[str, Any] | None:
+    """응답이 COA 봉투면 그 객체를, 아니면 `None`을 돌려준다(설계 §4.3·§4.12, P4-6).
+
+    어댑터는 이 원문을 버리지 않고 `take_coa()`로 하네스에 내준다 — 근거·리스크·승인요구는
+    명령 배열로는 표현되지 않는다.
+    """
+    value, problem = _json_value(text)
+    if problem is not None or not isinstance(value, dict):
+        return None
+    if not COA_ENVELOPE_KEYS & set(value):
+        return None
+    if not isinstance(value.get("actions"), list):
+        return None
+    return value
 
 
 def parse_orders(
@@ -5327,7 +5372,11 @@ def parse_orders(
         if not isinstance(item, dict):
             problems.append(f"#{index}: not an object")
             continue
-        fields = {key: value for key, value in item.items() if key not in ENVELOPE_FIELDS}
+        fields = {
+            key: value
+            for key, value in item.items()
+            if key not in ENVELOPE_FIELDS and key not in COA_ACTION_KEYS
+        }
         payload = {**envelope_for(snapshot, role=role, index=index), **fields}
         payload["formation_id"] = _formation_of_target(snapshot, fields)
         try:
@@ -5417,6 +5466,9 @@ class OpenAICompatibleAdapter:
         #: 같은 어댑터가 사령관·소티 두 슬롯을 맡을 수 있다. 관측마다 소비를 큐에 쌓고
         #: 하네스가 하나씩 가져가므로, 동시 호출에서도 소비가 사라지지 않는다.
         self._usage: list[CallUsage] = []
+        #: 관측별 COA 봉투 원문(없으면 `None`). `observe` 순서대로 쌓이고 `take_coa()`가 비운다.
+        #: P4-6.
+        self._coa: list[dict[str, Any] | None] = []
         self._lock = threading.Lock()
 
     def describe(self) -> AgentDescriptor:
@@ -5435,6 +5487,18 @@ class OpenAICompatibleAdapter:
             if not self._usage:
                 return None
             return self._usage.pop(0)
+
+    def take_coa(self) -> dict[str, Any] | None:
+        """가장 오래된 관측의 **COA 봉투 원문**(없으면 `None`)을 넘기고 비운다.
+
+        어댑터는 명령만 돌려주는 경계 계약(`list[Order]`)을 지키므로, 근거·리스크·승인요구는
+        이 부수 통로로 하네스에 전달된다. 관측 순서대로 쌓이므로 스레드 모드에서도 짝이 맞는다.
+        하네스가 없으면 그냥 버려진다(설계 §4.12, P4-6).
+        """
+        with self._lock:
+            if not self._coa:
+                return None
+            return self._coa.pop(0)
 
     def prompt_sections(self, snapshot: FogOfWarSnapshot) -> Mapping[str, str]:
         """정적 prefix의 섹션들. 같은 `static_context_id`·진영·역할이면 같은 텍스트다(캐시).
@@ -5487,6 +5551,7 @@ class OpenAICompatibleAdapter:
         latency_ms = 0
         orders: list[Order] = []
         problems: list[str] = ["no response"]
+        envelope: dict[str, Any] | None = None
         for attempt in range(self.settings.retry_limit + 1):
             started = time.perf_counter()
             text, usage = await self._call(messages)
@@ -5495,6 +5560,7 @@ class OpenAICompatibleAdapter:
             tokens_out += usage.tokens_out
             cached_tokens += usage.cached_tokens_in
             orders, problems = parse_orders(text, snapshot=snapshot, role=snapshot.role)
+            envelope = extract_coa(text) if not problems else None
             if not problems:
                 break
             if attempt < self.settings.retry_limit:
@@ -5505,6 +5571,7 @@ class OpenAICompatibleAdapter:
                     {"role": "user", "content": repair_message(problems)},
                 ]
         with self._lock:
+            self._coa.append(envelope)
             self._usage.append(
                 CallUsage(
                     tokens_in=tokens_in,
@@ -6009,6 +6076,858 @@ def plan_from_facts(
 > 판단만 한다. 그래야 (a) 라우팅을 같은 입력으로 다시 돌려 검증할 수 있고, (b) 티어 결정이
 > `routing.jsonl`의 근거값(긴급도·여유·사전)만으로 설명되며, (c) 모델·클록 없이 T0 테스트가 된다.
 
+### 6.10 COA 봉투 — `agents/league/coa.py` (P4-6)
+
+지휘 결정은 명령 배열이 아니라 **코스 오브 액션 하나**다(설계 §4.3). 명령은 그 안의 `actions`이고,
+판단의 근거·리스크·기대 효과가 같은 봉투에 들어간다. 이 모듈은 봉투를 **순수 함수**로 읽고
+검증한다 — 클록·난수·네트워크를 읽지 않는다. 승인 큐(트리거·보류·만료·감사)는
+`harness/approval.py`가 소유한다(§7.6).
+
+| 요소 | 계약 |
+|---|---|
+| `coa_id` | `coa-{tick:06d}-{decision_seq+1:02d}` — **하네스가 정한다**. 모델이 준 id를 믿지 않는다(두 결정이 같은 id로 겹칠 수 있다) |
+| `intent` | `statement` ≤160자(영어, D-8) · `priorities[]` 1~3개 `<kind>:<id>`(`kind` ∈ obj·msr·unit·preserve) · `revision` |
+| `actions[]` | 기존 `parse_order` 스키마 + `ref`(근거 id). ≤ `max_orders`(12). 같은 부대 복수 명령은 **마지막 것만** 남긴다 |
+| `rationale[]` | 1~5개. `kind` ∈ unit·contact·obj·msr·onto·cap·band·tick, `ref`는 **COP·baked에 실재**(N-28). `claim` ≤160자 |
+| `risk` | `low`/`moderate`/`high` + `drivers[]` ≤3(같은 참조 문법) + `note` ≤160자 |
+| `expected_moe` | 항목별 −1000..1000 정수. **예측이며 채점 대상이 아니다** — 예측과 실제의 차이를 따로 센다 |
+| `approval` | 에이전트는 `required`를 **올릴 수만** 있다. 트리거 판정은 하네스가 강제한다(§4.4, N-29) |
+| `confidence_milli` | 0..1000 |
+| 근거 실재성 | 없는 참조는 **그 근거만** 버리고 `dropped_rationale`에 센다(명령은 살린다). 근거가 0개면 `coverage_milli=0` |
+| 승인 트리거 | `fires_in_restricted_zone` · `sortie_commit` · `ew_jamming` · `formation_withdraw` · `reserve_commit`(사전 승인) · `objective_priority_change`(통보) |
+| 정리 순서 | 스키마 → 허용 명령·부대 → 근거 실재성 → ROE 강제 → `max_orders` 절단 → 같은 부대 중복 정리 |
+| 배열 응답 | 명령 배열만 온 응답은 `from_orders`가 `coa_id`를 붙이고 `rationale=[]`·`approval.required=false`로 남긴다(전환기 호환, §4.12). 근거를 지어내지 않는다 |
+
+```python
+# file: src/commandgrid/agents/league/coa.py
+"""COA(Course of Action) — 지휘 결정 하나의 봉투와 근거 참조 무결성 (설계 §4.3, N-28, P4-6).
+
+에이전트의 응답은 명령 배열이 아니라 **코스 오브 액션 하나**다. 명령은 그 안의 `actions`이고,
+판단의 근거·리스크·기대 효과가 같은 봉투에 들어간다(설계 §4.3). 이 모듈은 그 봉투를 **순수
+함수**로 읽고 검증한다 — 클록·난수·네트워크·환경변수를 읽지 않는다.
+
+무엇을 지키는가
+
+- **근거는 참조다**(N-28, I-14). `rationale[].ref`는 COP·baked에 **실재하는 식별자**여야 한다:
+  아군 부대 id, 접촉 추적 번호, 목표 id, 보급로 id, 온톨로지 능력·병종·지형대, 틱. 없는 참조는
+  **그 근거만** 버리고 세어 남긴다(`dropped_rationale`). 명령은 살린다 — 근거 하나가 틀렸다고
+  지휘를 멈추지 않되, 근거가 0개가 되면 `rationale_coverage=0`으로 정직하게 기록한다.
+- **승인은 내릴 수 없다**. 에이전트는 `approval.required`를 올릴 수만 있다. 고영향 트리거
+  (ROE 제한 구역 화력·소티·재밍·제대 철수·예비대 투입)는 하네스가 `triggers()`로 **강제**한다
+  (N-29, 설계 §4.4). 자기 신고에 맡기면 "승인을 피하려고 안 붙이는" 경로가 생긴다.
+- **명령 상한과 중복은 여기서 정리한다**(§4.3 검증 5·6). `max_orders`를 넘으면 우선순위가 낮은
+  항(큰 `priority`)부터 자르고, 같은 부대에 여러 명령이 오면 마지막 것만 남긴다. 엔진의
+  `DUPLICATE` 판정과 겹치지 않게 사전에 정리한다.
+- **배열 응답도 받는다**(§4.12 전환기 호환). 명령 배열만 온 응답은 `from_orders`가 `coa_id`를
+  자동 부여하고 `rationale=[]`·`approval.required=false`로 남긴다. **없는 근거를 지어내지 않는다** —
+  `rationale_coverage=0`이 그 사실이다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final, Literal
+
+from ...core.bake import BakedOntology
+from ...core.ids import Sector, Side
+from ...core.orders import Order, parse_order, target_unit_id
+from ...core.snapshot import FogOfWarSnapshot
+
+#: 리스크 수준(§4.3).
+CoaRisk = Literal["low", "moderate", "high"]
+#: 근거 참조의 종류(§4.3) — `ref`를 무엇으로 해석할지 정한다.
+RationaleKind = Literal["unit", "contact", "obj", "msr", "onto", "cap", "band", "tick"]
+#: 승인 트리거 6종(§4.4).
+TriggerKind = Literal[
+    "fires_in_restricted_zone",
+    "sortie_commit",
+    "ew_jamming",
+    "formation_withdraw",
+    "reserve_commit",
+    "objective_priority_change",
+]
+#: 봉투가 어디서 왔는가 — 모델이 낸 봉투(`envelope`)인지, 명령 배열을 접은 것(`orders`)인지.
+CoaSource = Literal["envelope", "orders"]
+#: 우선순위 참조 문법 `<kind>:<id>`의 종류(§4.3).
+PriorityKind = Literal["obj", "msr", "unit", "preserve"]
+
+RISK_LEVELS: Final[tuple[CoaRisk, ...]] = ("low", "moderate", "high")
+RATIONALE_KINDS: Final[tuple[RationaleKind, ...]] = (
+    "unit",
+    "contact",
+    "obj",
+    "msr",
+    "onto",
+    "cap",
+    "band",
+    "tick",
+)
+TRIGGER_KINDS: Final[tuple[TriggerKind, ...]] = (
+    "fires_in_restricted_zone",
+    "sortie_commit",
+    "ew_jamming",
+    "formation_withdraw",
+    "reserve_commit",
+    "objective_priority_change",
+)
+#: 사전 승인이 필요한 고영향 트리거. `objective_priority_change`는 **통보**(사후 검토)다(§4.4).
+PRE_APPROVAL_TRIGGERS: Final[tuple[TriggerKind, ...]] = (
+    "fires_in_restricted_zone",
+    "sortie_commit",
+    "ew_jamming",
+    "formation_withdraw",
+    "reserve_commit",
+)
+#: `fires_in_restricted_zone`이 보는 명령 종류 — 표적 섹터를 갖는 화력.
+FIRE_KINDS: Final[frozenset[str]] = frozenset({"support_fire", "naval_gunfire", "attack"})
+PRIORITY_KINDS: Final[tuple[PriorityKind, ...]] = ("obj", "msr", "unit", "preserve")
+#: 길이·개수 상한(§4.3). 넘는 값은 자르지 않고 **버린다** — 잘린 문장은 판단이 아니다.
+INTENT_MAX_CHARS: Final[int] = 160
+CLAIM_MAX_CHARS: Final[int] = 160
+NOTE_MAX_CHARS: Final[int] = 160
+MAX_PRIORITIES: Final[int] = 3
+MAX_RATIONALE: Final[int] = 5
+MAX_RISK_DRIVERS: Final[int] = 3
+#: 같은 부대 일괄 철수로 보는 최소 철수 항 수(§4.4 `formation_withdraw`).
+WITHDRAW_BATCH_MIN: Final[int] = 2
+#: 모델이 비워 둔 봉투를 채울 때 쓰는 명령 수명(틱). 좌석 유효기간과 같은 값이다.
+ORDER_LIFETIME_TICKS: Final[int] = 20
+#: 역할 → 발행자. 좌석은 사령관 하나이고 레거시 역할도 그대로 받는다.
+ISSUER_BY_ROLE: Final[Mapping[str, str]] = {
+    "COMMANDER": "COMMANDER",
+    "BATTALION": "BATTALION",
+    "SORTIE": "COMMANDER",
+}
+#: 명령이 가리키는 표적 섹터 필드. `hold`·`resupply`는 표적이 없다.
+TARGET_SECTOR_FIELDS: Final[Mapping[str, str]] = {
+    "move": "to",
+    "attack": "target",
+    "defend": "sector",
+    "support_fire": "target",
+    "recon": "area",
+    "jam": "target",
+    "withdraw": "to",
+    "sortie": "sector",
+    "naval_gunfire": "target",
+}
+#: 봉투에서 명령 스키마가 아닌 키 — `actions[]` 한 항을 파싱할 때 걷어낸다.
+ACTION_EXTRA_KEYS: Final[frozenset[str]] = frozenset({"ref"})
+
+
+def _clamp_text(value: object, limit: int) -> str:
+    """문자열 상한. 문자열이 아니면 빈 값이다(타입 오류는 호출자가 problem으로 남긴다)."""
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:limit]
+
+
+def _sector(value: object) -> tuple[int, int] | None:
+    """`{x, y}`·`[x, y]` 어느 쪽이든 (x, y)로 읽는다. 없거나 틀리면 `None`."""
+    if isinstance(value, Mapping):
+        x, y = value.get("x"), value.get("y")
+    elif isinstance(value, list | tuple) and len(value) == 2:
+        x, y = value[0], value[1]
+    else:
+        return None
+    if isinstance(x, int) and isinstance(y, int) and not isinstance(x, bool):
+        return x, y
+    return None
+
+
+def _priority_refs(value: object) -> tuple[str, ...]:
+    """`intent.priorities[]` — `<kind>:<id>` 문법만 남긴다(최대 3개)."""
+    if not isinstance(value, list | tuple):
+        return ()
+    kept: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        kind, _, ref = item.partition(":")
+        if not ref or kind not in PRIORITY_KINDS:
+            continue
+        kept.append(f"{kind}:{ref}")
+    return tuple(kept[:MAX_PRIORITIES])
+
+
+@dataclass(frozen=True)
+class Intent:
+    """의도 — 판단의 요약이며 명령이 아니다(§4.3)."""
+
+    statement: str = ""
+    revision: int = 0
+    priorities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Rationale:
+    """근거 하나. `ref`는 COP·baked에 실재하는 식별자다(N-28)."""
+
+    id: str
+    kind: RationaleKind
+    ref: str
+    claim: str = ""
+
+
+@dataclass(frozen=True)
+class Risk:
+    """리스크 — 수준·동인(같은 참조 문법)·한 줄 메모(§4.3)."""
+
+    level: CoaRisk = "low"
+    drivers: tuple[str, ...] = ()
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class CoaAction:
+    """작전 항목 하나 — 기존 명령 스키마 + 근거 `ref` + 판정에 쓰는 파생값."""
+
+    order: Order
+    ref: str | None = None
+    target: tuple[int, int] | None = None
+    unit_id: str | None = None
+    formation_id: str | None = None
+
+    @property
+    def kind(self) -> str:
+        return str(self.order.kind)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "ref": self.ref,
+            "order_id": self.order.order_id,
+            "unit_id": self.unit_id,
+            "target": None if self.target is None else [self.target[0], self.target[1]],
+            "order": self.order.model_dump(mode="json"),
+        }
+
+
+@dataclass(frozen=True)
+class Coa:
+    """지휘 결정 하나의 봉투(설계 §4.3). `coa_id`가 라우팅·신용·감사 행의 조인 키다."""
+
+    coa_id: str
+    side: Side
+    seat_id: str
+    tick: int
+    intent: Intent = Intent()
+    actions: tuple[CoaAction, ...] = ()
+    rationale: tuple[Rationale, ...] = ()
+    risk: Risk = Risk()
+    expected_moe: Mapping[str, int] = field(default_factory=dict)
+    confidence_milli: int = 0
+    #: 에이전트가 **신고한** 승인 요구(내릴 수는 없다 — 강제는 `validate`가 한다).
+    approval_required: bool = False
+    approval_reasons: tuple[str, ...] = ()
+    source: CoaSource = "orders"
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        return tuple(action.kind for action in self.actions)
+
+    def as_dict(self) -> dict[str, Any]:
+        """`coa.{SIDE}.jsonl` 한 행 — 봉투 전문(설계 §12.1)."""
+        return {
+            "coa_id": self.coa_id,
+            "side": self.side,
+            "seat_id": self.seat_id,
+            "tick": self.tick,
+            "source": self.source,
+            "intent": {
+                "statement": self.intent.statement,
+                "revision": self.intent.revision,
+                "priorities": list(self.intent.priorities),
+            },
+            "actions": [action.as_dict() for action in self.actions],
+            "rationale": [
+                {"id": item.id, "kind": item.kind, "ref": item.ref, "claim": item.claim}
+                for item in self.rationale
+            ],
+            "risk": {
+                "level": self.risk.level,
+                "drivers": list(self.risk.drivers),
+                "note": self.risk.note,
+            },
+            "expected_moe": dict(sorted(self.expected_moe.items())),
+            "confidence_milli": self.confidence_milli,
+            "approval": {
+                "required": self.approval_required,
+                "reasons": list(self.approval_reasons),
+            },
+        }
+
+
+@dataclass(frozen=True)
+class CoaVerdict:
+    """검증 결과 — 무엇을 버렸고 무엇을 강제했는지 함께 남긴다(모의 성공 금지, §6.3)."""
+
+    coa: Coa
+    problems: tuple[str, ...] = ()
+    dropped_rationale: tuple[str, ...] = ()
+    dropped_actions: int = 0
+    trimmed: int = 0
+    forced: tuple[str, ...] = ()
+    coverage_milli: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+    @property
+    def rationale_kept(self) -> int:
+        return len(self.coa.rationale)
+
+
+def _envelope(snapshot: FogOfWarSnapshot, *, index: int) -> dict[str, Any]:
+    """모델이 비워 둔 명령 봉투를 관측 값으로 채운다. 틱·ID는 모델이 아니라 우리가 정한다."""
+    tick = snapshot.tick
+    offset = 0 if snapshot.side == "BLUE" else 500
+    return {
+        "order_id": f"ord-{tick:06d}-{offset + index:03d}",
+        "side": snapshot.side,
+        "issuer": ISSUER_BY_ROLE.get(str(snapshot.role), "COMMANDER"),
+        "formation_id": None,
+        "issued_at_tick": tick,
+        "expires_at_tick": tick + ORDER_LIFETIME_TICKS,
+        "priority": 1,
+        "intent_ref": None if snapshot.intent is None else snapshot.intent.intent_id,
+        "rationale": "coa",
+    }
+
+
+def _own_units(snapshot: FogOfWarSnapshot) -> Mapping[str, str]:
+    """아군 부대 id → 제대 id. 없으면 `UNKNOWN_FORMATION`으로 접는다."""
+    return {unit.unit_id: unit.formation_id for unit in snapshot.own_units}
+
+
+def _action_from_dict(
+    item: Mapping[str, Any],
+    *,
+    snapshot: FogOfWarSnapshot,
+    index: int,
+    own_units: Mapping[str, str],
+    problems: list[str],
+) -> CoaAction | None:
+    """`actions[]` 한 항 → `CoaAction`. 명령 스키마가 틀리면 그 항만 버린다."""
+    fields = {key: value for key, value in item.items() if key not in ACTION_EXTRA_KEYS}
+    payload = {**_envelope(snapshot, index=index), **fields}
+    unit_id = target_unit_id_from_fields(fields)
+    if unit_id is not None:
+        payload["formation_id"] = own_units.get(unit_id)
+    try:
+        order = parse_order(payload)
+    except ValueError as exc:  # pydantic ValidationError도 ValueError다
+        problems.append(f"actions[{index}]: {type(exc).__name__}")
+        return None
+    ref = item.get("ref")
+    return CoaAction(
+        order=order,
+        ref=ref if isinstance(ref, str) and ref else None,
+        target=_order_sector(order),
+        unit_id=target_unit_id(order),
+        formation_id=payload.get("formation_id"),
+    )
+
+
+def target_unit_id_from_fields(fields: Mapping[str, Any]) -> str | None:
+    """명령 스키마를 짓기 전에 대상 부대 id를 읽는다 — 제대를 봉투에 적기 위해서다."""
+    for key in ("unit_id", "battery_id", "supplier_id", "receiver_id", "spotter_id"):
+        value = fields.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _order_sector(order: Order) -> tuple[int, int] | None:
+    """이 명령이 겨누는 섹터 — ROE 제한 구역 판정의 입력이다."""
+    name = TARGET_SECTOR_FIELDS.get(str(order.kind))
+    if name is None:
+        return None
+    value = getattr(order, name, None)
+    if isinstance(value, Sector):
+        return value.x, value.y
+    return None
+
+
+def _rationale_from_dict(
+    item: Mapping[str, Any], *, index: int, problems: list[str]
+) -> Rationale | None:
+    kind = item.get("kind")
+    ref = item.get("ref")
+    if not isinstance(kind, str) or kind not in RATIONALE_KINDS:
+        problems.append(f"rationale[{index}]: unknown kind")
+        return None
+    if not isinstance(ref, str) or not ref:
+        problems.append(f"rationale[{index}]: missing ref")
+        return None
+    return Rationale(
+        id=_clamp_text(item.get("id"), 32) or f"r{index + 1}",
+        kind=kind,
+        ref=ref,
+        claim=_clamp_text(item.get("claim"), CLAIM_MAX_CHARS),
+    )
+
+
+def _risk_from_payload(value: object) -> Risk:
+    if not isinstance(value, Mapping):
+        return Risk()
+    level = value.get("level")
+    drivers = value.get("drivers")
+    kept: list[str] = []
+    if isinstance(drivers, list | tuple):
+        for item in drivers:
+            if isinstance(item, str) and item:
+                kept.append(item)
+    return Risk(
+        level=level if isinstance(level, str) and level in RISK_LEVELS else "low",
+        drivers=tuple(kept[:MAX_RISK_DRIVERS]),
+        note=_clamp_text(value.get("note"), NOTE_MAX_CHARS),
+    )
+
+
+def _intent_from_payload(value: object, snapshot: FogOfWarSnapshot) -> Intent:
+    """의도 블록. 없으면 COP의 사령관 의도에서 **요약만** 가져온다(지어내지 않는다)."""
+    if isinstance(value, Mapping):
+        revision = value.get("revision")
+        return Intent(
+            statement=_clamp_text(value.get("statement"), INTENT_MAX_CHARS),
+            revision=revision if isinstance(revision, int) else 0,
+            priorities=_priority_refs(value.get("priorities")),
+        )
+    fallback = snapshot.intent
+    if fallback is None:
+        return Intent()
+    return Intent(
+        statement="",
+        revision=0,
+        priorities=tuple(f"obj:{objective_id}" for objective_id in fallback.objective_ids)[
+            :MAX_PRIORITIES
+        ],
+    )
+
+
+def _moe_from_payload(value: object) -> Mapping[str, int]:
+    if not isinstance(value, Mapping):
+        return {}
+    kept: dict[str, int] = {}
+    for key, item in value.items():
+        if isinstance(key, str) and isinstance(item, int) and not isinstance(item, bool):
+            kept[key] = max(-1000, min(1000, item))
+    return kept
+
+
+def parse(
+    payload: object,
+    *,
+    snapshot: FogOfWarSnapshot,
+    coa_id: str,
+    seat_id: str | None = None,
+) -> tuple[Coa, tuple[str, ...]]:
+    """응답(봉투 또는 명령 배열) → (COA, 문제 목록). 스키마 문제는 버리지 않고 센다.
+
+    봉투가 오면 `intent`·`rationale`·`risk`·`expected_moe`·`approval`을 읽고, 배열이 오면
+    `from_orders`로 접는다(설계 §4.12). 어느 쪽이든 `coa_id`는 하네스가 정한다 — 모델이 준 id를
+    믿으면 같은 id로 두 결정이 겹칠 수 있다.
+    """
+    problems: list[str] = []
+    seat = seat_id or f"{snapshot.side}:{snapshot.role}"
+    if isinstance(payload, list | tuple):
+        list_actions, order_problems = _orders_from_items(
+            payload, snapshot=snapshot, own_units=_own_units(snapshot)
+        )
+        problems.extend(order_problems)
+        return (
+            from_orders(list_actions, snapshot=snapshot, coa_id=coa_id, seat_id=seat),
+            tuple(problems),
+        )
+    if not isinstance(payload, Mapping):
+        return (
+            from_orders((), snapshot=snapshot, coa_id=coa_id, seat_id=seat),
+            ("response is neither a COA envelope nor an order array",),
+        )
+    items = payload.get("actions")
+    if not isinstance(items, list | tuple):
+        items = payload.get("orders")
+    parsed_actions: list[CoaAction] = []
+    if isinstance(items, list | tuple):
+        own_units = _own_units(snapshot)
+        for index, item in enumerate(items):
+            if not isinstance(item, Mapping):
+                problems.append(f"actions[{index}]: not an object")
+                continue
+            action = _action_from_dict(
+                item, snapshot=snapshot, index=index, own_units=own_units, problems=problems
+            )
+            if action is not None:
+                parsed_actions.append(action)
+    else:
+        problems.append("COA envelope has no actions array")
+    rationale: list[Rationale] = []
+    raw_rationale = payload.get("rationale")
+    if isinstance(raw_rationale, list | tuple):
+        for index, item in enumerate(raw_rationale):
+            if not isinstance(item, Mapping):
+                problems.append(f"rationale[{index}]: not an object")
+                continue
+            if len(rationale) >= MAX_RATIONALE:
+                problems.append(f"rationale[{index}]: over max_rationale({MAX_RATIONALE})")
+                continue
+            item_value = _rationale_from_dict(item, index=index, problems=problems)
+            if item_value is not None:
+                rationale.append(item_value)
+    approval = payload.get("approval")
+    required = False
+    reasons: tuple[str, ...] = ()
+    if isinstance(approval, Mapping):
+        required = bool(approval.get("required"))
+        raw_reasons = approval.get("reasons")
+        if isinstance(raw_reasons, list | tuple):
+            reasons = tuple(
+                item for item in raw_reasons if isinstance(item, str) and item in TRIGGER_KINDS
+            )
+    confidence = payload.get("confidence_milli")
+    coa = Coa(
+        coa_id=coa_id,
+        side=snapshot.side,
+        seat_id=seat,
+        tick=snapshot.tick,
+        intent=_intent_from_payload(payload.get("intent"), snapshot),
+        actions=tuple(parsed_actions),
+        rationale=tuple(rationale),
+        risk=_risk_from_payload(payload.get("risk")),
+        expected_moe=_moe_from_payload(payload.get("expected_moe")),
+        confidence_milli=(max(0, min(1000, confidence)) if isinstance(confidence, int) else 0),
+        approval_required=required,
+        approval_reasons=reasons,
+        source="envelope",
+    )
+    return coa, tuple(problems)
+
+
+def _orders_from_items(
+    items: Sequence[object],
+    *,
+    snapshot: FogOfWarSnapshot,
+    own_units: Mapping[str, str],
+) -> tuple[tuple[CoaAction, ...], tuple[str, ...]]:
+    problems: list[str] = []
+    actions: list[CoaAction] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            problems.append(f"orders[{index}]: not an object")
+            continue
+        action = _action_from_dict(
+            item, snapshot=snapshot, index=index, own_units=own_units, problems=problems
+        )
+        if action is not None:
+            actions.append(action)
+    return tuple(actions), tuple(problems)
+
+
+def from_orders(
+    orders: Sequence[Order] | Sequence[CoaAction],
+    *,
+    snapshot: FogOfWarSnapshot,
+    coa_id: str,
+    seat_id: str | None = None,
+) -> Coa:
+    """명령 배열 → COA. 근거가 없는 응답은 **근거 없음으로** 남긴다(`coverage=0`)."""
+    actions: list[CoaAction] = []
+    own = _own_units(snapshot)
+    for order in orders:
+        if isinstance(order, CoaAction):
+            actions.append(order)
+            continue
+        unit_id = target_unit_id(order)
+        actions.append(
+            CoaAction(
+                order=order,
+                ref=None,
+                target=_order_sector(order),
+                unit_id=unit_id,
+                formation_id=None if unit_id is None else own.get(unit_id),
+            )
+        )
+    return Coa(
+        coa_id=coa_id,
+        side=snapshot.side,
+        seat_id=seat_id or f"{snapshot.side}:{snapshot.role}",
+        tick=snapshot.tick,
+        intent=_intent_from_payload(None, snapshot),
+        actions=tuple(actions),
+        source="orders",
+    )
+
+
+def _ref_exists(
+    item: Rationale, *, snapshot: FogOfWarSnapshot, baked: BakedOntology | None
+) -> bool:
+    """근거 `ref`가 COP·baked에 실재하는가(N-28). 종류별로 보는 곳이 다르다."""
+    if item.kind == "unit":
+        return any(unit.unit_id == item.ref for unit in snapshot.own_units)
+    if item.kind == "contact":
+        return any(contact.track_id == item.ref for contact in snapshot.contacts)
+    if item.kind == "obj":
+        return any(objective.objective_id == item.ref for objective in snapshot.objectives)
+    if item.kind == "msr":
+        return any(route.route_id == item.ref for route in snapshot.supply)
+    if item.kind == "tick":
+        try:
+            value = int(item.ref)
+        except ValueError:
+            return False
+        return 0 <= value <= snapshot.tick
+    if baked is None:
+        return False
+    if item.kind == "cap":
+        return item.ref in baked.capability_of
+    if item.kind == "band":
+        return item.ref in baked.bands
+    # `onto` — 능력 또는 병종 이름. `unit:`·`cap:` 접두사를 허용한다.
+    name = item.ref.partition(":")[2] or item.ref
+    return name in baked.capability_of or name in baked.unit_of
+
+
+def triggers_by_action(
+    coa: Coa,
+    *,
+    restricted_zones: Sequence[tuple[int, int]] = (),
+    reserve_units: Sequence[str] = (),
+    committed_reserve: Sequence[str] = (),
+) -> tuple[tuple[str, ...], ...]:
+    """**항 단위** 고영향 트리거(§4.4). `actions`와 같은 길이의 튜플을 돌려준다.
+
+    보류는 항 하나에 걸린다 — 제한 구역을 겨눈 포격 하나가 움직임 명령 셋을 붙잡으면
+    승인 지연이 지휘 전체를 멈춘다(I-15, R-24). 제대 일괄 철수는 COA 전체를 봐야 알 수 있으므로
+    이 함수 안에서 한 번 세고, 해당 철수 항에만 붙인다.
+    """
+    zones = {(x, y) for x, y in restricted_zones}
+    reserve = set(reserve_units)
+    committed = set(committed_reserve)
+    withdrawals: dict[str | None, int] = {}
+    for action in coa.actions:
+        if action.kind == "withdraw":
+            withdrawals[action.formation_id] = withdrawals.get(action.formation_id, 0) + 1
+    per_action: list[tuple[str, ...]] = []
+    for action in coa.actions:
+        fired: list[str] = []
+        if action.kind in FIRE_KINDS and action.target is not None and action.target in zones:
+            fired.append("fires_in_restricted_zone")
+        if action.kind == "sortie":
+            fired.append("sortie_commit")
+        if action.kind == "jam":
+            fired.append("ew_jamming")
+        if action.kind == "withdraw" and withdrawals[action.formation_id] >= WITHDRAW_BATCH_MIN:
+            fired.append("formation_withdraw")
+        if (
+            action.unit_id is not None
+            and action.unit_id in reserve
+            and action.unit_id not in committed
+        ):
+            fired.append("reserve_commit")
+        per_action.append(tuple(trigger for trigger in TRIGGER_KINDS if trigger in fired))
+    return tuple(per_action)
+
+
+def coa_triggers(
+    coa: Coa,
+    *,
+    restricted_zones: Sequence[tuple[int, int]] = (),
+    reserve_units: Sequence[str] = (),
+    committed_reserve: Sequence[str] = (),
+    previous_priorities: Sequence[str] | None = None,
+) -> tuple[str, ...]:
+    """COA 전체의 트리거(§4.4). **하네스가** 정한다 — 에이전트 자기 신고에 맡기지 않는다.
+
+    같은 COA면 같은 결과가 나온다(순수). `committed_reserve`(이미 투입된 예비대)와
+    `previous_priorities`(직전 COA의 우선순위)는 호출자가 세션에서 넘긴다 — 후자가 없으면
+    우선순위 변경은 판정하지 않는다(첫 COA는 비교 대상이 없다).
+    """
+    fired = {
+        trigger
+        for per in triggers_by_action(
+            coa,
+            restricted_zones=restricted_zones,
+            reserve_units=reserve_units,
+            committed_reserve=committed_reserve,
+        )
+        for trigger in per
+    }
+    if (
+        previous_priorities is not None
+        and coa.intent.priorities
+        and tuple(previous_priorities) != coa.intent.priorities
+    ):
+        fired.add("objective_priority_change")
+    return tuple(trigger for trigger in TRIGGER_KINDS if trigger in fired)
+
+
+def validate(
+    coa: Coa,
+    *,
+    snapshot: FogOfWarSnapshot,
+    baked: BakedOntology | None = None,
+    allowed_orders: Sequence[str] | None = None,
+    max_orders: int | None = None,
+    restricted_zones: Sequence[tuple[int, int]] = (),
+    reserve_units: Sequence[str] = (),
+    committed_reserve: Sequence[str] = (),
+    previous_priorities: Sequence[str] | None = None,
+    require_rationale: bool = False,
+) -> CoaVerdict:
+    """`coa.validate(cop, baked)` — 명령 정리 → 근거 실재성 → ROE 강제 → 상한(§4.3 검증 순서).
+
+    `allowed_orders`·`max_orders`의 기본값은 **좌석 스펙**(`snapshot.allowed_orders`,
+    `snapshot.max_orders`)이다. 없는 참조는 그 근거만 버리고, 명령 종류·부대가 틀린 항은 그 항만
+    버린다. 근거가 하나도 남지 않으면 `coverage_milli=0`이고, `require_rationale`이면 `problems`에
+    남는다.
+    """
+    problems: list[str] = []
+    own = _own_units(snapshot)
+    kinds = frozenset(snapshot.allowed_orders if allowed_orders is None else allowed_orders)
+    limit = snapshot.max_orders if max_orders is None else max_orders
+
+    kept_actions: list[CoaAction] = []
+    dropped_actions = 0
+    by_unit: dict[str | None, int] = {}
+    for action in coa.actions:
+        if kinds and action.kind not in kinds:
+            problems.append(f"{action.order.order_id}: kind {action.kind} not allowed on this seat")
+            dropped_actions += 1
+            continue
+        if action.unit_id is not None and action.unit_id not in own:
+            problems.append(f"{action.order.order_id}: unit {action.unit_id} not in COP")
+            dropped_actions += 1
+            continue
+        by_unit[action.unit_id] = len(kept_actions)
+        kept_actions.append(action)
+    # 같은 부대에 복수 명령 — 마지막 것만 남긴다(§4.3 검증 6).
+    last_index = {unit: index for unit, index in by_unit.items() if unit is not None}
+    deduped = [
+        action
+        for index, action in enumerate(kept_actions)
+        if action.unit_id is None or last_index[action.unit_id] == index
+    ]
+    dropped_actions += len(kept_actions) - len(deduped)
+    # `max_orders` 초과 — 우선순위가 낮은 항(큰 `priority`)부터 자른다(§4.3 검증 5).
+    trimmed = 0
+    if len(deduped) > limit:
+        order_by_priority = sorted(
+            range(len(deduped)),
+            key=lambda index: (-deduped[index].order.priority, -index),
+        )
+        drop = set(order_by_priority[: len(deduped) - limit])
+        deduped = [action for index, action in enumerate(deduped) if index not in drop]
+        trimmed = len(drop)
+
+    kept_rationale: list[Rationale] = []
+    dropped_rationale: list[str] = []
+    for item in coa.rationale:
+        if _ref_exists(item, snapshot=snapshot, baked=baked):
+            kept_rationale.append(item)
+        else:
+            dropped_rationale.append(f"{item.kind}:{item.ref}")
+    ids = {item.id for item in kept_rationale}
+    actions = tuple(
+        CoaAction(
+            order=action.order,
+            ref=action.ref if action.ref in ids else None,
+            target=action.target,
+            unit_id=action.unit_id,
+            formation_id=action.formation_id,
+        )
+        for action in deduped
+    )
+    reported = len(coa.rationale)
+    coverage = 0 if reported == 0 else len(kept_rationale) * 1000 // reported
+    if require_rationale and not kept_rationale:
+        problems.append("no valid rationale reference")
+
+    cleaned = Coa(
+        coa_id=coa.coa_id,
+        side=coa.side,
+        seat_id=coa.seat_id,
+        tick=coa.tick,
+        intent=coa.intent,
+        actions=actions,
+        rationale=tuple(kept_rationale),
+        risk=coa.risk,
+        expected_moe=coa.expected_moe,
+        confidence_milli=coa.confidence_milli,
+        approval_required=coa.approval_required,
+        approval_reasons=coa.approval_reasons,
+        source=coa.source,
+    )
+    fired = coa_triggers(
+        cleaned,
+        restricted_zones=restricted_zones,
+        reserve_units=reserve_units,
+        committed_reserve=committed_reserve,
+        previous_priorities=previous_priorities,
+    )
+    forced = tuple(trigger for trigger in fired if trigger in PRE_APPROVAL_TRIGGERS)
+    reasons = tuple(
+        trigger
+        for trigger in TRIGGER_KINDS
+        if trigger in forced or trigger in cleaned.approval_reasons
+    )
+    if reasons:
+        cleaned = Coa(
+            coa_id=cleaned.coa_id,
+            side=cleaned.side,
+            seat_id=cleaned.seat_id,
+            tick=cleaned.tick,
+            intent=cleaned.intent,
+            actions=cleaned.actions,
+            rationale=cleaned.rationale,
+            risk=cleaned.risk,
+            expected_moe=cleaned.expected_moe,
+            confidence_milli=cleaned.confidence_milli,
+            approval_required=True,
+            approval_reasons=reasons,
+            source=cleaned.source,
+        )
+    return CoaVerdict(
+        coa=cleaned,
+        problems=tuple(problems),
+        dropped_rationale=tuple(dropped_rationale),
+        dropped_actions=dropped_actions,
+        trimmed=trimmed,
+        forced=forced,
+        coverage_milli=coverage,
+    )
+
+
+__all__ = [
+    "ACTION_EXTRA_KEYS",
+    "CLAIM_MAX_CHARS",
+    "FIRE_KINDS",
+    "MAX_PRIORITIES",
+    "MAX_RATIONALE",
+    "MAX_RISK_DRIVERS",
+    "PRE_APPROVAL_TRIGGERS",
+    "RATIONALE_KINDS",
+    "RISK_LEVELS",
+    "TRIGGER_KINDS",
+    "Coa",
+    "CoaAction",
+    "CoaRisk",
+    "CoaSource",
+    "CoaVerdict",
+    "Intent",
+    "Rationale",
+    "RationaleKind",
+    "Risk",
+    "TriggerKind",
+    "coa_triggers",
+    "from_orders",
+    "parse",
+    "triggers_by_action",
+    "validate",
+]
+```
+
 ## 7. 웹 UI와 리플레이
 
 ### 7.1 화면
@@ -6053,6 +6972,8 @@ def plan_from_facts(
 | `/matches` | GET | 매치 요약 목록 |
 | `/matches/{id}` | GET | 요약·상태 |
 | `/matches/{id}/orders` | POST | 인간 명령 접수 |
+| `/matches/{id}/coa` | GET | 최신 COA와 승인 큐(`?side=`) — 보류 항·트리거·만료 틱(§6.10, P4-6) |
+| `/matches/{id}/approval` | POST | 보류 항 승인·기각·수정 — `{"side", "coa_id", "action", "indexes?", "reject_reason?"}` |
 | `/matches/{id}/stream` | WS | 상태·이벤트 스트림 |
 | `/matches/{id}/map` | GET | 정적 지도(지형·목표·보급로 형상·공역) |
 | `/matches/{id}/replay` | GET | 리플레이 매니페스트·구간 |
@@ -6131,6 +7052,7 @@ def plan_from_facts(
 | `harness/scheduler.py` | `AgentSlot`(cadence·deadline·seat_id) · `AgentScheduler`(inline/threaded) · `Decision`(seat_id·fallback) |
 | `harness/prompt_budget.py` | `assemble` — 섹션 조립·토큰 추정(`ceil(utf8_bytes/4)`)·압축 사다리 L0~L4 · `PromptTelemetry`(§7.4, N-26) |
 | `harness/seat.py` | `SeatSpec` · `seats_for(mode)` — 기본은 진영당 `TOC-C2` 1좌석, `legacy`는 3좌석 대조군(N-27) |
+| `harness/approval.py` | `ApprovalSpec`(정책·타임아웃·트리거·ROE 구역) · `ApprovalQueue`(보류·승인·기각·수정·만료·감사) · `CoaBook` 몫(`coa.{SIDE}.jsonl`) · `verify_approval` · `metrics.approval`(P4-6) |
 | `harness/fallback.py` | `fallback_orders` — 3연속 실패·예산 소진 시 결정론 기본 태스크(순수, §4.11) |
 | `harness/router.py` | `OrderRouter`(판정 기록·인간 잠금·중복 사격) · `DeliveryQueue`(전달 지연) |
 | `harness/tier.py` | `RoutingSpec`·`TierSpec`·`TierBinding`·`SeatTierState` — 티어별 어댑터 조립·긴급도 신호·지연 사전(P4-4) |
@@ -6147,7 +7069,7 @@ def plan_from_facts(
 | `server/map_api.py` | 정적 지도 페이로드(지형·목표·보급로·공역) |
 | `server/static.py` | `web/dist` 정적 서빙(빌드 없으면 `/`에 빌드 안내) |
 | `server/replay_app.py` | 리플레이 앱 팩토리·`/replay/*`·재생 WS |
-| `cli.py` | `cg` 엔트리포인트(`match new/run/serve`, `replay serve/verify/routing/credit`, `eval run`, `report`) |
+| `cli.py` | `cg` 엔트리포인트(`match new/run/serve`, `replay serve/verify/routing/credit/approval`, `eval run`, `report`) |
 
 **스케줄 모드** — 엔진은 어댑터를 기다리지 않는다(D-5, N-19).
 
@@ -6177,6 +7099,8 @@ def plan_from_facts(
 | `/matches/{id}/stop` | POST | 중단 → `result.json`에 `stopped: true` |
 | `/matches/{id}/orders` | POST | 부록 B Order JSON + `side`. 봉투(issuer=HUMAN, priority=0, 30초 만료)는 서버가 채운다 |
 | `/matches/{id}/override` | POST | `{"unit_id", "action": "CLAIM"\|"RELEASE"}` — 클릭/해제(H-2) |
+| `/matches/{id}/coa` | GET | 최신 COA·승인 큐(`?side=`). `fog` 관점은 한 진영만 본다(I-6) |
+| `/matches/{id}/approval` | POST | `approve`·`reject`(사유 코드)·`modify`(부분 승인). 승인된 항은 **다음 틱** 명령 대기열로 들어가고 부대 잠금은 걸지 않는다(§4.5) |
 | `/matches/{id}/snapshot` | GET | `side`·`role`·`formation_id` — 어댑터가 보는 것과 같은 `FogOfWarSnapshot` |
 | `/matches/{id}/state` | GET | 관전자 상태(최신 틱, WS `state`와 같은 형태) |
 | `/matches/{id}/metrics` | GET | §8.2 부분집합(T0) + 예산 기록 |
@@ -6204,6 +7128,15 @@ def plan_from_facts(
 - `orders.jsonl` 한 줄: `{"tick", "status", "reason", "detail", "source", "reidentified",
   "decision_side", "decision_seq", "order"}` — 결정 → 명령 조인 키(부록 B).
 - `routing.jsonl` 한 줄: §8.6. `chosen_tier="none"`이면 `order_ids`가 비어 있다(라우터가 부른 것이 없다).
+  P4-6은 COA·승인 열을 더한다: `coa_id`·`coa_actions`·`coa_rationale`·`coa_risk`·`approval_required`·
+  `approval_held`·`approval_triggers`. `orders`는 **승인 게이트를 지난 항**만 센다(보류 항은 발행되지 않았다).
+- `coa.{SIDE}.jsonl` 한 줄: `coa_id`·`decision_seq`·`tick`·`intent`·`actions[]`·`rationale[]`·`risk`·
+  `expected_moe`·`confidence_milli`·`approval` + `verdict`(`dropped_rationale`·`dropped_actions`·`trimmed`·
+  `forced`·`coverage_milli`·`approval_held`·`executed`).
+- `operator.jsonl` 한 줄: `seq`·`tick`·`event`(`held`·`approved`·`modified`·`rejected`·`expired`·
+  `auto_approved`·`notice`)·`side`·`seat_id`·`coa_id`·`action_index`·`kind`·`order_id`·`triggers`·`policy`·
+  `source`(`policy`·`operator`·`timeout`·`match_end`)·`reject_reason`·`held_tick`·`expires_tick`·
+  `latency_ticks`. **벽시계 값은 없다** — 같은 시드 두 판이 바이트 동일하다.
 - `hashes.json`: `{"interval_ticks": 100, "entries": [{"tick","hash"}], "final": {...}}`.
 - `metrics.json`은 T0 지표만 담는다(`order_validity`, `msr_uptime`, 판정 사유 분포, 결정 상태 분포,
   예산 사용, 소요 시간). LLM 성능 수치는 여기에 넣지 않는다(§6.1).
@@ -6431,6 +7364,7 @@ delta_hz = 10
 | `cg replay serve runs/{id}` | 리플레이 서버 + 웹 UI |
 | `cg replay verify runs/{id}` | 해시 체인 검증 |
 | `cg replay routing runs/{id}` | `routing.jsonl` ↔ `orders.jsonl` ↔ `credit.{SIDE}.jsonl` 조인 검증 (P4-4) |
+| `cg replay approval runs/{id}` | 승인 감사 검증 — 보류 항별 종결 이벤트 1개·`approval_held` 합 일치·`coa_id` 조인 (P4-6) |
 | `cg replay credit runs/{id}` | 라우팅 행으로 창을 되살려 신용 **재계산**·저장 바이트 비교 (§9.6) |
 | `cg eval run --matrix evals/smoke.toml --out evals` | 스위트 실행(매치업 × 시드 × 좌석) → `report.json`·`report.md` |
 | `cg eval run --tournament rulebot,llm:MODEL --seeds 7-26` | 라운드로빈 토너먼트(모든 짝, 양 좌석) |
@@ -6438,8 +7372,8 @@ delta_hz = 10
 | `cg report runs/{id}` | `report.md` 재생성 |
 
 **구현 상태 (Phase 3)**: `cg match new`·`cg match run`·`cg match serve`·`cg replay serve`·
-`cg replay verify`·`cg replay routing`·`cg replay credit`·`cg report`·`cg eval run`·
-`cg eval compare`와 `cg version`이 동작한다.
+`cg replay verify`·`cg replay routing`·`cg replay credit`·`cg replay approval`·`cg report`·
+`cg eval run`·`cg eval compare`와 `cg version`이 동작한다.
 `--blue-agent`/`--red-agent`와 역할별 선택자(`rulebot` | `llm[:MODEL][@BASE_URL]`), `--pacing-ms`가
 붙었고 `POST /matches`도 `blue_agent`/`red_agent`를 받는다. LLM이 낀 매치는 **가속(`speed = 0`)을
 거부**한다(§6.8). Evals의 `[T2]` 게이트(`CG_ALLOW_REAL` + `CG_MAX_USD`)는 §8.5.
@@ -6509,7 +7443,7 @@ delta_hz = 10
 | **P4-3** | **프롬프트 상한 (완료)** | `harness/prompt_budget.py`(L0~L4·`PromptTelemetry`), 온톨로지 요약 재작성(344→163), SYSTEM 압축(787→676), L1a 공중 직사각형 런·L1c `[x,y]`·L1d 유닛 열 지향 표, `PreparedPrompt` 경계 | 두 시나리오·양 진영·틱 0/500/1,500/3,000에서 추정 ≤ 2,200(실측 1,644~2,091), L4 경로가 `SKIPPED`+`prompt_over_cap`으로 계상되고 HTTP 요청 0 — `test_prompt_budget.py`·`test_prompt_sections.py`·`test_prompt_budget_match.py` | `[T0]` |
 | **P4-4** | **모멘트 라우터 (완료)** | `agents/league/router.py`(순수 `RouterContext` → `TierPlan`) · `harness/tier.py`(티어별 모델·데드라인·지연 사전·예산 가드) · `harness/routing.py`(`routing.jsonl`·`metrics.routing`·`manifest.routing`) · `harness/verify.py`(`cg replay routing`·`cg replay credit`) · 신용 행 `tier`/`deadline_margin_ms`/`late` 연동 | 라우팅 **순수성**(import 계약 + AST 테스트)·**재현성**(같은 시드 두 판 결정 다이제스트 동일)·**조인 무결성**(`order_ids` ⊆ `orders.jsonl`, `none` → 빈 명령, `credit.tier == chosen_tier`)·`no_tier_fits`·`prompt_over_cap` `SKIPPED` 계상·**신용 재계산이 저장 바이트와 일치** — `test_harness_moment_router.py`·`test_harness_tier.py`·`test_harness_scheduler_tier.py`·`test_moment_router_match.py`·`test_routing_verify.py` | `[T0]` |
 | **P4-5** | **결정 단위 신용 (완료)** | `harness/credit.py` — +150/+300틱 창·중복 균등 분할·절단·워밍업 300, `credit.{SIDE}.jsonl`(진영 투영), `metrics.credit`, 결정 행에 프롬프트 추정 토큰·토큰·비용(µUSD) | 동일 시드 2회 `credit.{SIDE}.jsonl` **바이트 동일**(행에 벽시계 값 없음) · 행 수 == 결정 수(`SKIPPED` 포함) · **승패 역전 단위 테스트**(패배 판의 좋은 결정 > 0, 승리 판의 나쁜 결정 < 0, 승자만 뒤집으면 행 동일) — `test_harness_credit.py`·`test_credit_match.py`. 재계산 CLI(`cg opeval credit`)는 P4-4 `routing.jsonl` 이후 | `[T0]` |
-| P4-6 | COA·승인 | `agents/league/coa.py`, `harness/approval.py`, `operator.jsonl` | 근거 참조 무결성, ROE 트리거 강제, 승인·기각 감사 행 수 일치 | `[T0]` |
+| **P4-6** | **COA·승인 (완료)** | `agents/league/coa.py`(봉투·근거 무결성·트리거) · `harness/approval.py`(정책 A-0/A-1/A-2·큐·만료·감사·`verify_approval`) · `harness/scheduler.py`(게이트·`approval_pending` 실연결) · `harness/routing.py`(`coa_id`·`approval_*`) · `coa.{SIDE}.jsonl`·`operator.jsonl` · `GET /matches/{id}/coa`·`POST /matches/{id}/approval` · `cg replay approval` | 근거 참조 무결성(없는 id 거부·`dropped_rationale` 계상) · ROE 트리거 강제(에이전트 신고 무관) · 미보류 항 즉시 실행 · 보류 항 만료가 **틱으로 결정** · 보류 항 하나에 종결 이벤트 1개·`approval_held` 합 == `held` 감사 행 · 같은 시드 두 판 `coa`·`operator` 바이트 동일 · **`core/` 0줄** — `test_league_coa.py`·`test_harness_approval.py`·`test_harness_approval_router.py`·`test_approval_match.py` | `[T0]` |
 | P4-7 | 리플렉터 | 분류 16종, 제안 13종, 섹션 상한 | 합성 트레이스로 각 분류 1건, 상한 초과 시 `None` | `[T0]` |
 | P4-8 | 작전 평가·게이트 | 시즌·MOE·앵커·rung·`gate.json`·롤백 | fixture 시즌 결정적 재현, G-1~G-11 산식 테스트 | `[T0]` |
 | P4-9 | 오퍼레이터 콘솔 | `ws.py` COA·승인·MOE 블록, 콘솔 패널 6개 | `fog` 뷰 격리, 승인 큐 상호작용 E2E | `[T0]` |
@@ -6793,6 +7727,36 @@ CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
 > 아티팩트에서 다시 유도된다. **말할 수 없는 것**: 모멘트 라우팅이 비용을 낮추고 임무 성과를 지킨다는
 > 주장(C-7)은 **모델 호출 실측 `[T2]`** 이다 — 룰봇 판의 비용은 0이고, 위 표의 절감 항목은 두 티어가
 > 모두 측정되기 전까지 `null`이다.
+
+### 12.10 PR #14에서 실행한 것 (2026-12-16, COA·승인 P4-6)
+
+| 항목 | 값 | 계층 | 경로 |
+|---|---|---|---|
+| pytest | **506 passed** (기존 454 + 신규 52) | T0 | `uv run pytest` |
+| COA 봉투 (기본값 = 게이트 꺼짐, 1,200틱 seed 7) | 결정 48 = COA 행 48, action 447, 승인 0 | T0 | `runs/…/coa.BLUE.jsonl`, `metrics.approval` |
+| A-2 (고영향만 사전 승인) | action 482 중 **59 보류**, 59 **만료**(오퍼레이터 없음), `order_validity` 0.982 → 0.993, 수락 439 → 420 | T0 | `operator.jsonl`, `metrics.approval` |
+| A-2 6,000틱(전멸 4,284틱) | 결정 172, action 1,777, 보류/만료 **280**, 수락 1,109 → 1,001 | T0 | 같음 |
+| A-1 (자동 실행 + 사후 검토) | 보류 0, `auto_approved` 26 — **해시·수락 수가 기본값과 동일**(`cf5811e05e6f`) | T0 | `test_approval_match.py` |
+| A-0 (모두 승인) | action 504 전부 보류·만료, 수락 **0** — 관찰 모드가 실제로 지휘를 멈춘다 | T0 | 같음 |
+| 근거 참조 무결성 | 없는 `ref`만 버리고 명령은 유지 · `coverage_milli` 0↔1000 · `dropped_rationale` 계상 | T0 | `test_league_coa.py` |
+| ROE 트리거 강제 | 에이전트 `approval.required=false`여도 제한 구역 화력은 `approval_required=true` | T0 | 같음 |
+| 감사 행 수 일치 | `held` 59 = 종결 59(`expired`) = 라우팅 `approval_held` 합 59 · `cg replay approval` OK | T0 | `operator.jsonl` |
+| 같은 시드 재현 | `coa.{SIDE}.jsonl`·`operator.jsonl` **바이트 동일**(행에 벽시계 값 없음) · 상태 해시 동일 | T0 | `test_approval_match.py` |
+| 조인·재계산 | `cg replay routing` OK · `cg replay credit` 재계산 == 저장 바이트(보류 항은 발행되지 않아 조인에 안 남는다) | T0 | `harness/verify.py` |
+| API | `GET /matches/{id}/coa` · `POST /matches/{id}/approval`(approve·reject·modify, 모르는 COA는 404) | T0 | `test_approval_match.py` |
+| LLM COA 봉투 | 모델이 `actions`+`rationale`+`risk`를 내면 버려지지 않고 `coa.BLUE.jsonl`에 남는다(`source="envelope"`) | T0 | 같음 |
+| mypy / ruff / import 계약 / SPEC | 0 오류 · 0 변경 · **6 kept** · 22 contract modules·21 checks passed | T0 | `make check`, `lint-imports`, `verify_spec.py` |
+| 코어·기준선 | `core/` **0줄**, `golden/*` 불변, 레거시 3좌석 대조군 해시 불변 | T0 | `git diff --stat`, `test_legacy_seats.py` |
+
+> **말할 수 있는 것**: COA 봉투가 근거·리스크·승인요구를 담아 결정마다 남고, 고영향 항은 정책에 따라
+> 실제로 엔진에 닿지 않으며, 승인·기각·만료가 **틱으로 결정되는 감사 행**과 1:1로 맞는다. **말할 수
+> 없는 것**: 오퍼레이터가 붙은 A-2가 임무 성과를 지킨다는 주장(R-24·C-12)은 **사람이 개입하는 실측**이다
+> — 위 표의 만료 수는 오퍼레이터가 **없는** 판에서 고영향 항이 버려진 양이다.
+>
+> **기본값이 꺼짐인 이유**: A-2를 기본으로 켜면 위 표처럼 룰봇 기준선의 수락 수·상태 해시가 바뀐다.
+> 기준선(`golden/*`·`test_legacy_seats.py`의 PRE_P4_2)은 "같은 코드면 같은 결과"의 닻이라 P4-6에서
+> 뒤집지 않았다. 켜는 것은 매치·번들 설정(`[approval] enabled = true`)이고, 콘솔 모드(P4-9)의 운영
+> 기본값 전환은 기준선 재측정과 함께 별도 PR이다.
 
 ## 부록 A-1. 온톨로지 카탈로그 로더 — `scenarios/ontology.py`
 

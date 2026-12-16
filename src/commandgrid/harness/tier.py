@@ -230,8 +230,17 @@ def _chebyshev(a: tuple[int, int], b: tuple[int, int]) -> int:
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
 
-def urgency_signals(snapshot: FogOfWarSnapshot, state: SeatTierState) -> UrgencySignals:
-    """스냅샷(자기 진영 시야) + 세션 상태 → 긴급도 사실(§8.3). 상대의 실제 상태는 읽지 않는다."""
+def urgency_signals(
+    snapshot: FogOfWarSnapshot,
+    state: SeatTierState,
+    *,
+    operator_override_last: bool = False,
+) -> UrgencySignals:
+    """스냅샷(자기 진영 시야) + 세션 상태 → 긴급도 사실(§8.3). 상대의 실제 상태는 읽지 않는다.
+
+    `operator_override_last`는 승인 큐가 정한다(P4-6) — 직전 COA가 기각됐다면 판단이 뒤집혔다는
+    뜻이므로 더 깊게 본다(§8.3).
+    """
     comms_severed = any(unit.comms == "SEVERED" for unit in snapshot.own_units)
     msr_degraded = any(route.status in MSR_DEGRADED_STATUSES for route in snapshot.supply)
     objective_lost = any(
@@ -253,7 +262,7 @@ def urgency_signals(snapshot: FogOfWarSnapshot, state: SeatTierState) -> Urgency
         contact_distance=distance,
         orders_last_2=(state.orders_last_2[0], state.orders_last_2[1]),
         intent_age_ticks=snapshot.intent_age_ticks,
-        operator_override_last=False,
+        operator_override_last=operator_override_last,
     )
 
 
@@ -266,10 +275,11 @@ def plan_for(
     budget_micro_left: int | None,
     prompt_over_cap: bool = False,
     approval_pending: int = 0,
+    operator_override_last: bool = False,
     role: str | None = None,
 ) -> TierPlan:
     """관측 1회의 티어 결정. 라우터는 순수 함수이고, 여기서는 입력만 모은다(N-22)."""
-    signals = urgency_signals(snapshot, state)
+    signals = urgency_signals(snapshot, state, operator_override_last=operator_override_last)
     return plan_from_facts(
         seat_id=slot.seat_key,
         role=str(slot.role) if role is None else role,

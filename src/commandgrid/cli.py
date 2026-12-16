@@ -18,6 +18,7 @@ from .evals.gate import RealGate, RealGateError
 from .evals.matrix import SuiteBudgetSpec, SuiteSpec, parse_seeds, slug
 from .evals.report import SuiteReport, write_report
 from .evals.runner import EvalRunner
+from .harness.approval import verify_approval
 from .harness.artifacts import ArtifactStore, render_report
 from .harness.replay import verify_replay
 from .harness.runner import (
@@ -354,6 +355,29 @@ def replay_credit(
             diff = recheck.mismatched.get(side)
             typer.echo(f"  {side}  rows {count}  {'match' if diff is None else diff}")
     if not recheck.ok:
+        raise typer.Exit(code=1)
+
+
+@replay_app.command("approval")
+def replay_approval(
+    run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")],
+    as_json: Annotated[bool, typer.Option("--json", help="결과를 JSON으로 출력")] = False,
+) -> None:
+    """`operator.jsonl`·`coa.{SIDE}.jsonl`·`routing.jsonl`의 승인 감사가 맞는지 본다(P4-6).
+
+    보류 항 하나에 종결 이벤트가 정확히 하나인지, 라우팅 행의 `approval_held` 합이 `held` 감사 행
+    수와 같은지, `coa_id` 조인이 실재하는지를 확인한다(설계 §4.5·§13 P4-6).
+    """
+    verification = verify_approval(_open_run(run))
+    if as_json:
+        typer.echo(json.dumps(verification.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        typer.echo(f"{'OK' if verification.ok else 'BROKEN'}  approval audit")
+        typer.echo(f"  held {verification.held}  resolved {verification.resolved}")
+        typer.echo(f"  coa rows {verification.coa_rows}")
+        for problem in verification.problems:
+            typer.echo(f"  ! {problem}")
+    if not verification.ok:
         raise typer.Exit(code=1)
 
 

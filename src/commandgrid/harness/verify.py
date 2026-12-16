@@ -155,6 +155,8 @@ def _decision_input(
         fallback=bool(row["fallback"]),
         tier=str(row["chosen_tier"]),
         deadline_margin_ms=int(row["deadline_margin_ms"]),
+        approval_required=bool(row.get("approval_required", False)),
+        approval_held=int(row.get("approval_held", 0)),
     )
 
 
