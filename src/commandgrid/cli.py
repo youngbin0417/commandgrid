@@ -33,6 +33,7 @@ from .harness.runner import (
     merge_agent_spec,
 )
 from .harness.seat import seats_for
+from .harness.verify import recompute_credit, verify_routing
 from .server.app import create_app
 from .server.replay_app import create_replay_app
 from .server.static import web_dist_path
@@ -316,6 +317,43 @@ def replay_verify(
             typer.echo(f"  expected {verification.expected}")
             typer.echo(f"  actual   {verification.actual}")
     if not verification.ok:
+        raise typer.Exit(code=1)
+
+
+@replay_app.command("routing")
+def replay_routing(
+    run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")],
+    as_json: Annotated[bool, typer.Option("--json", help="결과를 JSON으로 출력")] = False,
+) -> None:
+    """`routing.jsonl` ↔ `orders.jsonl` ↔ `credit.{SIDE}.jsonl` 조인을 검증한다(P4-4, 부록 B)."""
+    verification = verify_routing(_open_run(run))
+    if as_json:
+        typer.echo(json.dumps(verification.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        typer.echo(f"{'OK' if verification.ok else 'BROKEN'}  routing rows {verification.rows}")
+        for side, count in sorted(verification.decisions.items()):
+            typer.echo(f"  {side}  decisions {count}")
+        for problem in verification.problems:
+            typer.echo(f"  ! {problem}")
+    if not verification.ok:
+        raise typer.Exit(code=1)
+
+
+@replay_app.command("credit")
+def replay_credit(
+    run: Annotated[Path, typer.Argument(help="runs/{match_id} 경로")],
+    as_json: Annotated[bool, typer.Option("--json", help="결과를 JSON으로 출력")] = False,
+) -> None:
+    """라우팅 행으로 결정 경계를 되살려 신용을 **재계산**하고 저장본과 비교한다(설계 §9.6)."""
+    recheck = recompute_credit(_open_run(run))
+    if as_json:
+        typer.echo(json.dumps(recheck.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        typer.echo(f"{'OK' if recheck.ok else 'MISMATCH'}  {recheck.reason}")
+        for side, count in sorted(recheck.rows.items()):
+            diff = recheck.mismatched.get(side)
+            typer.echo(f"  {side}  rows {count}  {'match' if diff is None else diff}")
+    if not recheck.ok:
         raise typer.Exit(code=1)
 
 

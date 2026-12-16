@@ -14,7 +14,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -22,6 +22,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..agents import OpenAICompatibleAdapter, RuleBotAdapter
+from ..agents.league.router import TIER_ORDER, Tier
 from ..agents.llm import LLMSettings
 from ..core.agents import AgentAdapter, AgentQuota, AsyncAgentAdapter, BudgetUsage
 from ..core.ids import PROTOCOL_VERSION, TICK_MS, Side, UnitId
@@ -45,6 +46,7 @@ from .credit import (
 from .prompt_budget import PROMPT_CAP_TOKENS
 from .prompt_budget import aggregate as aggregate_prompt_tokens
 from .router import DeliveryQueue, OrderRouter, RoutedOrder
+from .routing import ROUTING_SCHEMA, RouteInput, RoutingLedger
 from .scheduler import AgentScheduler, AgentSlot, Decision, SchedulerMode
 from .seat import (
     DEFAULT_SEAT_MODE,
@@ -53,6 +55,13 @@ from .seat import (
     c2_seat,
     scheduled_calls,
     seats_for,
+)
+from .tier import (
+    RoutingSpec,
+    TierSpec,
+    build_tier_binding,
+    tier_deadline_ms,
+    tier_env_names,
 )
 
 SCENARIOS: dict[str, Callable[..., WorldState]] = {
@@ -144,6 +153,9 @@ class SideSpec(BaseModel):
 
     commander: AgentSpec = DEFAULT_COMMANDER
     battalion: AgentSpec = DEFAULT_BATTALION
+    #: 티어별 모델·호출 스펙(부록 A `[tier.fast]`). 비우면 진영 설정과 환경변수 이름 규격
+    #: (`CG_{SIDE}_{FAST|DEEP}_LLM_*`)을 쓴다 — 모델 이름은 코드가 아니라 설정이 고른다(D-4).
+    tiers: dict[str, TierSpec] = Field(default_factory=dict)
     human_override: bool = True
 
 
@@ -225,6 +237,8 @@ class MatchConfig(BaseModel):
     #: 프롬프트 하드 상한(§7.1). 2,200이 계약이고, 설정으로는 **낮출 수만 있다**(G-1) —
     #: 상한을 올려 초과를 통과시키는 길은 없다(N-26).
     prompt_cap_tokens: int = Field(default=PROMPT_CAP_TOKENS, ge=1, le=PROMPT_CAP_TOKENS)
+    #: 모멘트 라우팅(설계 §8, P4-4). 기본은 켜짐이고 첫 경기의 사전은 보수적이다(§8.4).
+    routing: RoutingSpec = Field(default_factory=RoutingSpec)
     sides: dict[Side, SideSpec] = Field(default_factory=_default_sides)
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     server: ServerSpec = Field(default_factory=ServerSpec)
@@ -251,6 +265,7 @@ class MatchConfig(BaseModel):
             scheduler_mode=match.get("scheduler_mode", "inline"),
             seat_mode=match.get("seat_mode", DEFAULT_SEAT_MODE),
             prompt_cap_tokens=match.get("prompt_cap_tokens", PROMPT_CAP_TOKENS),
+            routing=RoutingSpec.model_validate(data.get("routing", {})),
             sides=sides,
             budget=BudgetSpec.model_validate(data.get("budget", {})),
             server=ServerSpec.model_validate(data.get("server", {})),
@@ -326,16 +341,21 @@ def build_agent(
     *,
     role: Role,
     default_timeout_ms: int | None = None,
+    tier: Tier | None = None,
 ) -> AgentAdapter | AsyncAgentAdapter:
     """설정 → 어댑터. `rulebot`은 0토큰, `llm`은 OpenAI 호환 엔드포인트다(D-4).
 
     `default_timeout_ms`는 좌석 데드라인이다 — 단일 C2 좌석은 2,000 ms(§4.10)를 넘기지 않는다.
     설정이 `timeout_ms`를 명시했으면 그 값이 이긴다(좌석 데드라인 이하만 허용된다).
+
+    `tier`가 있으면 모델·엔드포인트 이름 조회가 **티어 이름을 먼저** 본다(P4-4):
+    `CG_BLUE_FAST_LLM_MODEL` → `CG_BLUE_LLM_MODEL` → `CG_LLM_MODEL` 순이다(부록 A).
     """
     if spec.adapter == "rulebot":
-        return RuleBotAdapter(side, agent_id=f"rulebot-{side.lower()}-{role.lower()}")
-    base_url = _llm_base_url(spec, side=side)
-    model = _llm_model(spec, side=side)
+        suffix = "" if tier is None else f"-{tier}"
+        return RuleBotAdapter(side, agent_id=f"rulebot-{side.lower()}-{role.lower()}{suffix}")
+    base_url = _llm_base_url(spec, side=side, tier=tier)
+    model = _llm_model(spec, side=side, tier=tier)
     timeout_ms = DEFAULT_DEADLINES_MS[role] if default_timeout_ms is None else default_timeout_ms
     return OpenAICompatibleAdapter(
         _llm_settings(
@@ -343,8 +363,8 @@ def build_agent(
         ),
         side=side,
         role=role,
-        api_key=_llm_api_key(spec, base_url=base_url, side=side),
-        agent_id=_agent_id(side, role, model),
+        api_key=_llm_api_key(spec, base_url=base_url, side=side, tier=tier),
+        agent_id=_agent_id(side, role, model, tier=tier),
     )
 
 
@@ -358,6 +378,41 @@ def agent_spec_for(side_spec: SideSpec, seat: SeatSpec) -> AgentSpec:
     if seat.role == "BATTALION":
         return side_spec.battalion
     return side_spec.commander
+
+
+def merge_tier_spec(
+    base: AgentSpec, tier_spec: TierSpec | None, *, side: Side, tier: Tier
+) -> AgentSpec:
+    """진영 설정 + 티어 스펙(부록 A `[tier.fast]`). 명시한 필드만 덮는다.
+
+    `model_env`는 **이름**이고 값은 환경변수에서 읽는다(N-13). 이름이 있는데 값이 비었으면 설정
+    오류다 — 조용히 다른 모델로 보내면 비용·지연이 다른 판이 된다.
+    """
+    if tier_spec is None:
+        return base
+    updates: dict[str, Any] = {}
+    for name in (
+        "base_url_env",
+        "api_key_env",
+        "max_output_tokens",
+        "temperature",
+        "timeout_ms",
+        "structured_mode",
+    ):
+        value = getattr(tier_spec, name)
+        if value is not None:
+            updates[name] = value
+    if tier_spec.model:
+        updates["model"] = tier_spec.model
+    elif tier_spec.model_env:
+        value = os.environ.get(tier_spec.model_env)
+        if not value:
+            raise MatchConfigError(
+                f"missing model for tier {tier!r}: set {tier_spec.model_env} in the environment "
+                f"(see .env.example; model names are configuration, D-4)"
+            )
+        updates["model"] = value
+    return base.model_copy(update=updates)
 
 
 def _llm_settings(
@@ -389,17 +444,33 @@ def side_env_names(side: Side, kind: str) -> str:
     return SIDE_ENV_TEMPLATE.format(side=side.upper(), kind=kind)
 
 
-def base_url_env_names(side: Side) -> tuple[str, ...]:
-    """엔드포인트를 찾을 환경변수 이름을 우선순위대로. 값이 아니라 **이름**이다."""
-    return (side_env_names(side, "BASE_URL"), DEFAULT_BASE_URL_ENV, *FALLBACK_BASE_URL_ENVS)
+def base_url_env_names(side: Side, tier: Tier | None = None) -> tuple[str, ...]:
+    """엔드포인트를 찾을 환경변수 이름을 우선순위대로. 값이 아니라 **이름**이다.
+
+    `tier`가 있으면 `CG_BLUE_FAST_LLM_BASE_URL`이 진영 공통 이름보다 먼저다(부록 A).
+    """
+    tier_names = () if tier is None else (tier_env_names(side, tier, "BASE_URL"),)
+    return (
+        *tier_names,
+        side_env_names(side, "BASE_URL"),
+        DEFAULT_BASE_URL_ENV,
+        *FALLBACK_BASE_URL_ENVS,
+    )
 
 
-def api_key_env_names(side: Side) -> tuple[str, ...]:
-    return (side_env_names(side, "API_KEY"), DEFAULT_API_KEY_ENV, *FALLBACK_API_KEY_ENVS)
+def api_key_env_names(side: Side, tier: Tier | None = None) -> tuple[str, ...]:
+    tier_names = () if tier is None else (tier_env_names(side, tier, "API_KEY"),)
+    return (
+        *tier_names,
+        side_env_names(side, "API_KEY"),
+        DEFAULT_API_KEY_ENV,
+        *FALLBACK_API_KEY_ENVS,
+    )
 
 
-def model_env_names(side: Side) -> tuple[str, ...]:
-    return (side_env_names(side, "MODEL"), DEFAULT_MODEL_ENV)
+def model_env_names(side: Side, tier: Tier | None = None) -> tuple[str, ...]:
+    tier_names = () if tier is None else (tier_env_names(side, tier, "MODEL"),)
+    return (*tier_names, side_env_names(side, "MODEL"), DEFAULT_MODEL_ENV)
 
 
 def _first_env(names: tuple[str, ...]) -> tuple[str, str] | None:
@@ -410,7 +481,7 @@ def _first_env(names: tuple[str, ...]) -> tuple[str, str] | None:
     return None
 
 
-def _llm_base_url(spec: AgentSpec, *, side: Side) -> str | None:
+def _llm_base_url(spec: AgentSpec, *, side: Side, tier: Tier | None = None) -> str | None:
     """명시 URL > 지정한 환경변수 > 진영별 이름 > 공통 이름 > OpenAI 기본 이름 순.
 
     `base_url_env`를 지정했는데 그 변수가 비었으면 **설정 오류**다 - 조용히 다른 엔드포인트로
@@ -426,18 +497,20 @@ def _llm_base_url(spec: AgentSpec, *, side: Side) -> str | None:
                 "in the environment (see .env.example)"
             )
         return value
-    found = _first_env(base_url_env_names(side))
+    found = _first_env(base_url_env_names(side, tier))
     return None if found is None else found[1]
 
 
-def _llm_api_key(spec: AgentSpec, *, base_url: str | None, side: Side) -> str:
+def _llm_api_key(
+    spec: AgentSpec, *, base_url: str | None, side: Side, tier: Tier | None = None
+) -> str:
     """키는 환경변수에서만 읽는다.
 
     엔드포인트를 직접 지정했으면(로컬 서버) 키가 없어도 된다 - 그런 서버는 보통 인증을 쓰지
     않는다. 기본 엔드포인트를 쓰는 경우에만 키를 요구하고, 어떤 환경변수 **이름**을 채워야
     하는지 알려 준다(값은 절대 기록하지 않는다).
     """
-    names = (spec.api_key_env,) if spec.api_key_env else api_key_env_names(side)
+    names = (spec.api_key_env,) if spec.api_key_env else api_key_env_names(side, tier)
     found = _first_env(names)
     if found is not None:
         return found[1]
@@ -450,11 +523,11 @@ def _llm_api_key(spec: AgentSpec, *, base_url: str | None, side: Side) -> str:
     )
 
 
-def _llm_model(spec: AgentSpec, *, side: Side) -> str:
-    """모델 이름은 선택자 > 설정 > 진영별 환경변수 > 공통 환경변수 순."""
+def _llm_model(spec: AgentSpec, *, side: Side, tier: Tier | None = None) -> str:
+    """모델 이름은 선택자 > 설정 > 티어별 > 진영별 > 공통 환경변수 순(부록 A)."""
     if spec.model:
         return spec.model
-    found = _first_env(model_env_names(side))
+    found = _first_env(model_env_names(side, tier))
     if found is not None:
         return found[1]
     raise MatchConfigError(
@@ -463,9 +536,10 @@ def _llm_model(spec: AgentSpec, *, side: Side) -> str:
     )
 
 
-def _agent_id(side: Side, role: Role, model: str) -> str:
+def _agent_id(side: Side, role: Role, model: str, *, tier: Tier | None = None) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-") or "model"
-    agent_id = f"llm-{side.lower()}-{role.lower()}-{slug}"
+    tag = "" if tier is None else f"-{tier}"
+    agent_id = f"llm-{side.lower()}-{role.lower()}{tag}-{slug}"
     return agent_id[:40].rstrip("-")
 
 
@@ -635,6 +709,8 @@ class MatchRunner:
         #: 결정 단위 신용 장부(설계 §9) — 틱 시야·결정·창을 받아 `credit.{SIDE}.jsonl`을 낸다.
         #: `record=False`에도 계속 돈다: `metrics.credit`은 아티팩트와 무관한 지표다.
         self._credit = CreditBook(self.world.match_id)
+        #: 라우팅 장부(설계 §8.6, P4-4) — 결정마다 한 행. `routing.jsonl`·`metrics.routing`을 낸다.
+        self._routing = RoutingLedger(self.world.match_id)
 
     # ---------- 실행 ----------
 
@@ -764,6 +840,7 @@ class MatchRunner:
             if self._artifacts is not None:
                 for side in SIDES:
                     self._artifacts.write_credit(side, self._credit.jsonl(side))
+                self._artifacts.write_routing(self._routing.jsonl())
                 metrics = self.metrics()
                 self._artifacts.write_hashes(
                     self._hash_entries,
@@ -912,6 +989,8 @@ class MatchRunner:
                 "credit": (
                     self._credit.summary() if self._finished else self._credit.live_summary()
                 ),
+                #: 모멘트 라우팅(설계 §8.7, P4-4) — 티어 비율·사유·여유·티어별 비용/타임아웃.
+                "routing": {**self._routing.summary(), "enabled": self.config.routing.enabled},
                 "decision_latency_ms": {
                     side: {
                         "p50": round(percentile(self._decision_latency[side], 50), 1),
@@ -979,7 +1058,12 @@ class MatchRunner:
         }
 
     def _build_slots(self) -> tuple[AgentSlot, ...]:
-        """좌석 계획 → 스케줄러 슬롯. 좌석 정의는 `harness/seat.py`가 소유한다(N-27)."""
+        """좌석 계획 → 스케줄러 슬롯. 좌석 정의는 `harness/seat.py`가 소유한다(N-27).
+
+        라우팅이 켜져 있으면 좌석마다 **두 티어 어댑터**를 만들고 바인딩을 슬롯에 건다(P4-4).
+        티어별 모델 이름은 설정(`side.*.tiers`)이나 환경변수 이름 규격이 고른다 — 코드에 모델
+        이름이 없다(D-4). 라우팅이 꺼진 좌석은 한 어댑터로 돌고 `tier="fixed"`로 기록된다.
+        """
         slots: list[AgentSlot] = []
         formation_of = {side: self._formation_of(side) for side in SIDES}
         for side in SIDES:
@@ -988,6 +1072,9 @@ class MatchRunner:
                 spec = agent_spec_for(side_spec, seat)
                 if spec.cadence_ticks:
                     seat = seat.with_cadence(spec.cadence_ticks)
+                if self.config.routing.enabled:
+                    slots.append(self._tiered_slot(side, side_spec, seat, spec))
+                    continue
                 agent = build_agent(
                     side,
                     spec,
@@ -996,6 +1083,45 @@ class MatchRunner:
                 )
                 slots.append(seat.to_slot(agent))
         return tuple(slots)
+
+    def _tiered_slot(
+        self, side: Side, side_spec: SideSpec, seat: SeatSpec, base_spec: AgentSpec
+    ) -> AgentSlot:
+        """한 좌석의 `fast`/`deep` 두 어댑터 + 라우팅 계약(사전·비용 추정·타임아웃)."""
+        deadline_ms = seat.deadline_ms or DEFAULT_DEADLINES_MS[seat.role]
+        specs: dict[Tier, TierSpec] = {
+            tier: side_spec.tiers.get(tier) or TierSpec() for tier in TIER_ORDER
+        }
+        agents: dict[Tier, AgentAdapter | AsyncAgentAdapter] = {}
+        for tier in TIER_ORDER:
+            tier_agent_spec = merge_tier_spec(
+                base_spec, side_spec.tiers.get(tier), side=side, tier=tier
+            )
+            agents[tier] = build_agent(
+                side,
+                tier_agent_spec,
+                role=seat.role,
+                default_timeout_ms=tier_deadline_ms(deadline_ms, side_spec.tiers.get(tier)),
+                tier=tier,
+            )
+        price = self.tracker.price
+
+        def cost_of(tier: Tier, max_output_tokens: int) -> int:
+            """호출 1회 추정 비용(µUSD). 프롬프트는 상한(2,200)으로 보수적으로 잡는다(§7.6)."""
+            if not price.configured:
+                return 0
+            return price.cost_micro(
+                tokens_in=self.config.prompt_cap_tokens, tokens_out=max_output_tokens
+            )
+
+        binding = build_tier_binding(
+            agents=agents,
+            settings=self.config.routing,
+            deadline_ms=deadline_ms,
+            specs=specs,
+            cost_of=cost_of,
+        )
+        return replace(seat.to_slot(agents["fast"]), tiers=binding)
 
     def _formation_of(self, side: Side) -> str | None:
         for formation in self.world.formations:
@@ -1060,6 +1186,24 @@ class MatchRunner:
                 "warmup_ticks": WARMUP_TICKS,
                 "files": [f"credit.{side}.jsonl" for side in SIDES],
             },
+            #: 모멘트 라우팅 계약 — 정책·임계·사전(경기 시작 동결)·티어별 모델(설계 §8, 부록 A).
+            "routing": {
+                "schema": ROUTING_SCHEMA,
+                "enabled": self.config.routing.enabled,
+                "files": ["routing.jsonl"] if self.config.routing.enabled else [],
+                "policy": self.config.routing.policy,
+                "fixed_tier": self.config.routing.fixed_tier,
+                "safety_ms": self.config.routing.safety_ms,
+                "min_margin_ms": self.config.routing.min_margin_ms,
+                "deep_min_urgency": self.config.routing.deep_min_urgency,
+                "escalate_after_timeouts": self.config.routing.escalate_after_timeouts,
+                "urgency_weights": self.config.routing.urgency.model_dump(),
+                "seats": [
+                    {"seat_id": slot.seat_key, **slot.tiers.summary()}
+                    for slot in self._scheduler.slots
+                    if slot.tiers is not None
+                ],
+            },
         }
 
     def _account(self, routed: RoutedOrder) -> None:
@@ -1093,18 +1237,21 @@ class MatchRunner:
             for item in rows:
                 if not item.verdict.accepted:
                     rejected[item.verdict.reason] = rejected.get(item.verdict.reason, 0) + 1
+            accepted = sum(1 for item in rows if item.verdict.accepted)
+            order_ids = tuple(item.order.order_id for item in rows)
+            seat_id = decision.seat_id or f"{decision.side}:{decision.role}"
             self._credit.record(
                 DecisionInput(
                     side=decision.side,
-                    seat_id=decision.seat_id or f"{decision.side}:{decision.role}",
+                    seat_id=seat_id,
                     role=str(decision.role),
                     decision_seq=decision.decision_seq,
                     tick=tick,
                     status=decision.status,
                     issued=len(decision.orders),
-                    accepted=sum(1 for item in rows if item.verdict.accepted),
+                    accepted=accepted,
                     rejected_by_reason=rejected,
-                    order_ids=tuple(item.order.order_id for item in rows),
+                    order_ids=order_ids,
                     prompt_tokens=decision.prompt_tokens,
                     prompt_trims=decision.prompt_trims,
                     prompt_over_cap=decision.prompt_over_cap,
@@ -1113,8 +1260,66 @@ class MatchRunner:
                     cached_tokens_in=decision.cached_tokens_in,
                     cost_usd_micro=decision.cost_usd_micro,
                     fallback=decision.fallback,
+                    tier=decision.tier,
+                    deadline_margin_ms=(
+                        None if decision.plan is None else decision.plan.deadline_margin_ms
+                    ),
                 )
             )
+            self._record_route(tick, decision, accepted=accepted, order_ids=order_ids)
+
+    def _record_route(
+        self,
+        tick: int,
+        decision: Decision,
+        *,
+        accepted: int,
+        order_ids: tuple[str, ...],
+    ) -> None:
+        """결정 1건 → `routing.jsonl` 1행(설계 §8.6). 라우팅이 꺼진 매치는 행이 없다."""
+        if not self.config.routing.enabled:
+            return
+        plan = decision.plan
+        # 조인 계약(부록 B): `chosen_tier == "none"`이면 `order_ids`가 비어 있다. 라우터가 부르지
+        # 않은 결정의 명령은 **결정론 폴백**이 낸 것이고(`fallback=true`), `orders.jsonl`에만 있다.
+        called = decision.tier != "none"
+        self._routing.record(
+            RouteInput(
+                match_id=self.world.match_id,
+                side=decision.side,
+                seat_id=decision.seat_id or f"{decision.side}:{decision.role}",
+                role=str(decision.role),
+                decision_seq=decision.decision_seq if decision.decision_seq is not None else -1,
+                tick=tick,
+                chosen_tier=decision.tier,
+                reason="fixed" if plan is None else plan.reason,
+                deadline_ms=0 if plan is None else plan.deadline_ms,
+                timeout_ms=0 if plan is None else plan.timeout_ms,
+                deadline_margin_ms=0 if plan is None else plan.deadline_margin_ms,
+                urgency=0 if plan is None else plan.urgency,
+                urgency_terms=() if plan is None else plan.urgency_terms,
+                prior_p95_ms=0 if plan is None else plan.prior_p95_ms,
+                safety_ms=0 if plan is None else plan.safety_ms,
+                fallback_tier=None if plan is None else plan.fallback_tier,
+                escalated=bool(plan is not None and plan.escalated),
+                policy=self.config.routing.policy,
+                outcome=decision.status,
+                orders=len(decision.orders) if called else 0,
+                accepted=accepted if called else 0,
+                dropped=decision.orders_dropped,
+                retries=decision.retries,
+                adapter_latency_ms=decision.latency_ms,
+                cost_usd_micro=decision.cost_usd_micro,
+                tokens_in=decision.tokens_in,
+                tokens_out=decision.tokens_out,
+                cached_tokens_in=decision.cached_tokens_in,
+                prompt_tokens=decision.prompt_tokens,
+                prompt_trims=decision.prompt_trims,
+                prompt_over_cap=decision.prompt_over_cap,
+                fallback=decision.fallback,
+                order_ids=order_ids if called else (),
+            )
+        )
 
     def _log_order(self, tick: int, routed: RoutedOrder) -> None:
         if self._artifacts is None:
@@ -1127,6 +1332,9 @@ class MatchRunner:
                 "detail": routed.verdict.detail,
                 "source": routed.source,
                 "reidentified": routed.reidentified,
+                # 결정 → 명령 조인 키(부록 B). 사람 명령은 결정이 없으므로 None이다.
+                "decision_side": routed.decision_side,
+                "decision_seq": routed.decision_seq,
                 "order": routed.order.model_dump(mode="json"),
             }
         )

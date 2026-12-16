@@ -163,6 +163,8 @@ class DecisionInput:
     cost_usd_micro: int = 0
     fallback: bool = False
     tier: str = "fixed"
+    #: 라우터가 이 결정에 남긴 여유(ms, §8.2). 라우팅이 없으면 `None`이다.
+    deadline_margin_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -215,6 +217,7 @@ class DecisionRecord:
     linked_units_close_short: int
     linked_units_close_long: int
     validity_permille: int
+    deadline_margin_ms: int | None
     late: int
     window_short: tuple[int, int]
     window_long: tuple[int, int]
@@ -402,7 +405,7 @@ class CreditBook:
             long_close, long_truncated = _close_view(
                 views, decision.tick + WINDOW_LONG_TICKS, last_tick
             )
-            late = 1 if decision.status == "TIMEOUT" else 0
+            late = _late(decision.status, decision.deadline_margin_ms)
             short = score_window(
                 opened,
                 short_close,
@@ -458,6 +461,7 @@ class CreditBook:
                     validity_permille=(
                         0 if decision.issued <= 0 else decision.accepted * 1000 // decision.issued
                     ),
+                    deadline_margin_ms=decision.deadline_margin_ms,
                     late=late,
                     window_short=(
                         decision.tick,
@@ -538,6 +542,20 @@ class CreditBook:
             "negative": sum(1 for value in eligible if value < 0),
             "digest": {side: self.digest(side) for side in SIDES},
         }
+
+
+def _late(status: DecisionStatus, deadline_margin_ms: int | None) -> int:
+    """이 결정이 늦었는가(§9.2 `late`).
+
+    - `TIMEOUT`은 늦은 결정이다(결과가 데드라인을 넘겼다).
+    - 라우터가 남긴 여유가 **음수**면 계획 자체가 늦다는 뜻이다 — 후보가 없어 호출을 포기한
+      결정(`no_tier_fits`·`budget_guard`)이 여기에 걸린다. 부르지 않은 결정도 "제때 판단하지
+      못했다"는 사실은 남긴다.
+    - 라우팅 이전(여유 없음)에는 타임아웃 판정만 본다(P4-5 동작 보존).
+    """
+    if status == "TIMEOUT":
+        return 1
+    return 1 if deadline_margin_ms is not None and deadline_margin_ms < 0 else 0
 
 
 def _close_view(

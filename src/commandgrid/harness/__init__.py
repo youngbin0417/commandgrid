@@ -18,6 +18,7 @@ from .credit import (
 from .fallback import FALLBACK_STREAK_THRESHOLD, fallback_orders
 from .replay import ReplayVerification, verify_replay
 from .router import DeliveryQueue, OrderRouter
+from .routing import ROUTING_SCHEMA, RouteRecord, RoutingLedger
 from .runner import MatchConfig, MatchResult, MatchRunner, MatchStateError
 from .scheduler import AgentScheduler, AgentSlot, Decision
 from .seat import (
@@ -35,6 +36,8 @@ from .seat import (
     scheduled_calls,
     seats_for,
 )
+from .tier import RoutingSpec, SeatTierState, TierBinding, TierSpec
+from .verify import CreditRecheck, RoutingVerification, recompute_credit, verify_routing
 
 __all__ = [
     "C2_CADENCE_TICKS",
@@ -48,6 +51,7 @@ __all__ = [
     "DEFAULT_SEAT_MODE",
     "FALLBACK_STREAK_THRESHOLD",
     "RECORD_SCHEMA",
+    "ROUTING_SCHEMA",
     "WARMUP_TICKS",
     "WINDOW_LONG_TICKS",
     "WINDOW_SHORT_TICKS",
@@ -56,6 +60,7 @@ __all__ = [
     "ArtifactStore",
     "BudgetTracker",
     "CreditBook",
+    "CreditRecheck",
     "Decision",
     "DecisionRecord",
     "DeliveryQueue",
@@ -66,14 +71,23 @@ __all__ = [
     "OrderRouter",
     "PriceCard",
     "ReplayVerification",
+    "RouteRecord",
+    "RoutingLedger",
+    "RoutingSpec",
+    "RoutingVerification",
     "SeatMode",
     "SeatSpec",
+    "SeatTierState",
     "TickClock",
+    "TierBinding",
+    "TierSpec",
     "c2_seat",
     "fallback_orders",
     "legacy_seats",
+    "recompute_credit",
     "render_report",
     "scheduled_calls",
     "seats_for",
     "verify_replay",
+    "verify_routing",
 ]

@@ -13,6 +13,7 @@ runs/{match_id}/
 │   └── hashes.json        해시 계약 v2 헤더 + 100틱마다 상태 해시(무결성 체인)
 ├── credit.BLUE.jsonl      결정 단위 신용(설계 §9) — BLUE 투영만
 ├── credit.RED.jsonl       결정 단위 신용 — RED 투영만
+├── routing.jsonl          결정별 라우팅·프롬프트 예산(설계 §8.6, P4-4)
 ├── result.json            승자·점수·소요 틱
 ├── metrics.json           지표 + 표본 수
 └── report.md              사람이 읽는 결과
@@ -41,6 +42,7 @@ ARTIFACT_NAMES: tuple[str, ...] = (
     "report.md",
     "credit.BLUE.jsonl",
     "credit.RED.jsonl",
+    "routing.jsonl",
     "replay/events.jsonl",
     "replay/orders.jsonl",
     "replay/locks.jsonl",
@@ -151,6 +153,16 @@ class ArtifactStore:
         target = self.path(f"credit.{side}.jsonl")
         target.write_text(text, encoding="utf-8")
         return target
+
+    def write_routing(self, text: str) -> Path:
+        """결정별 라우팅 행 파일(설계 §8.6). 한 매치의 모든 좌석·진영 행이 순서대로 들어간다."""
+        target = self.path("routing.jsonl")
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def read_routing(self) -> tuple[dict[str, Any], ...]:
+        """라우팅 행. 없으면 빈 튜플(라우팅 이전 아티팩트)."""
+        return self._read_jsonl("routing.jsonl")
 
     def read_credit(self, side: str) -> str:
         """신용 행 파일 본문. 없으면 빈 문자열(구 아티팩트)."""
