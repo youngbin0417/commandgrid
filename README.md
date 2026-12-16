@@ -14,7 +14,7 @@
 | `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-5 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-4·P4-5 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -88,6 +88,26 @@
     (`tests/unit/test_prompt_sections.py`). 상한을 낮춘 매치에서 `SKIPPED`·폴백·`metrics.prompt_budget`
     계상을 확인한다(`tests/integration/test_prompt_budget_match.py`).
 
+- **P4-4 모멘트 라우터** — 매 지휘 관측이 **긴급도**(통신 두절·보급로 손상·목표 상실·근접 접촉·
+  무명령·의도 노후화·직전 기각)와 **데드라인 여유**·잔여 예산을 정수로 접어 `fast`/`deep`을 고른다
+  (설계 §8). 라우터는 **순수 함수**이고(import 계약으로 강제, N-22), 결정마다 근거·여유·비용이
+  `runs/{id}/routing.jsonl` 한 행에 남는다.
+  - **`agents/league/router.py`** — `RouterContext` → `TierPlan`. 사유 7종(`fast_prior_fits`·
+    `deep_urgency`·`escalate_after_timeout`·`budget_guard`·`no_tier_fits`·`prompt_over_cap`·`fixed`),
+    최근 두 번 `deep`이면 임계−1에서 유지(진동 방지).
+  - **티어 슬롯** — 좌석마다 두 어댑터. 모델은 `[side.BLUE.tiers.fast]` 또는 환경변수 이름 규격
+    `CG_{SIDE}_{FAST|DEEP}_LLM_*` → 진영 공통 → 전역 순. 지연 사전은 경기 시작에 동결(기본 fast 60%·
+    deep 95%, 측정 p95로 재보정), 예산이 모자라면 `deep`을 빼고 사유를 `budget_guard`로 남긴다.
+  - **정직한 계상** — 후보 티어가 없으면 부르지 않고 `SKIPPED`/`no_tier_fits`(폴백은 성과 분모 제외),
+    L4는 `prompt_over_cap`, `chosen_tier="none"`이면 `order_ids`가 비어 있다. `metrics.routing`에
+    티어 비율·엔트로피·`escalate_rate`·여유 분포·티어별 타임아웃/비용을 남긴다.
+  - **검증** — `cg replay routing <run>`(라우팅·명령·신용 조인), `cg replay credit <run>`(라우팅 행으로
+    결정 경계를 되살려 `credit.{SIDE}.jsonl`을 **재계산**하고 바이트 비교 — §9.6이 미뤄 둔 경로).
+  - **실측(T0, 룰봇 1,200틱·seed 7, 사전 300/900 ms)** — 결정 48 = 라우팅 행 48, fast 22 / deep 26
+    (`deep_urgency` 26), `escalate_rate` 0.54, 여유 p50 850 ms. 4,293틱 판은 172 = 172, fast 30 /
+    deep 142. 같은 시드 두 판의 라우팅 결정 다이제스트와 신용 행이 동일하고, 재계산이 저장 바이트와
+    일치한다. `fixed:deep` 대조군은 48/48 `deep`.
+
 - **P4-5 결정 단위 신용** — 승패 1비트 대신 **결정 직후 창**의 국지 델타로 신용을 낸다(설계 §9, F-5).
   가치함수가 아니라 **순위·근거 신호**다.
   - **`harness/credit.py`** — 결정마다 `+150`/`+300`틱 창을 열고, 교환·목표·보급·통신·유효명령률·지연을
@@ -107,7 +127,7 @@ uv sync
 uv run pytest                        # Python (unit + determinism + integration)
 uv run ruff check . && uv run ruff format --check .
 uv run mypy --strict src
-uv run lint-imports                  # 계층 경계 계약 4개
+uv run lint-imports                  # 계층 경계 계약 6개 (라우터 순수성 포함)
 uv run python scripts/verify_spec.py # SPEC 계약 코드 == src, 런타임 계층 등재 확인
 
 make web                             # 웹: npm ci → tsc --noEmit → vitest → vite build
@@ -126,9 +146,15 @@ commander = { adapter = "rulebot" }
 
 [side.red]
 commander = { adapter = "rulebot" }
+
+[routing]                  # 2티어 모멘트 라우팅 (기본 켜짐)
+policy = "deadline_first"  # 또는 "fixed" + fixed_tier = "fast"|"deep" (대조군)
+prior_p95_ms = { fast = 300, deep = 900 }   # 생략 시 데드라인 60%/95%
 TOML
 uv run cg match run --config match.toml
 uv run cg replay verify runs/m-s7-east-coast-01
+uv run cg replay routing runs/m-s7-east-coast-01   # 라우팅·명령·신용 조인
+uv run cg replay credit  runs/m-s7-east-coast-01   # 신용 재계산 == 저장 바이트
 
 # 관전·개입: 브라우저에서 http://127.0.0.1:8080/ — 화면에서 새 매치를 만들거나
 uv run cg match serve --config match.toml

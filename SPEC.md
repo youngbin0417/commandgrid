@@ -94,6 +94,16 @@ battalion  = { adapter = "rulebot" }
 max_calls_per_side   = 600        # 생략 시 무제한
 max_tokens_in_side   = 1000000    # 생략 시 무제한
 max_tokens_out_side  = 240000     # 생략 시 무제한
+
+[routing]                         # 모멘트 라우팅(§6.9, P4-4). 기본 켜짐
+policy               = "deadline_first"   # "fixed" = fixed:<tier> 대조군
+fixed_tier           = "fast"
+safety_ms            = 250
+min_margin_ms        = 150
+deep_min_urgency     = 3
+escalate_after_timeouts = 2
+prior_p95_ms         = { fast = 300, deep = 900 }  # 생략 시 데드라인 60%/95%(보수적)
+# 티어 모델은 환경변수 이름 규격 `CG_{SIDE}_{FAST|DEEP}_LLM_MODEL`이 고른다(부록 A).
 ```
 
 **출력** — `runs/{match_id}/`
@@ -106,6 +116,7 @@ runs/m-2026-12-15T11-30-00-blue-vs-rulebot/
 │   ├── events.jsonl       # 틱별 이벤트 (관전·분석용)
 │   ├── orders.jsonl       # 수락/거부된 모든 명령 + 판정 사유
 │   └── hashes.json        # 계약 v2 헤더 + 100틱마다 상태 해시 (무결성 체인)
+├── routing.jsonl          # 결정별 티어·긴급도·여유·프롬프트 예산·비용 (§8.6, P4-4)
 ├── result.json            # 승자·점수·지표·소요 틱
 ├── metrics.json           # §8.2 지표 전체 + 표본 수
 └── report.md              # 사람이 읽는 결과 (지표 + 대표 장면 + 한계)
@@ -5584,6 +5595,420 @@ def _clipped(text: str) -> str:
 
 ---
 
+### 6.9 모멘트 라우터 — `agents/league/router.py` (P4-4)
+
+매 지휘 관측마다 **긴급도(상태 변화)** 와 **데드라인 여유**를 정수로 접어 `fast`/`deep` 중 하나를
+고르는 **순수 함수**다(N-22). 클록·난수·환경변수·네트워크를 읽지 않으므로 같은 컨텍스트는 같은
+티어를 내고, 그 결정이 `routing.jsonl` 한 행에 남는다(설계 §8).
+
+| 요소 | 계약 |
+|---|---|
+| `RouterContext` | 좌석·틱·실효 데드라인, 허용 티어, 티어별 지연 사전(`prior_p95_ms`)·추정 비용(µUSD)·타임아웃·출력 상한, 긴급도(점수·항), 연속 타임아웃, 잔여 예산, 최근 티어 이력, 승인 대기, L4 여부, 정책·임계값 |
+| `TierPlan` | `tier`(`fast`·`deep`·`none`), `timeout_ms`(≤ 실효 데드라인), `max_output_tokens`, `fallback_tier`, `reason`, `deadline_margin_ms`, `urgency`·`urgency_terms`, 근거값(`deadline_ms`·`prior_p95_ms`·`safety_ms`) |
+| 사유 | `fast_prior_fits` · `deep_urgency` · `escalate_after_timeout` · `budget_guard` · `no_tier_fits` · `prompt_over_cap` · `fixed` |
+| 긴급도 항 | `comms_severed`(3) · `msr_degraded`(3) · `objective_lost`(3) · `contact_within_3`(2) · `no_orders_last_2`(1) · `intent_age_over_450`(1) · `operator_override_last`(1) — 가중치는 학습 대상(P4-7), P4-4는 동결값 |
+| 선택 규칙 | ① 허용 티어 ② `margin = deadline - prior_p95 - safety ≥ min_margin` ③ 잔여 예산 < `deep` 추정 비용이면 `deep` 제외 ④ 후보 없음 → `none` ⑤ 긴급도 ≥ `deep_min_urgency`(승인 대기 없음) → `deep` ⑥ 연속 타임아웃 ≥ 임계 → `deep` ⑦ 예산 때문에 못 올렸으면 `fast`+`budget_guard` ⑧ 아니면 가장 싼 후보(`fast_prior_fits`) |
+| 진동 방지 | 최근 두 번이 `deep`이고 긴급도가 임계-1 이상이면 `deep` 유지(`tier_history`) |
+| `fixed:<tier>` 대조군 | `policy="fixed"`는 긴급도를 무시하고 그 티어만 쓴다. 단 데드라인·예산 가드는 지난다 — "고정"이 "타임아웃"을 뜻하지 않는다 |
+
+```python
+# file: src/commandgrid/agents/league/router.py
+"""모멘트 라우터 — 매 지휘 관측의 2티어(`fast`/`deep`) 결정 (설계 §8, N-22, P4-4).
+
+이 모듈은 **순수 함수**다: `RouterContext` → `TierPlan`. 클록·난수·네트워크·환경변수를 읽지
+않는다(import 계약이 막는다). 그래서 같은 컨텍스트는 언제나 같은 티어를 내고, 라우팅 결정은
+같은 시드 두 판에서 재현된다.
+
+무엇을 정하는가
+
+- **긴급도**: 상태 변화(통신 두절·보급로 손상·목표 상실·근접 접촉·무명령·의도 노후화·직전 기각)를
+  정수 가중합으로 접는다(§8.3 표). 가중치와 임계값이 **학습 대상**이다(§10.4 M-4).
+- **데드라인 여유**: `margin[t] = deadline_ms - prior_p95_ms[t] - safety_ms`. 사전은 경기 시작에
+  동결된다(I-3). 여유가 `min_margin_ms` 미만인 티어는 후보에서 빠진다.
+- **예산 가드**: 잔여 예산(µUSD)이 `deep` 호출 추정 비용보다 적으면 `deep`을 후보에서 뺀다.
+- **선택 순서**(§8.3): 후보 없음 → `none`(`no_tier_fits`). 긴급하면 `deep`(`deep_urgency`),
+  연속 타임아웃이 임계를 넘으면 `deep`(`escalate_after_timeout`), 아니면 가장 싼 후보
+  (`fast_prior_fits`). 예산 때문에 `deep`을 못 올렸으면 사유를 `budget_guard`로 남긴다 —
+  "긴급했는데 안 올렸다"는 사실을 숨기지 않는다.
+- **진동 방지**: 최근 두 번이 `deep`이고 긴급도가 임계보다 1 낮은 정도면 `deep`을 유지한다.
+  임계 바로 아래에서 두 티어를 오가는 것은 판단이 아니라 잡음이다.
+
+`fixed:<tier>` 대조군(`policy="fixed"`)도 같은 가드(허용·여유·예산)를 지난다. 대조군이 데드라인을
+어기는 것을 "고정"이라고 부르지는 않는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Final, Literal
+
+#: 티어 이름. 모델 이름은 설정에만 있고 여기에는 없다(D-4).
+Tier = Literal["fast", "deep"]
+#: 실제로 부른 티어 또는 부르지 않았음(`none`).
+ChosenTier = Literal["fast", "deep", "none"]
+#: 결정 사유(부록 A `[routing]`·설계 §8.2). 코드가 늘면 여기와 SPEC 표를 함께 고친다.
+PlanReason = Literal[
+    "fast_prior_fits",
+    "deep_urgency",
+    "budget_guard",
+    "no_tier_fits",
+    "escalate_after_timeout",
+    "prompt_over_cap",
+    "fixed",
+]
+#: 정책 이름. `deadline_first`가 기본이고 `fixed`는 대조군이다.
+Policy = Literal["deadline_first", "fixed"]
+#: 긴급도 기여 항(§8.3).
+UrgencyTerm = Literal[
+    "comms_severed",
+    "msr_degraded",
+    "objective_lost",
+    "contact_within_3",
+    "no_orders_last_2",
+    "intent_age_over_450",
+    "operator_override_last",
+]
+#: 티어 순서 — 비용이 싼 쪽부터. 동률일 때 이 순서가 이긴다(결정론).
+TIER_ORDER: Final[tuple[Tier, ...]] = ("fast", "deep")
+#: 진동 방지에 쓰는 최근 선택 수와 완화 폭(§8.1 `tier_history`).
+HYSTERESIS_PICKS: Final[int] = 2
+HYSTERESIS_DELTA: Final[int] = 1
+#: 의도 노후화 임계(45초 = 450틱, §8.3).
+INTENT_AGE_LIMIT_TICKS: Final[int] = 450
+#: 근접 접촉 거리(섹터, Chebyshev).
+CONTACT_CLOSE_SECTORS: Final[int] = 3
+#: 목표 상실 "최근"의 창(300틱 = 30초, §8.3).
+OBJECTIVE_LOST_WINDOW_TICKS: Final[int] = 300
+#: 접촉이 없을 때의 거리 센티널(맵보다 큰 값).
+NO_CONTACT_DISTANCE: Final[int] = 1_000
+
+
+@dataclass(frozen=True)
+class UrgencyWeights:
+    """긴급도 가중치(§8.3). 학습 대상이지만 P4-4는 동결값으로 시작한다(§10.4 M-4)."""
+
+    comms_severed: int = 3
+    msr_degraded: int = 3
+    objective_lost: int = 3
+    contact_within_3: int = 2
+    no_orders_last_2: int = 1
+    intent_age_over_450: int = 1
+    operator_override_last: int = 1
+
+    def weight(self, term: str) -> int:
+        """항 이름 → 가중치. 모르는 항은 0이다(새 항이 조용히 점수를 올리지 않게)."""
+        return int(getattr(self, term, 0))
+
+
+@dataclass(frozen=True)
+class UrgencySignals:
+    """긴급도 판정에 필요한 **사실**만 담는다. 전부 불리언·정수다(I-4).
+
+    스냅샷(자기 진영 시야)과 세션 상태에서 하네스가 만든다. 적의 실제 상태는 들어오지 않는다 —
+    접촉 거리는 **본 것**의 위치일 뿐이다(§9.5).
+    """
+
+    comms_severed: bool = False
+    msr_degraded: bool = False
+    objective_lost: bool = False
+    #: 가장 가까운 접촉까지의 Chebyshev 섹터 거리. 접촉이 없으면 `NO_CONTACT_DISTANCE`.
+    contact_distance: int = NO_CONTACT_DISTANCE
+    #: 최근 두 관측의 유효 명령 수(오래된 것, 최신).
+    orders_last_2: tuple[int, int] = (1, 1)
+    intent_age_ticks: int = 0
+    operator_override_last: bool = False
+
+    @property
+    def no_orders_last_2(self) -> bool:
+        return self.orders_last_2[0] <= 0 and self.orders_last_2[1] <= 0
+
+    @property
+    def contact_within_3(self) -> bool:
+        return self.contact_distance <= CONTACT_CLOSE_SECTORS
+
+    @property
+    def intent_age_over_450(self) -> bool:
+        return self.intent_age_ticks > INTENT_AGE_LIMIT_TICKS
+
+
+def urgency_terms(
+    signals: UrgencySignals, *, weights: UrgencyWeights = UrgencyWeights()
+) -> tuple[UrgencyTerm, ...]:
+    """발동한 항을 **고정 순서**로 돌려준다(로그·행이 결정론이 되게)."""
+    fired: list[UrgencyTerm] = []
+    if signals.comms_severed:
+        fired.append("comms_severed")
+    if signals.msr_degraded:
+        fired.append("msr_degraded")
+    if signals.objective_lost:
+        fired.append("objective_lost")
+    if signals.contact_within_3:
+        fired.append("contact_within_3")
+    if signals.no_orders_last_2:
+        fired.append("no_orders_last_2")
+    if signals.intent_age_over_450:
+        fired.append("intent_age_over_450")
+    if signals.operator_override_last:
+        fired.append("operator_override_last")
+    return tuple(term for term in fired if weights.weight(term) != 0)
+
+
+def urgency_score(
+    terms: tuple[UrgencyTerm, ...], *, weights: UrgencyWeights = UrgencyWeights()
+) -> int:
+    """항 목록 → 긴급도 점수(정수). 합의 순서는 무관하지만 입력은 고정 순서다."""
+    return sum(weights.weight(term) for term in terms)
+
+
+@dataclass(frozen=True)
+class RouterContext:
+    """라우터 입력(§8.1). 문자열은 열거형 라벨(티어·사유·좌석 id)뿐이고 자유 텍스트는 없다."""
+
+    seat_id: str
+    role: str
+    tick: int
+    deadline_ms: int
+    #: 이 좌석이 허용한 티어(부록 A `tiers`). 비어 있으면 라우터는 호출되지 않는다.
+    allowed_tiers: tuple[Tier, ...] = TIER_ORDER
+    #: 티어별 지연 사전(ms). 경기 시작에 동결된다(§8.4).
+    prior_p95_ms: Mapping[Tier, int] = field(default_factory=dict)
+    #: 티어별 호출 추정 비용(µUSD). 예산 가드에 쓴다.
+    cost_estimate_micro: Mapping[Tier, int] = field(default_factory=dict)
+    #: 티어별 호출 타임아웃 상한(ms)과 출력 상한(토큰). 실효 데드라인을 넘지 않는다.
+    tier_timeout_ms: Mapping[Tier, int] = field(default_factory=dict)
+    max_output_tokens: Mapping[Tier, int] = field(default_factory=dict)
+    urgency: int = 0
+    urgency_terms: tuple[str, ...] = ()
+    consecutive_timeouts: int = 0
+    #: 잔여 예산(µUSD). `None`은 무제한이다.
+    budget_micro_left: int | None = None
+    tier_history: tuple[Tier, ...] = ()
+    #: 승인 대기 COA 항. 대기 중에는 `deep`로 올리지 않는다(승인 없이 결론을 바꾸지 않는다, §8.1).
+    approval_pending: int = 0
+    #: L4 — 프롬프트가 상한을 넘겨 호출 자체가 불가한가(§7.4).
+    prompt_over_cap: bool = False
+    policy: Policy = "deadline_first"
+    fixed_tier: Tier = "fast"
+    safety_ms: int = 250
+    min_margin_ms: int = 150
+    deep_min_urgency: int = 3
+    escalate_after_timeouts: int = 2
+
+    def prior(self, tier: Tier) -> int:
+        return int(self.prior_p95_ms.get(tier, 0))
+
+    def cost(self, tier: Tier) -> int:
+        return int(self.cost_estimate_micro.get(tier, 0))
+
+    def margin(self, tier: Tier) -> int:
+        """`deadline_ms - prior_p95 - safety_ms`(§8.2).
+
+        음수면 그 티어는 예상 지연이 데드라인을 넘는다 — 후보에서 빠진다.
+        """
+        return self.deadline_ms - self.prior(tier) - self.safety_ms
+
+    def timeout(self, tier: Tier) -> int:
+        limit = int(self.tier_timeout_ms.get(tier, self.deadline_ms))
+        return max(0, min(limit, self.deadline_ms))
+
+    def output_tokens(self, tier: Tier) -> int:
+        return int(self.max_output_tokens.get(tier, 0))
+
+
+@dataclass(frozen=True)
+class TierPlan:
+    """라우터 출력(§8.2). `tier="none"`은 **부르지 않는다**는 결정이다(비용 0)."""
+
+    tier: ChosenTier
+    timeout_ms: int
+    max_output_tokens: int
+    fallback_tier: Tier | None
+    reason: PlanReason
+    deadline_margin_ms: int
+    urgency: int
+    urgency_terms: tuple[str, ...] = ()
+    #: 행에 그대로 실리는 근거 값(§8.6): 실효 데드라인·사전 p95·안전 여유.
+    deadline_ms: int = 0
+    prior_p95_ms: int = 0
+    safety_ms: int = 0
+
+    @property
+    def called(self) -> bool:
+        return self.tier != "none"
+
+    @property
+    def escalated(self) -> bool:
+        """`fast`가 아니라 `deep`으로 올라갔는가(§8.7 `escalate_rate`)."""
+        return self.tier == "deep"
+
+
+def _hold_deep(ctx: RouterContext, order: tuple[Tier, ...]) -> bool:
+    """진동 방지 — 최근 두 번 `deep`이고 긴급도가 임계-1 이상이면 유지한다."""
+    if ctx.deep_min_urgency - HYSTERESIS_DELTA <= 0:
+        return False
+    if ctx.urgency < ctx.deep_min_urgency - HYSTERESIS_DELTA:
+        return False
+    return (
+        len(ctx.tier_history) >= HYSTERESIS_PICKS
+        and all(tier == "deep" for tier in ctx.tier_history[-HYSTERESIS_PICKS:])
+        and "deep" in order
+    )
+
+
+def plan(ctx: RouterContext) -> TierPlan:
+    """컨텍스트 → 티어 결정. **순수 함수**이고 모든 분기가 사유를 남긴다(§8.3)."""
+    if ctx.prompt_over_cap:
+        return _none(ctx, reason="prompt_over_cap", margin=_best(ctx)[0], prior=_best(ctx)[1])
+    order = tuple(tier for tier in TIER_ORDER if tier in ctx.allowed_tiers)
+    if not order:
+        return _none(ctx, reason="no_tier_fits", margin=0)
+    feasible = tuple(tier for tier in order if ctx.margin(tier) >= ctx.min_margin_ms)
+    if ctx.policy == "fixed":
+        fixed = ctx.fixed_tier if ctx.fixed_tier in order else order[0]
+        if fixed not in feasible:
+            return _none(
+                ctx, reason="no_tier_fits", margin=ctx.margin(fixed), prior=ctx.prior(fixed)
+            )
+        if not _budget_allows(ctx, fixed):
+            return _none(
+                ctx, reason="budget_guard", margin=ctx.margin(fixed), prior=ctx.prior(fixed)
+            )
+        return _chosen(ctx, fixed, reason="fixed", fallback=None)
+    # 예산 가드 — `deep`이 비싸서 지금은 못 부르는 경우를 따로 센다(§8.3 3).
+    budget_blocked_deep = "deep" in feasible and not _budget_allows(ctx, "deep")
+    if budget_blocked_deep:
+        feasible = tuple(tier for tier in feasible if tier != "deep")
+    if not feasible:
+        return _none(ctx, reason="no_tier_fits", margin=_best(ctx)[0], prior=_best(ctx)[1])
+    deep_ready = "deep" in feasible and ctx.approval_pending <= 0
+    if ctx.urgency >= ctx.deep_min_urgency and deep_ready:
+        return _chosen(ctx, "deep", reason="deep_urgency", fallback=None)
+    if ctx.consecutive_timeouts >= ctx.escalate_after_timeouts and deep_ready:
+        return _chosen(ctx, "deep", reason="escalate_after_timeout", fallback=None)
+    if ctx.urgency >= ctx.deep_min_urgency and budget_blocked_deep:
+        return _chosen(ctx, _cheapest(ctx, feasible), reason="budget_guard", fallback=None)
+    if _hold_deep(ctx, feasible):
+        return _chosen(ctx, "deep", reason="deep_urgency", fallback=None)
+    pick = _cheapest(ctx, feasible)
+    fallback: Tier | None = "deep" if pick == "fast" and deep_ready else None
+    return _chosen(ctx, pick, reason="fast_prior_fits", fallback=fallback)
+
+
+def _none(ctx: RouterContext, *, reason: PlanReason, margin: int, prior: int = 0) -> TierPlan:
+    """부르지 않는 결정. 여유는 **어디까지 갔는지**를 남긴다(`none`도 사유와 함께 기록된다)."""
+    return TierPlan(
+        tier="none",
+        timeout_ms=0,
+        max_output_tokens=0,
+        fallback_tier=None,
+        reason=reason,
+        deadline_margin_ms=margin,
+        urgency=ctx.urgency,
+        urgency_terms=ctx.urgency_terms,
+        deadline_ms=ctx.deadline_ms,
+        prior_p95_ms=prior,
+        safety_ms=ctx.safety_ms,
+    )
+
+
+def _chosen(
+    ctx: RouterContext, tier: Tier, *, reason: PlanReason, fallback: Tier | None
+) -> TierPlan:
+    return TierPlan(
+        tier=tier,
+        timeout_ms=ctx.timeout(tier),
+        max_output_tokens=ctx.output_tokens(tier),
+        fallback_tier=fallback,
+        reason=reason,
+        deadline_margin_ms=ctx.margin(tier),
+        urgency=ctx.urgency,
+        urgency_terms=ctx.urgency_terms,
+        deadline_ms=ctx.deadline_ms,
+        prior_p95_ms=ctx.prior(tier),
+        safety_ms=ctx.safety_ms,
+    )
+
+
+def _cheapest(ctx: RouterContext, feasible: tuple[Tier, ...]) -> Tier:
+    """후보 중 추정 비용이 가장 싼 티어. 동률이면 `TIER_ORDER` 순서(§8.3)."""
+    return min(feasible, key=lambda tier: (ctx.cost(tier), TIER_ORDER.index(tier)))
+
+
+def _budget_allows(ctx: RouterContext, tier: Tier) -> bool:
+    if ctx.budget_micro_left is None:
+        return True
+    return ctx.budget_micro_left >= ctx.cost(tier)
+
+
+def _best(ctx: RouterContext) -> tuple[int, int]:
+    """호출할 수 없을 때 행에 남기는 (여유, 사전 p95) — 후보 중 가장 좋은 값이다."""
+    order = [tier for tier in TIER_ORDER if tier in ctx.allowed_tiers]
+    if not order:
+        return 0, 0
+    tier = max(order, key=lambda item: (ctx.margin(item), -TIER_ORDER.index(item)))
+    return ctx.margin(tier), ctx.prior(tier)
+
+
+def plan_from_facts(
+    *,
+    seat_id: str,
+    role: str,
+    tick: int,
+    deadline_ms: int,
+    signals: UrgencySignals,
+    allowed_tiers: tuple[Tier, ...] = TIER_ORDER,
+    prior_p95_ms: Mapping[Tier, int] | None = None,
+    cost_estimate_micro: Mapping[Tier, int] | None = None,
+    tier_timeout_ms: Mapping[Tier, int] | None = None,
+    max_output_tokens: Mapping[Tier, int] | None = None,
+    consecutive_timeouts: int = 0,
+    budget_micro_left: int | None = None,
+    tier_history: tuple[Tier, ...] = (),
+    approval_pending: int = 0,
+    prompt_over_cap: bool = False,
+    policy: Policy = "deadline_first",
+    fixed_tier: Tier = "fast",
+    safety_ms: int = 250,
+    min_margin_ms: int = 150,
+    deep_min_urgency: int = 3,
+    escalate_after_timeouts: int = 2,
+    weights: UrgencyWeights = UrgencyWeights(),
+) -> TierPlan:
+    """사실(신호)에서 바로 계획을 낸다 — 하네스가 쓰는 얇은 조립 함수(§8.1 → §8.2)."""
+    terms = urgency_terms(signals, weights=weights)
+    return plan(
+        RouterContext(
+            seat_id=seat_id,
+            role=role,
+            tick=tick,
+            deadline_ms=deadline_ms,
+            allowed_tiers=allowed_tiers,
+            prior_p95_ms=prior_p95_ms or {},
+            cost_estimate_micro=cost_estimate_micro or {},
+            tier_timeout_ms=tier_timeout_ms or {},
+            max_output_tokens=max_output_tokens or {},
+            urgency=urgency_score(terms, weights=weights),
+            urgency_terms=terms,
+            consecutive_timeouts=consecutive_timeouts,
+            budget_micro_left=budget_micro_left,
+            tier_history=tier_history,
+            approval_pending=approval_pending,
+            prompt_over_cap=prompt_over_cap,
+            policy=policy,
+            fixed_tier=fixed_tier,
+            safety_ms=safety_ms,
+            min_margin_ms=min_margin_ms,
+            deep_min_urgency=deep_min_urgency,
+            escalate_after_timeouts=escalate_after_timeouts,
+        )
+    )
+```
+
+> **왜 라우터가 세계를 읽지 않는가.** 하네스가 사실(스냅샷·세션·예산)을 모아 넘기고 라우터는
+> 판단만 한다. 그래야 (a) 라우팅을 같은 입력으로 다시 돌려 검증할 수 있고, (b) 티어 결정이
+> `routing.jsonl`의 근거값(긴급도·여유·사전)만으로 설명되며, (c) 모델·클록 없이 T0 테스트가 된다.
+
 ## 7. 웹 UI와 리플레이
 
 ### 7.1 화면
@@ -5708,6 +6133,9 @@ def _clipped(text: str) -> str:
 | `harness/seat.py` | `SeatSpec` · `seats_for(mode)` — 기본은 진영당 `TOC-C2` 1좌석, `legacy`는 3좌석 대조군(N-27) |
 | `harness/fallback.py` | `fallback_orders` — 3연속 실패·예산 소진 시 결정론 기본 태스크(순수, §4.11) |
 | `harness/router.py` | `OrderRouter`(판정 기록·인간 잠금·중복 사격) · `DeliveryQueue`(전달 지연) |
+| `harness/tier.py` | `RoutingSpec`·`TierSpec`·`TierBinding`·`SeatTierState` — 티어별 어댑터 조립·긴급도 신호·지연 사전(P4-4) |
+| `harness/routing.py` | `RoutingLedger`·`RouteRecord` — `routing.jsonl` 행·결정 다이제스트·`metrics.routing`(§8.6·§8.7) |
+| `harness/verify.py` | `verify_routing`(라우팅·명령·신용 조인) · `recompute_credit`(라우팅으로 창을 되살려 신용 재계산, §9.6) |
 | `harness/budget.py` | `BudgetTracker` — 기본 무제한 + 호출·토큰·비용 기록(D-7) |
 | `harness/artifacts.py` | `ArtifactStore`(`runs/{id}/` 레이아웃) · `render_report` |
 | `harness/runner.py` | `MatchConfig`(`match.toml`) · `MatchRunner`(틱 루프·인간 명령·지표) |
@@ -5719,7 +6147,7 @@ def _clipped(text: str) -> str:
 | `server/map_api.py` | 정적 지도 페이로드(지형·목표·보급로·공역) |
 | `server/static.py` | `web/dist` 정적 서빙(빌드 없으면 `/`에 빌드 안내) |
 | `server/replay_app.py` | 리플레이 앱 팩토리·`/replay/*`·재생 WS |
-| `cli.py` | `cg` 엔트리포인트(`match new/run/serve`, `replay serve/verify`, `report`) |
+| `cli.py` | `cg` 엔트리포인트(`match new/run/serve`, `replay serve/verify/routing/credit`, `eval run`, `report`) |
 
 **스케줄 모드** — 엔진은 어댑터를 기다리지 않는다(D-5, N-19).
 
@@ -5773,7 +6201,9 @@ def _clipped(text: str) -> str:
 
 - `replay/locks.jsonl` — 인간 개입 잠금 전이(`{"tick", "locks": [...]}`). 잠금은 세계 상태에
   들어가 해시에 영향을 주므로, 이 파일이 없으면 인간 개입 매치의 리플레이가 재현되지 않는다.
-- `orders.jsonl` 한 줄: `{"tick", "status", "reason", "detail", "source", "reidentified", "order"}`.
+- `orders.jsonl` 한 줄: `{"tick", "status", "reason", "detail", "source", "reidentified",
+  "decision_side", "decision_seq", "order"}` — 결정 → 명령 조인 키(부록 B).
+- `routing.jsonl` 한 줄: §8.6. `chosen_tier="none"`이면 `order_ids`가 비어 있다(라우터가 부른 것이 없다).
 - `hashes.json`: `{"interval_ticks": 100, "entries": [{"tick","hash"}], "final": {...}}`.
 - `metrics.json`은 T0 지표만 담는다(`order_validity`, `msr_uptime`, 판정 사유 분포, 결정 상태 분포,
   예산 사용, 소요 시간). LLM 성능 수치는 여기에 넣지 않는다(§6.1).
@@ -6000,13 +6430,16 @@ delta_hz = 10
 | `cg replay runs/{id}` | (미구현 — `cg replay serve`를 쓴다) |
 | `cg replay serve runs/{id}` | 리플레이 서버 + 웹 UI |
 | `cg replay verify runs/{id}` | 해시 체인 검증 |
+| `cg replay routing runs/{id}` | `routing.jsonl` ↔ `orders.jsonl` ↔ `credit.{SIDE}.jsonl` 조인 검증 (P4-4) |
+| `cg replay credit runs/{id}` | 라우팅 행으로 창을 되살려 신용 **재계산**·저장 바이트 비교 (§9.6) |
 | `cg eval run --matrix evals/smoke.toml --out evals` | 스위트 실행(매치업 × 시드 × 좌석) → `report.json`·`report.md` |
 | `cg eval run --tournament rulebot,llm:MODEL --seeds 7-26` | 라운드로빈 토너먼트(모든 짝, 양 좌석) |
 | `cg eval compare --a rulebot --b llm:MODEL --seeds 7-10 --max-usd 0.05` | 한 매치업만 진영 스왑으로 비교 |
 | `cg report runs/{id}` | `report.md` 재생성 |
 
 **구현 상태 (Phase 3)**: `cg match new`·`cg match run`·`cg match serve`·`cg replay serve`·
-`cg replay verify`·`cg report`·`cg eval run`·`cg eval compare`와 `cg version`이 동작한다.
+`cg replay verify`·`cg replay routing`·`cg replay credit`·`cg report`·`cg eval run`·
+`cg eval compare`와 `cg version`이 동작한다.
 `--blue-agent`/`--red-agent`와 역할별 선택자(`rulebot` | `llm[:MODEL][@BASE_URL]`), `--pacing-ms`가
 붙었고 `POST /matches`도 `blue_agent`/`red_agent`를 받는다. LLM이 낀 매치는 **가속(`speed = 0`)을
 거부**한다(§6.8). Evals의 `[T2]` 게이트(`CG_ALLOW_REAL` + `CG_MAX_USD`)는 §8.5.
@@ -6074,7 +6507,7 @@ delta_hz = 10
 핫패스가 아니므로 baked 테이블을 쓰지 않는다(소비자가 생길 때 추가) | 카탈로그 조회를 예외로 만든 채 1,000틱 완주, **조회 카운터 0**(틱 1,000·판정 200·관측 전 경로), 봉인 실행 == 기준 해시 | `[T0]` |
 | **P4-2** | **단일 C2 좌석 (완료)** | `harness/seat.py`(진영당 1개), 좌석 스펙이 11종·`max_orders=12`·유효 20틱을 덮어쓰기, 레거시 옵트인, `fallback.py` | 1좌석 교전 결정론 재현, 호출 수 540/진영(10분 120), 레거시 3좌석 대조군 유지 — `test_single_seat_match.py`·`test_harness_seat.py`·`test_harness_fallback.py`·`test_legacy_seats.py` | `[T0]` |
 | **P4-3** | **프롬프트 상한 (완료)** | `harness/prompt_budget.py`(L0~L4·`PromptTelemetry`), 온톨로지 요약 재작성(344→163), SYSTEM 압축(787→676), L1a 공중 직사각형 런·L1c `[x,y]`·L1d 유닛 열 지향 표, `PreparedPrompt` 경계 | 두 시나리오·양 진영·틱 0/500/1,500/3,000에서 추정 ≤ 2,200(실측 1,644~2,091), L4 경로가 `SKIPPED`+`prompt_over_cap`으로 계상되고 HTTP 요청 0 — `test_prompt_budget.py`·`test_prompt_sections.py`·`test_prompt_budget_match.py` | `[T0]` |
-| P4-4 | 모멘트 라우터 | 2티어, `deadline_first`, `routing.jsonl` | 라우팅 순수성·재현성, 조인 무결성, `no_tier_fits` 계상 | `[T0]` |
+| **P4-4** | **모멘트 라우터 (완료)** | `agents/league/router.py`(순수 `RouterContext` → `TierPlan`) · `harness/tier.py`(티어별 모델·데드라인·지연 사전·예산 가드) · `harness/routing.py`(`routing.jsonl`·`metrics.routing`·`manifest.routing`) · `harness/verify.py`(`cg replay routing`·`cg replay credit`) · 신용 행 `tier`/`deadline_margin_ms`/`late` 연동 | 라우팅 **순수성**(import 계약 + AST 테스트)·**재현성**(같은 시드 두 판 결정 다이제스트 동일)·**조인 무결성**(`order_ids` ⊆ `orders.jsonl`, `none` → 빈 명령, `credit.tier == chosen_tier`)·`no_tier_fits`·`prompt_over_cap` `SKIPPED` 계상·**신용 재계산이 저장 바이트와 일치** — `test_harness_moment_router.py`·`test_harness_tier.py`·`test_harness_scheduler_tier.py`·`test_moment_router_match.py`·`test_routing_verify.py` | `[T0]` |
 | **P4-5** | **결정 단위 신용 (완료)** | `harness/credit.py` — +150/+300틱 창·중복 균등 분할·절단·워밍업 300, `credit.{SIDE}.jsonl`(진영 투영), `metrics.credit`, 결정 행에 프롬프트 추정 토큰·토큰·비용(µUSD) | 동일 시드 2회 `credit.{SIDE}.jsonl` **바이트 동일**(행에 벽시계 값 없음) · 행 수 == 결정 수(`SKIPPED` 포함) · **승패 역전 단위 테스트**(패배 판의 좋은 결정 > 0, 승리 판의 나쁜 결정 < 0, 승자만 뒤집으면 행 동일) — `test_harness_credit.py`·`test_credit_match.py`. 재계산 CLI(`cg opeval credit`)는 P4-4 `routing.jsonl` 이후 | `[T0]` |
 | P4-6 | COA·승인 | `agents/league/coa.py`, `harness/approval.py`, `operator.jsonl` | 근거 참조 무결성, ROE 트리거 강제, 승인·기각 감사 행 수 일치 | `[T0]` |
 | P4-7 | 리플렉터 | 분류 16종, 제안 13종, 섹션 상한 | 합성 트레이스로 각 분류 1건, 상한 초과 시 `None` | `[T0]` |
@@ -6340,6 +6773,26 @@ CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
 바뀌며, 두 번째 시나리오가 같은 엔진으로 완주한다. **말할 수 없는 것**: 온톨로지 요약이 실제 모델의
 `order_validity`를 얼마나 올렸는가 — 그것은 `[T2]` 실측(모델 호출)이며 이 PR에서 측정하지 않았다.
 
+
+### 12.9 PR #13에서 실행한 것 (2026-12-16, 모멘트 라우터 P4-4)
+
+| 항목 | 값 | 계층 | 경로 |
+|---|---|---|---|
+| pytest | **454 passed** (기존 412 + 신규 42) | T0 | `uv run pytest` |
+| 라우팅 결정 (1,200틱, seed 7, 사전 300/900 ms) | 48 = fast 22 / deep 26, `deep_urgency` 26, `escalate_rate` 0.54, 여유 p50 850 ms | T0 | `runs/…/routing.jsonl`, `metrics.routing` |
+| 라우팅 결정 (4,293틱 전멸) | 172 = fast 30 / deep 142, 엔트로피 348‰ | T0 | 같음 |
+| 같은 시드 재현 | 라우팅 **결정 다이제스트** 동일 · `credit.{SIDE}.jsonl` **바이트 동일** | T0 | `test_moment_router_match.py` |
+| 신용 재계산 | `cg replay credit` → BLUE/RED 24·24 / 86·86 행 **바이트 일치** | T0 | `harness/verify.py` |
+| 조인 무결성 | `order_ids` ⊆ `orders.jsonl`, `none` → 빈 명령, `credit.tier == chosen_tier` | T0 | `cg replay routing` |
+| `no_tier_fits` | 호출 0 · `SKIPPED` 48 · 폴백 48 · 신용 평균 −54 (정직한 계상) | T0 | `metrics.routing`, `metrics.fallback` |
+| `fixed:deep` 대조군 | 48/48 `deep`, 사유 `fixed` | T0 | `routing.jsonl` |
+| mypy / ruff / import 계약 / SPEC | 0 오류 · 0 변경 · **6 kept** · 21 checks passed | T0 | `make check`, `lint-imports`, `verify_spec.py` |
+| 코어·기준선 | `core/` **0줄**, `golden/*` 불변 | T0 | `git diff --stat` |
+
+> **말할 수 있는 것**: 라우팅 결정이 순수·재현 가능하고, 행이 명령·신용과 실제로 이어지며, 신용이
+> 아티팩트에서 다시 유도된다. **말할 수 없는 것**: 모멘트 라우팅이 비용을 낮추고 임무 성과를 지킨다는
+> 주장(C-7)은 **모델 호출 실측 `[T2]`** 이다 — 룰봇 판의 비용은 0이고, 위 표의 절감 항목은 두 티어가
+> 모두 측정되기 전까지 `null`이다.
 
 ## 부록 A-1. 온톨로지 카탈로그 로더 — `scenarios/ontology.py`
 

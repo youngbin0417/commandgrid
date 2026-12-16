@@ -92,8 +92,9 @@ projects/commandgrid/
 │   │                         snapshot agents world tick ontology bake
 │   ├── scenarios/          ← ontology.py(카탈로그 로더) east_coast.py ridge_defense.py (데이터)
 │   ├── agents/             ← rulebot.py, llm.py, human.py, replay.py, registry.py
+│   │                         league/router.py (순수 모멘트 라우터, N-22)
 │   ├── harness/            ← clock.py scheduler.py router.py budget.py artifacts.py
-│   │                         runner.py replay.py
+│   │                         runner.py replay.py tier.py routing.py verify.py
 │   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py,
 │   │                         map_api.py, static.py, replay_app.py
 │   ├── evals/              ← matrix.py runner.py metrics.py gate.py pilot.py report.py
@@ -149,7 +150,7 @@ projects/commandgrid/
 | N-19 | 엔진은 LLM 응답을 기다리며 **블로킹하지 않는다** | `ASYNC` 린트 + 타임아웃 테스트 |
 | N-20 | PR 하나 = 관심사 하나. 변경 ≤ 400줄(테스트·데이터 제외) | PR 템플릿 |
 | N-21 | **번들은 데이터다.** 지휘 에이전트 세대는 코드 생성이 아니라 데이터(플레이북·기억·티어 모델 ID)다 | `bundle.toml` 스키마 검증 (P4-6) |
-| N-22 | **라우터는 순수 함수다.** `RouterContext` → `TierPlan`, 클록·난수·네트워크·환경변수 없음 | 단위 테스트 + import 계약 (P4-4) |
+| N-22 | **라우터는 순수 함수다.** `RouterContext` → `TierPlan`, 클록·난수·네트워크·환경변수 없음 | **순수성 강제** — `pyproject.toml` import 계약(`agents.league.router` → `time`·`random`·`os`·`secrets`·`asyncio`·`socket`·`httpx`·`openai`·`harness`·`server` 금지) + `tests/unit/test_harness_moment_router.py`(AST 금지 import·재현성) |
 | N-23 | **학습은 계약을 건드리지 않는다.** 코어·시나리오·카탈로그·밸런스·평가 시드·단가·신용·MOE 가중치·프롬프트 상한은 학습 대상이 아니다 | 제안 스키마 검증 (P4-7) |
 | N-24 | **세대 채택에는 게이트 증거가 필요하다.** 고정 앵커 + paired 비교 + held-out 시드 + 사람 승인 | `gate.json` (P4-8) |
 | **N-25** | **핫패스는 카탈로그를 조회하지 않는다.** `step()`·`validate_order()`·관측 판정은 `BakedOntology`만 읽는다 | **bake 가드 테스트** — `OntologyCatalog` 조회 메서드를 전부 예외로 만든 채 1,000틱 완주 + **조회 카운터 0** 계측 (`tests/determinism/test_bake_guard.py`) · **원문 접근 경계 테스트** (`tests/unit/test_ontology_access_boundaries.py`) |
@@ -159,9 +160,10 @@ projects/commandgrid/
 | N-29 | **고영향 작전은 승인 없이 실행하지 않는다.** ROE가 사전 승인으로 정한 항은 승인 전까지 엔진에 닿지 않는다 | `approval` 게이트 + 감사 로그 (P4-6) |
 
 > N-21~N-24·N-28·N-29는 Phase 4 계약으로 **지금 문서에 못박았고**, 기계적 강제는 표기한 단계에서 켠다.
-> P4-3까지 강제하는 것은 **N-25**(bake 가드 + 조회 카운터 0 + 원문 접근 경계), **N-26**(상한 2,200 —
-> 실제 전선 바이트 측정 + L4 `SKIPPED` 계상), **N-27**(좌석 1개 + `seat_id` 기록 + 로컬 테스트)와
-> N-20의 변경 크기 규율이다. 계약 문서 일부는 "레거시 전용"으로
+> P4-4까지 강제하는 것은 **N-22**(순수 라우터 — import 계약 + AST 테스트 + 같은 시드 결정 다이제스트
+> 동일), **N-25**(bake 가드 + 조회 카운터 0 + 원문 접근 경계), **N-26**(상한 2,200 — 실제 전선 바이트
+> 측정 + L4 `SKIPPED` 계상), **N-27**(좌석 1개 + `seat_id` 기록 + 로컬 테스트)와 N-20의 변경 크기
+> 규율이다. 계약 문서 일부는 "레거시 전용"으로
 > 이름을 바꿔 남겼다 — 레거시 대조군이 P4-2 이전과 같은 코드를 지나야 비교가 성립한다(§4.7).
 
 ### 2.1 비밀·로그 가드레일
@@ -286,6 +288,14 @@ name = "scenarios are data only"
 type = "forbidden"
 source_modules = ["commandgrid.scenarios"]
 forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.server"]
+
+# N-22 — 모멘트 라우터는 순수 함수다 (P4-4)
+[[tool.importlinter.contracts]]
+name = "the moment router is a pure function (no clock, randomness, env or network)"
+type = "forbidden"
+source_modules = ["commandgrid.agents.league.router"]
+forbidden_modules = ["time", "random", "os", "secrets", "asyncio", "socket", "httpx",
+                     "openai", "commandgrid.harness", "commandgrid.server"]
 ```
 
 > **N-25의 강제 수단은 import-linter가 아니라 bake 가드 테스트다.** 함수 호출 단위("카탈로그 조회
@@ -307,7 +317,8 @@ forbidden_modules = ["commandgrid.agents", "commandgrid.harness", "commandgrid.s
 | `core/` | 상태·규칙·틱·검증·해시 · **카탈로그 → bake 테이블 컴파일** | 모델 호출, 파일 쓰기, 클록, 설정 로딩 |
 | `scenarios/` | 전장 데이터·편성·목표 | 규칙 구현, 엔진 상태 변경 |
 | `agents/` | 룰봇·LLM·인간 브리지 | 세계 직접 수정, 명령 집행 |
-| `harness/` | 틱 클록, 스케줄, 전달, 예산, 아티팩트 | 규칙 재구현 |
+| `harness/` | 틱 클록, 스케줄, 전달, 예산, **티어 라우팅 배관**, 아티팩트 | 규칙 재구현, 라우팅 **판정** |
+| `agents/league/` | 순수 결정 모듈 — 모멘트 라우터(`RouterContext` → `TierPlan`) | 세계 읽기, 클록·환경변수·네트워크 |
 | `evals/` | 스위트 실행·§8.2 지표·비교 리포트·`[T2]` 게이트 | 시뮬레이션 계산, 서버 의존 |
 | `server/` | HTTP/WS, 수명주기, 관전 팬아웃 | 시뮬레이션 계산 |
 | `web/` | 렌더·입력·상태 보관(보간) | 규칙·판정·사거리 계산 |
