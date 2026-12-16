@@ -18,6 +18,16 @@ export interface RenderOptions {
   grid: Grid;
   commandMode: string | null;
   previewTarget: SectorTuple | null;
+  /** ROE 제한 구역(설계 §4.4) — 서버가 `approval.restricted_zones`로 준다. */
+  restrictedZones?: SectorTuple[];
+  /** 근거 참조 id를 눌렀을 때 강조할 대상(설계 §4.8 ②). */
+  highlight?: HighlightTarget | null;
+}
+
+/** 근거 참조가 가리키는 COP 식별자 — `ref` 문자열 그대로 매칭한다. */
+export interface HighlightTarget {
+  ref: string;
+  at: number;
 }
 
 const COLOR = {
@@ -75,6 +85,7 @@ export class Renderer {
 
     this.drawTerrain(map, layout);
     this.drawAirspace(map, layout);
+    this.drawRestrictedZones(options.restrictedZones ?? [], layout);
     this.drawSupply(model, layout);
     this.drawObjectives(model, layout);
     this.drawThreatRings(model, layout);
@@ -83,8 +94,98 @@ export class Renderer {
     this.drawJammers(model, layout);
     this.drawUnits(model, layout, now);
     this.drawEffects(model.effects, layout, now);
+    this.drawHighlight(model, layout, options, now);
     this.drawPreview(model, layout, options);
     return layout;
+  }
+
+  // ---------- ROE 제한 구역 ----------
+
+  private drawRestrictedZones(zones: SectorTuple[], layout: GridLayout): void {
+    if (zones.length === 0) {
+      return;
+    }
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(210,153,34,0.85)';
+    ctx.fillStyle = 'rgba(210,153,34,0.14)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 4]);
+    for (const zone of zones) {
+      const px = layout.offsetX + zone[0] * layout.cell;
+      const py = layout.offsetY + zone[1] * layout.cell;
+      ctx.fillRect(px, py, layout.cell, layout.cell);
+      ctx.strokeRect(px, py, layout.cell, layout.cell);
+    }
+    ctx.setLineDash([]);
+    const first = zones[0];
+    if (first !== undefined) {
+      ctx.fillStyle = 'rgba(210,153,34,0.95)';
+      ctx.font = `700 ${Math.max(8, layout.cell * 0.24)}px ui-monospace, monospace`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(
+        'ROE',
+        layout.offsetX + first[0] * layout.cell + 1,
+        layout.offsetY + first[1] * layout.cell - 1,
+      );
+    }
+    ctx.restore();
+  }
+
+  // ---------- 근거 참조 강조 ----------
+
+  private drawHighlight(
+    model: RenderModel,
+    layout: GridLayout,
+    options: RenderOptions,
+    now: number,
+  ): void {
+    const target = options.highlight ?? null;
+    if (target === null) {
+      return;
+    }
+    const ref = target.ref;
+    let center: { x: number; y: number } | null = null;
+    const objective = model.objectives.find(
+      (row) => row.objective_id === ref || row.label === ref || `obj:${row.objective_id}` === ref,
+    );
+    if (objective !== undefined) {
+      center = sectorCenter(layout, objective.sector);
+    }
+    if (center === null) {
+      const contact = model.contacts.find((row) => row.track_id === ref);
+      if (contact !== undefined) {
+        center = sectorCenter(layout, contact.sector);
+      }
+    }
+    if (center === null) {
+      const unit = model.units.find(
+        (row) => row.unit_id === ref || `unit:${row.unit_id}` === ref,
+      );
+      if (unit !== undefined) {
+        center = gridToPixel(layout, unit.x, unit.y);
+      }
+    }
+    if (center === null) {
+      return;
+    }
+    const ctx = this.ctx;
+    const fade = 0.5 + 0.5 * Math.sin(now / 260);
+    ctx.save();
+    ctx.strokeStyle = `rgba(255,255,255,${0.55 + 0.35 * fade})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, layout.cell * (0.9 + 0.25 * fade), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(center.x - layout.cell * 1.4, center.y);
+    ctx.lineTo(center.x + layout.cell * 1.4, center.y);
+    ctx.moveTo(center.x, center.y - layout.cell * 1.4);
+    ctx.lineTo(center.x, center.y + layout.cell * 1.4);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // ---------- L0 지형 ----------

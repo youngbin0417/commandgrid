@@ -596,6 +596,60 @@ class ApprovalQueue:
             "audit_digest": self.audit_digest(),
         }
 
+    def side_summary(self, side: Side) -> dict[str, Any]:
+        """한 진영만 센 요약 — `fog` 콘솔이 상대의 승인 수치를 보지 않게(I-6).
+
+        전역 `summary()`와 달리 `digest`·`audit_digest`가 없다. 해시는 내용을 감추지만
+        "상대와 같은가/다른가"를 말해 주는 통로가 된다 — 가린 값을 넣는 대신 만들지 않는다.
+        """
+        rows = [row for row in self._rows if row.get("side") == side]
+        counts: dict[str, int] = {
+            "coas": len(self._coa_rows[side]),
+            "actions": sum(len(row.get("actions") or ()) for row in self._coa_rows[side]),
+            "held": 0,
+            "approved": 0,
+            "modified": 0,
+            "rejected": 0,
+            "expired": 0,
+            "auto_approved": 0,
+            "notices": 0,
+        }
+        reject_reasons: dict[str, int] = {}
+        latencies: list[int] = []
+        for row in rows:
+            event = str(row.get("event"))
+            if event == "notice":
+                counts["notices"] += 1
+            elif event in counts:
+                counts[event] += 1
+            reason = row.get("reject_reason")
+            if event == "rejected" and isinstance(reason, str):
+                reject_reasons[reason] = reject_reasons.get(reason, 0) + 1
+            latency = row.get("latency_ticks")
+            if isinstance(latency, int):
+                latencies.append(latency)
+        resolved = counts["approved"] + counts["modified"] + counts["rejected"] + counts["expired"]
+        coverage = [
+            int(block["coverage_milli"])
+            for block in (row.get("verdict") for row in self._coa_rows[side] if row.get("verdict"))
+            if isinstance(block, Mapping) and "coverage_milli" in block
+        ]
+        coverages = sorted(latencies)
+        return {
+            "schema": APPROVAL_SCHEMA,
+            "side": side,
+            "enabled": self._spec.enabled,
+            "policy": self._spec.policy,
+            "timeout_ticks": self._spec.timeout_ticks,
+            **counts,
+            "pending": self.pending_count(side),
+            "resolved": resolved,
+            "reject_reasons": dict(sorted(reject_reasons.items())),
+            "rationale_coverage_milli": (sum(coverage) // len(coverage) if coverage else None),
+            "latency_ticks_p50": _percentile(coverages, 50) if coverages else None,
+            "latency_ticks_p95": _percentile(coverages, 95) if coverages else None,
+        }
+
     # ---------- 내부 ----------
 
     def _next_seq(self) -> int:

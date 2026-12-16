@@ -16,10 +16,10 @@
 | `opeval/` | 번들 세대(`agents/{id}/generations/gNNN`)·시나리오 심판(`scenarios/*/moe.toml`)·시즌(`seasons/`) — 데이터다(N-21) |
 | `src/commandgrid/data/ontology.json` | 병종·무기·능력·상성·제약 카탈로그 (엔진 수치의 출처, `core/bake.py`가 컴파일) |
 | `docs/design/self-evolving-agent-league.md` | Phase 4 설계서 v0.3 (단일 C2·COP·COA·MOE·게이트) |
-| `web/` | TypeScript + Canvas 2D 관전·개입 UI (Phase 1-B-2) |
+| `web/` | TypeScript + Canvas 2D **오퍼레이터 콘솔** — COP 지도·COA·승인 큐·지침/잠금·결정 감사·MOE 시계열 (P4-9) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-0~P4-7 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-0~P4-9 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -29,11 +29,12 @@
   큐로만 들어온다 — 승인은 부대를 잠그지 않는다(직권 지휘가 아니다).
 - **서버(`server/`)** — FastAPI REST + WebSocket 스트림(전체 1 Hz·델타 10 Hz·이벤트),
   정적 지도(`/matches/{id}/map`), `web/dist` 정적 서빙, 리플레이 앱(`/replay/*`).
-- **웹(`web/`)** — Canvas 2D 전술 지도(지형·MSR·목표·부대·접촉·항공·효과), 매치 컨트롤, 리플레이
-  타임라인과 AI 의사결정·이벤트·비용 패널. 화면의 부대 직접 조종(이동/공격/…/잠금)은 **레거시 3좌석
-  대조군용**이고, 운영 화면은 **P4-9에서 오퍼레이터 콘솔**(COP 지도·COA 패널·승인 큐·잠금·MOE 시계열)로
-  전환한다 — 사람은 부대를 조종하지 않고 시나리오 변수와 승인으로 개입한다. 프레임워크 없음,
-  규칙 계산 없음(N-18).
+- **웹(`web/`)** — **오퍼레이터 콘솔**(P4-9). COP 지도(지형·MSR·목표·부대·접촉·항공·ROE 제한 구역),
+  COA 패널(의도·작전 항목·근거·리스크·기대 MOE — 근거 id를 누르면 지도가 강조), 승인 큐(승인/수정/기각
+  + 사유 코드), 지침·잠금, 결정 감사 추적, MOE 시계열. 점수판은 없다. 부대 직접 조종(이동/공격/…/잠금)은
+  **레거시 3좌석 대조군용 접이식 패널**로 옮겼다(그 패널을 열어야 직권 지휘가 켜진다) — 사람은 부대를
+  조종하지 않고 변수와 승인으로 개입한다.
+  프레임워크 없음, 규칙 계산 없음(N-18).
 - **온톨로지 카탈로그(`core/ontology.py` + `data/ontology.json`)** — 병종·무기·능력·상성·제약이
   데이터다. 엔진은 병종 이름이 아니라 **능력**(`DIRECT_FIRE`, `INDIRECT_FIRE`, `JAMMING`,
   `AIR_DEFENSE`, `MSR_REPAIR`, `SPOTTER`, …)으로 판정하고, 사거리·전투력·기동·관측을 카탈로그에서
@@ -190,6 +191,23 @@
     G-1~G-11 경계 단위 테스트(3.0%p·0.95·+20%·CI 겹침·근거 0.95), 승격 거부·롤백, 번들 제안 적용/거부
     (`tests/unit/test_opeval_{bundle,moe,gate,season}.py`·`tests/integration/test_opeval_cli.py`).
 
+- **P4-9 오퍼레이터 콘솔** — 지휘통제 화면을 세운다. 사람이 보는 것은 점수가 아니라 **승인할 근거와
+  리스크**이고, 개입의 단위는 부대가 아니라 **COA**다(설계 §4.8, SD-9·SD-10).
+  - **서버 계약은 추가만** — `state` 메시지에 `coa`·`approval`·`moe` 블록이 붙고, `GET
+    /matches/{id}/decisions`(라우팅+신용 조인)가 늘었다. 콘솔 블록을 주지 않으면 기존 메시지 그대로다.
+  - **`fog` 뷰 격리(I-6)** — 요청 진영의 COA·보류 항·MOE·시계열만 **만들어 넣는다**. 상대 진영 키,
+    전역 승인 카운터·다이제스트, 상대 시계열은 가린 값이 아니라 **없는 값**이다. 진영별 수치는
+    `ApprovalQueue.side_summary()`(읽기 전용)가 센다.
+  - **MOE는 시계열로** — `evals/opeval/moe.py`의 순수 산식을 라이브에서 그대로 부르고, 통신 가동률만
+    러너의 틱 훅에서 표본한다(코어 0줄). 미측정은 `None`이지 0이 아니다 — 표본이 없으면 준비도·임무
+    성공이 `None`으로 남는다.
+  - **승인 기본값은 여전히 꺼짐** — `[approval] enabled`의 기본값을 뒤집으면 룰봇 기준선·`golden/*`·
+    레거시 3좌석 해시가 바뀐다(SPEC §12.10). 콘솔은 **매치별로** A-2를 켠다(`POST /matches`의
+    `approval`). 운영 기본값 전환은 기준선 재측정과 함께 별도 PR이다.
+  - **검증(T0)** — `fog` 격리, 승인 큐 상호작용 E2E(매치 기동 → 보류 → 승인/기각/수정 → WS 상태 반영 →
+    `operator.jsonl` 감사 행 → `verify_approval` OK), MOE 시계열 상한·결정론, 리플레이 무손상
+    (`tests/unit/test_console_blocks.py`·`tests/integration/test_operator_console.py`·`web/tests/console.test.ts`).
+
 ```bash
 uv sync
 uv run pytest                        # Python (unit + determinism + integration)
@@ -231,11 +249,18 @@ uv run cg replay routing runs/m-s7-east-coast-01   # 라우팅·명령·신용 �
 uv run cg replay credit  runs/m-s7-east-coast-01   # 신용 재계산 == 저장 바이트
 uv run cg replay approval runs/m-s7-east-coast-01  # 승인 감사: 보류 1 : 종결 1
 
-# 관전·개입: 브라우저에서 http://127.0.0.1:8080/ — 화면에서 새 매치를 만들거나
+# 오퍼레이터 콘솔: 브라우저에서 http://127.0.0.1:8080/ — 새 매치 dialog에서 "오퍼레이터 승인(A-2)"을 켠다
 uv run cg match serve --config match.toml
 curl -s localhost:8080/healthz
 curl -s -X POST localhost:8080/matches -H 'content-type: application/json' \
-  -d '{"seed": 7, "pacing_ms": 100, "speed": 1}'
+  -d '{"seed": 7, "pacing_ms": 100, "speed": 1, "approval": {"enabled": true, "policy": "A-2"}}'
+
+# 콘솔 블록(②③⑥)은 state 메시지에, ⑤는 REST로 — `fog`는 요청 진영만 준다(I-6)
+curl -s 'localhost:8080/matches/m-s7-east-coast-01/state?view=fog&side=BLUE' | jq '.approval.queue'
+curl -s 'localhost:8080/matches/m-s7-east-coast-01/decisions?side=BLUE&limit=10'   # ⑤ 결정 감사 추적
+curl -s -X POST localhost:8080/matches/m-s7-east-coast-01/approval \
+  -d '{"side":"BLUE","coa_id":"coa-000250-06","action":"reject","reject_reason":"bad_intel"}' \
+  -H 'content-type: application/json'
 
 # 리플레이: 브라우저에서 http://127.0.0.1:8081/
 uv run cg replay serve runs/m-s7-east-coast-01 --port 8081

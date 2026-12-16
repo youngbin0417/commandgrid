@@ -158,6 +158,223 @@ export interface StateMessage {
   threat_rings: ThreatRingView[];
   human_controlled: string[];
   human_locks: LockView[];
+  /** 콘솔 블록 — 라이브·리플레이 모두 같은 키로 온다(설계 §4.8, P4-9). */
+  coa?: CoaBlock;
+  approval?: ApprovalBlock;
+  moe?: MoeBlock;
+}
+
+// ---------- 오퍼레이터 콘솔 블록 (P4-9) ----------
+
+/** COA의 작전 항목 하나 — `kind`·`order_id`·표적은 서버가 이미 판정한 값이다. */
+export interface CoaActionView {
+  kind: string;
+  ref: string | null;
+  order_id: string;
+  unit_id: string | null;
+  target: SectorTuple | null;
+  order: Record<string, unknown>;
+}
+
+/** 근거 참조 — `ref`가 COP 식별자(목표·추적·부대)를 가리킨다(I-14). */
+export interface CoaRationaleView {
+  id: string;
+  kind: string;
+  ref: string;
+  claim: string;
+}
+
+export interface CoaVerdictView {
+  problems: string[];
+  dropped_rationale: string[];
+  dropped_actions: number;
+  trimmed: number;
+  forced: string[];
+  coverage_milli: number;
+  approval_held: number;
+  executed: number;
+}
+
+/** `coa.{SIDE}.jsonl` 한 행 — 콘솔 ②가 그리는 것. */
+export interface CoaRowView {
+  schema: string;
+  match_id: string;
+  coa_id: string;
+  side: Side;
+  seat_id: string;
+  decision_seq: number;
+  tick: number;
+  source: string;
+  intent: { statement: string; revision: number; priorities: string[] };
+  actions: CoaActionView[];
+  rationale: CoaRationaleView[];
+  risk: { level: string; drivers: string[]; note: string };
+  expected_moe: Record<string, number>;
+  confidence_milli: number;
+  approval: { required: boolean; reasons: string[] };
+  verdict?: CoaVerdictView;
+}
+
+export interface CoaBlock {
+  schema: string;
+  tick: number;
+  /** `fog` 뷰는 요청 진영 하나만 온다(I-6). */
+  sides: Partial<Record<Side, CoaRowView | null>>;
+}
+
+export interface ApprovalQueueItem {
+  coa_id: string;
+  side: Side;
+  seat_id: string;
+  action_index: number;
+  kind: string;
+  ref: string | null;
+  order_id: string;
+  triggers: string[];
+  held_tick: number;
+  expires_tick: number;
+  order: Record<string, unknown>;
+}
+
+export interface ApprovalSummary {
+  schema: string;
+  enabled: boolean;
+  policy: string;
+  timeout_ticks: number;
+  on_timeout: string;
+  triggers: string[];
+  restricted_zones: SectorTuple[];
+  reserve_units: string[];
+  coas: number;
+  actions: number;
+  held: number;
+  approved: number;
+  modified: number;
+  rejected: number;
+  expired: number;
+  auto_approved: number;
+  notices: number;
+  pending: number;
+  resolved: number;
+  approval_rate: number | null;
+  reject_rate: number | null;
+  expired_rate: number | null;
+  reject_reasons: Record<string, number>;
+  rationale_coverage_milli: number | null;
+  latency_ticks_p50: number | null;
+  latency_ticks_p95: number | null;
+  digest?: Partial<Record<Side, string>>;
+  audit_digest?: string;
+  /** 한 진영 요약(`fog`)에만 있다. */
+  side?: Side;
+}
+
+export interface ApprovalBlock {
+  schema: string;
+  policy: string | null;
+  timeout_ticks: number;
+  enabled: boolean;
+  on_timeout: string | null;
+  triggers: string[];
+  restricted_zones: SectorTuple[];
+  reserve_units: string[];
+  pending: number;
+  queue: ApprovalQueueItem[];
+  /** 관전자 시점의 전역 요약(양 진영). */
+  summary?: ApprovalSummary;
+  /** `fog` 시점의 자기 진영 요약. */
+  side_summary?: ApprovalSummary;
+  /** 리플레이 — 승인할 수 없다. */
+  read_only?: boolean;
+}
+
+export interface MoeSourceView {
+  score: number;
+  ticks: number;
+  weight_sum: number;
+  live_strength: number;
+  initial_strength: number;
+  msr_uptime_milli: number;
+  comms_uptime_milli: number | null;
+}
+
+/** 한 진영의 MOE 벡터 — 미측정은 `null`이지 0이 아니다(§11.3). */
+export interface MoeSideView {
+  objective_attainment: number;
+  force_preservation: number | null;
+  readiness: number | null;
+  rationale_coverage_milli: number | null;
+  rationale_dropped: number;
+  mission_success: boolean | null;
+  cost_per_decision_usd_micro: number | null;
+  cost_window_decisions: number;
+  source: MoeSourceView;
+}
+
+/** 시계열 한 점 — ⑥이 그리는 네 값만 담는다. */
+export interface MoeSamplePoint {
+  objective_attainment: number;
+  force_preservation: number | null;
+  readiness: number | null;
+  rationale_coverage_milli: number | null;
+}
+
+export interface MoeSeriesPoint {
+  tick: number;
+  BLUE?: MoeSamplePoint;
+  RED?: MoeSamplePoint;
+}
+
+export interface MoeJudgeView {
+  scenario_id: string;
+  success: {
+    objective_attainment_min: number;
+    force_preservation_min: number;
+    readiness_min: number;
+  };
+}
+
+export interface MoeBlock {
+  schema: string;
+  tick: number;
+  /** `moe.toml`이 없으면 `null` — 심판 없이 "성공"을 만들지 않는다. */
+  judge: MoeJudgeView | null;
+  sides: Partial<Record<Side, MoeSideView>>;
+  sample_every_ticks: number;
+  series: MoeSeriesPoint[];
+}
+
+/** `GET /matches/{id}/decisions` 한 행 — 라우팅 + 신용(⑤). */
+export interface DecisionRowView {
+  tick: number;
+  side: Side;
+  decision_seq: number;
+  seat_id: string;
+  tier: string;
+  fallback_tier: string | null;
+  outcome: string;
+  reason: string;
+  latency_ms: number;
+  deadline_margin_ms: number;
+  orders: number;
+  accepted: number;
+  dropped: number;
+  coa_id: string;
+  approval_required: boolean;
+  approval_held: number;
+  approval_triggers: string[];
+  cost_usd_micro: number;
+  /** 교전이 끝나야 확정된다 — 그 전에는 `null`. */
+  credit_milli: number | null;
+}
+
+export interface DecisionsResponse {
+  schema: string;
+  match_id: string;
+  tick: number;
+  credit_finalized: boolean;
+  limit: number;
+  rows: DecisionRowView[];
 }
 
 export interface DeltaMessage {

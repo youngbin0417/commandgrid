@@ -157,7 +157,7 @@ body {
 
 main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-columns: minmax(0, 1fr) 440px;
   min-height: 0;
 }
 
@@ -206,7 +206,7 @@ main {
   border-left-color: var(--good);
 }
 
-#panel {
+#console {
   border-left: 1px solid var(--line);
   background: var(--panel);
   overflow-y: auto;
@@ -435,26 +435,35 @@ main {
   accent-color: var(--blue);
 }
 
-#order-log-wrap {
+#journal-wrap {
   border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 12px;
   padding: 6px 12px 8px;
-  max-height: 132px;
-  overflow: hidden;
+  max-height: 148px;
+}
+
+.journal-column {
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
-#order-log-wrap h2 {
+.journal-column h2 {
   margin: 0 0 4px;
   font-size: 11px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
 }
 
+#events,
 #order-log {
-  max-height: 92px;
+  max-height: 108px;
 }
+
+
 
 /* 새 매치 대화상자 */
 
@@ -503,20 +512,240 @@ dialog select {
   margin-top: 14px;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1180px) {
   main {
-    grid-template-columns: minmax(0, 1fr) 280px;
+    grid-template-columns: minmax(0, 1fr) 360px;
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   main {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 60vh auto;
+    grid-template-rows: 56vh auto;
   }
 
-  #panel {
+  #console {
     border-left: 0;
     border-top: 1px solid var(--line);
   }
+}
+
+/* ---------- 오퍼레이터 콘솔 패널 (P4-9) ---------- */
+
+.card.panel {
+  padding: 8px 10px;
+}
+
+.card.panel.grow {
+  flex: 1 1 auto;
+  min-height: 150px;
+  max-height: 32vh;
+}
+
+.panel-body {
+  font-size: 12px;
+  max-height: 34vh;
+}
+
+.card.legacy {
+  border-style: dashed;
+  background: transparent;
+}
+
+.card.legacy summary {
+  cursor: pointer;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.card.legacy h2 {
+  margin-top: 8px;
+}
+
+.coa-side + .coa-side {
+  border-top: 1px dashed var(--line);
+  margin-top: 6px;
+  padding-top: 6px;
+}
+
+.coa-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.coa-intent {
+  margin: 4px 0 2px;
+}
+
+.coa-actions {
+  margin: 4px 0;
+}
+
+.coa-sub {
+  margin: 6px 0 2px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.coa-risk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ref-chip {
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--air);
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.ref-chip:hover {
+  border-color: var(--air);
+}
+
+.action-row {
+  display: grid;
+  grid-template-columns: 22px 52px minmax(0, 1fr) 44px auto;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 0;
+}
+
+.action-row .idx {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.action-row .kind {
+  color: var(--air);
+}
+
+.approval-card {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  border-radius: 6px;
+  padding: 5px 7px;
+  margin-bottom: 6px;
+  background: rgba(9, 14, 20, 0.6);
+}
+
+.approval-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.approval-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.btn.tiny {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+
+.btn.good {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 6px;
+  padding: 1px 0;
+  align-items: start;
+}
+
+.kv > span:first-child {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.moe-side + .moe-side {
+  border-top: 1px dashed var(--line);
+  margin-top: 6px;
+  padding-top: 6px;
+}
+
+.moe-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.moe-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+.moe-row .label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.moe-row .value {
+  text-align: right;
+  font-size: 11px;
+}
+
+.spark {
+  display: block;
+  width: 100%;
+  height: 34px;
+  margin: 4px 0 2px;
+  background: rgba(9, 14, 20, 0.55);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+/* 상단 승인 배지 */
+#approval-chip.severed {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+#approval-chip.open {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.brand .sub {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* MOE 막대는 .stat과 별개로 선다 */
+.moe-row .bar {
+  height: 6px;
+  background: #0b1119;
+  border-radius: 3px;
+  overflow: hidden;
+  position: relative;
+}
+
+.moe-row .bar > span {
+  display: block;
+  height: 100%;
 }
