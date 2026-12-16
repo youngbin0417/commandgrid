@@ -35,6 +35,7 @@ from commandgrid.evals.opeval.season import (
     write_result,
 )
 from commandgrid.evals.opeval.table import build_table, write_moe, write_table
+from commandgrid.harness.runner import MatchRunner
 
 COMMITTED = "opeval/seasons/fixture-s/season.toml"
 
@@ -112,18 +113,45 @@ def test_real_season_defaults_to_a_tick_length_pacing(tmp_path: Path) -> None:
     assert spec.pacing_ms == TICK_MS
     assert SeasonSpec.from_toml(write_season(tmp_path)).pacing_ms == 1
     paced_text = REAL_SEASON.replace(
-        'provider_mode = "real"', 'provider_mode = "real"\npacing_ms = 250'
+        'provider_mode = "real"', f'provider_mode = "real"\npacing_ms = {TICK_MS}'
     )
     paced = SeasonSpec.from_toml(write_season(tmp_path, paced_text))
-    assert paced.pacing_ms == 250
+    assert paced.pacing_ms == TICK_MS
+    for bad in (0, 1, 99, 250):
+        with pytest.raises(SeasonError):
+            SeasonSpec.from_toml(
+                write_season(
+                    tmp_path,
+                    REAL_SEASON.replace(
+                        'provider_mode = "real"',
+                        f'provider_mode = "real"\npacing_ms = {bad}',
+                    ),
+                )
+            )
+
+
+def test_cadence_ticks_reaches_the_match_and_agents(tmp_path: Path) -> None:
+    """`season.toml`의 `cadence_ticks`는 양 진영 C2 좌석에 적용된다(#35)."""
+    text = TINY_SEASON.replace("cadence_ticks = 50", "cadence_ticks = 30")
+    spec = SeasonSpec.from_toml(write_season(tmp_path, text))
+    assert spec.cadence_ticks == 30
+    runner = SeasonRunner(spec, runs_root=tmp_path / "runs")
+    config = runner.config_for(match_id="m-t-s-01", seed=7, entrant_side="BLUE", anchor_side="RED")
+    assert config.sides["BLUE"].commander.cadence_ticks == 30
+    assert config.sides["RED"].commander.cadence_ticks == 30
+    match = MatchRunner(config, world=config.to_world(), artifacts_root=tmp_path / "mrun")
+    match.run()
+    seats = match.metrics()["seats"]["agents"]
+    assert {agent["cadence_ticks"] for agent in seats} == {30}
+    # 기본값 50은 번들 좌석과 같고, 실제 교전에서도 그 값으로 기록된다.
+    default_spec = SeasonSpec.from_toml(write_season(tmp_path))
+    default_config = SeasonRunner(default_spec, runs_root=tmp_path / "runs").config_for(
+        match_id="m-t-s-02", seed=7, entrant_side="BLUE", anchor_side="RED"
+    )
+    assert default_config.sides["BLUE"].commander.cadence_ticks == 50
     with pytest.raises(SeasonError):
         SeasonSpec.from_toml(
-            write_season(
-                tmp_path,
-                REAL_SEASON.replace(
-                    'provider_mode = "real"', 'provider_mode = "real"\npacing_ms = 0'
-                ),
-            )
+            write_season(tmp_path, TINY_SEASON.replace("cadence_ticks = 50", "cadence_ticks = 0"))
         )
 
 
