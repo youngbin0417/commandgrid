@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from .approval import (
+    APPROVAL_SCHEMA,
+    COA_SCHEMA,
+    ApprovalQueue,
+    ApprovalSpec,
+    ApprovalVerification,
+    verify_approval,
+)
 from .artifacts import ArtifactStore, render_report
 from .budget import BudgetTracker, PriceCard
 from .clock import TickClock
@@ -40,12 +48,14 @@ from .tier import RoutingSpec, SeatTierState, TierBinding, TierSpec
 from .verify import CreditRecheck, RoutingVerification, recompute_credit, verify_routing
 
 __all__ = [
+    "APPROVAL_SCHEMA",
     "C2_CADENCE_TICKS",
     "C2_DEADLINE_MS",
     "C2_MAX_ORDERS",
     "C2_ORDERS",
     "C2_SEAT_NAME",
     "C2_VALID_TICKS",
+    "COA_SCHEMA",
     "CREDIT_MAX",
     "CREDIT_MIN",
     "DEFAULT_SEAT_MODE",
@@ -57,6 +67,9 @@ __all__ = [
     "WINDOW_SHORT_TICKS",
     "AgentScheduler",
     "AgentSlot",
+    "ApprovalQueue",
+    "ApprovalSpec",
+    "ApprovalVerification",
     "ArtifactStore",
     "BudgetTracker",
     "CreditBook",
@@ -88,6 +101,7 @@ __all__ = [
     "render_report",
     "scheduled_calls",
     "seats_for",
+    "verify_approval",
     "verify_replay",
     "verify_routing",
 ]

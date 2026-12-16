@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -32,6 +32,14 @@ from ..core.tick import step
 from ..core.units import HumanLock
 from ..core.world import HASH_CONTRACT_VERSION, WorldState
 from ..scenarios import build_beachhead_scenario, build_ridge_defense_scenario
+from .approval import (
+    APPROVAL_SCHEMA,
+    COA_SCHEMA,
+    REJECT_REASONS,
+    ApprovalQueue,
+    ApprovalSpec,
+    OperatorAction,
+)
 from .artifacts import HASH_INTERVAL_TICKS, ArtifactStore, render_report
 from .budget import SIDES, BudgetTracker, PriceCard
 from .clock import MAX_SPEED, TickClock
@@ -239,6 +247,8 @@ class MatchConfig(BaseModel):
     prompt_cap_tokens: int = Field(default=PROMPT_CAP_TOKENS, ge=1, le=PROMPT_CAP_TOKENS)
     #: 모멘트 라우팅(설계 §8, P4-4). 기본은 켜짐이고 첫 경기의 사전은 보수적이다(§8.4).
     routing: RoutingSpec = Field(default_factory=RoutingSpec)
+    #: COA·승인(설계 §4.3·§4.4, P4-6). 기본은 A-2 — 고영향만 사전 승인(DQ-10).
+    approval: ApprovalSpec = Field(default_factory=ApprovalSpec)
     sides: dict[Side, SideSpec] = Field(default_factory=_default_sides)
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     server: ServerSpec = Field(default_factory=ServerSpec)
@@ -266,6 +276,7 @@ class MatchConfig(BaseModel):
             seat_mode=match.get("seat_mode", DEFAULT_SEAT_MODE),
             prompt_cap_tokens=match.get("prompt_cap_tokens", PROMPT_CAP_TOKENS),
             routing=RoutingSpec.model_validate(data.get("routing", {})),
+            approval=ApprovalSpec.model_validate(data.get("approval", {})),
             sides=sides,
             budget=BudgetSpec.model_validate(data.get("budget", {})),
             server=ServerSpec.model_validate(data.get("server", {})),
@@ -657,6 +668,8 @@ class MatchRunner:
         self.clock = clock or TickClock(tick_ms=config.pacing_ms, speed=config.speed)
         self.router = router or OrderRouter()
         self.tracker = tracker or BudgetTracker(config.budget.quotas(), price=config.budget.price())
+        #: 승인 큐·COA 장부(P4-6) — 스케줄러의 게이트와 같은 객체를 본다.
+        self._approval = ApprovalQueue(config.approval, match_id=self.world.match_id)
         #: LLM은 틱보다 느리다. 인라인으로 돌리면 엔진이 기다리게 되므로 threaded로 올린다(N-19).
         self.scheduler_mode: SchedulerMode = (
             "threaded"
@@ -677,6 +690,7 @@ class MatchRunner:
             mode=self.scheduler_mode,
             tracker=self.tracker,
             prompt_cap_tokens=config.prompt_cap_tokens,
+            approval=self._approval,
         )
         self._artifacts: ArtifactStore | None = None
         if config.record:
@@ -702,6 +716,7 @@ class MatchRunner:
         self._decisions: dict[str, int] = {}
         self._decision_latency: dict[Side, list[int]] = {side: [] for side in SIDES}
         self._human_orders = 0
+        self._approval_orders = 0
         self._overrides = 0
         self._comms_events = 0
         self._hash_entries: list[tuple[int, str]] = []
@@ -756,6 +771,10 @@ class MatchRunner:
             tick = world.tick
             # 창을 열 수 있게 **판정 틱의 시야**를 먼저 남긴다(지연이 신용에 섞이지 않게, §9.3).
             self._credit.observe(world)
+            # 승인 만료(P4-6) — 만료 틱이 지난 보류 항을 닫고, 승인된 항을 집행 대기열에 넣는다.
+            self._approval.expire(tick)
+            approval_orders = self._approval.drain(tick)
+            self._approval_orders += len(approval_orders)
             decisions: tuple[Decision, ...] = (
                 *self._scheduler.collect(tick),
                 *self._scheduler.trigger(world),
@@ -764,7 +783,10 @@ class MatchRunner:
                 self._decisions[decision.status] = self._decisions.get(decision.status, 0) + 1
                 self._decision_latency[decision.side].append(decision.latency_ms)
             result = self.router.route(
-                world, decisions=decisions, human_orders=self._human.drain(tick)
+                world,
+                decisions=decisions,
+                human_orders=self._human.drain(tick),
+                approval_orders=approval_orders,
             )
             if result.locks != world.human_locks:
                 world = world.model_copy(update={"human_locks": result.locks})
@@ -816,6 +838,8 @@ class MatchRunner:
             # 마지막 틱의 시야까지 남기고 창을 닫는다 — 절단을 숨기지 않는다(§9.3).
             self._credit.observe(world)
             self._credit.finalize()
+            # 남은 보류 항은 만료로 닫는다 — 감사 행 수와 보류 수가 맞아떨어져야 한다(§4.5).
+            self._approval.close(world.tick)
             alive = {
                 "BLUE": sum(1 for u in world.units if u.side == "BLUE" and u.alive),
                 "RED": sum(1 for u in world.units if u.side == "RED" and u.alive),
@@ -840,6 +864,8 @@ class MatchRunner:
             if self._artifacts is not None:
                 for side in SIDES:
                     self._artifacts.write_credit(side, self._credit.jsonl(side))
+                    self._artifacts.write_coa(side, self._approval.coa_jsonl(side))
+                self._artifacts.write_operator(self._approval.operator_jsonl())
                 if self.config.routing.enabled:
                     self._artifacts.write_routing(self._routing.jsonl())
                 metrics = self.metrics()
@@ -934,6 +960,60 @@ class MatchRunner:
             self._log_locks(self.world.tick, locks)
             return {"unit_id": unit_id, "tick": self.world.tick, "released": True}
 
+    # ---------- 승인 큐 (오퍼레이터) ----------
+
+    def approval_state(self, side: Side | None = None) -> dict[str, Any]:
+        """`GET /matches/{id}/coa` — 최신 COA와 보류 큐(설계 §4.8 ②·③).
+
+        `side`를 주면 그 진영의 것만 돌려준다 — `fog` 관점의 격리(I-6)는 호출자가 지킨다.
+        """
+        with self._lock:
+            sides: tuple[Side, ...] = (side,) if side is not None else SIDES
+            return {
+                "match_id": self.world.match_id,
+                "tick": self.world.tick,
+                "policy": self._approval.policy,
+                "timeout_ticks": self._approval.spec.timeout_ticks,
+                "queue": [
+                    item
+                    for item in self._approval.pending_view()
+                    if side is None or item["side"] == side
+                ],
+                "latest": {
+                    str(candidate): self._approval.latest_coa(candidate) for candidate in sides
+                },
+                "summary": self._approval.summary(),
+            }
+
+    def resolve_approval(
+        self,
+        *,
+        side: Side,
+        coa_id: str,
+        action: str,
+        indexes: Sequence[int] | None = None,
+        reject_reason: str | None = None,
+    ) -> dict[str, Any]:
+        """승인·기각·수정(§4.5). 승인된 항은 **다음 틱**의 명령 대기열에 들어간다(결정론).
+
+        만료된 COA를 승인하려 하면 `KeyError`다 — `EXPIRED` 검사는 큐가 한다.
+        """
+        if action not in ("approve", "reject", "modify"):
+            raise ValueError(f"unknown approval action: {action!r}")
+        if reject_reason is not None and reject_reason not in REJECT_REASONS:
+            raise ValueError(f"unknown reject reason: {reject_reason!r}")
+        with self._lock:
+            if self._finished or self.world.phase == "ENDED":
+                raise MatchStateError("match already ended")
+            return self._approval.resolve(
+                side=side,
+                coa_id=coa_id,
+                action=cast("OperatorAction", action),
+                tick=self.world.tick,
+                indexes=indexes,
+                reject_reason=reject_reason,
+            )
+
     def snapshot(
         self,
         side: Side,
@@ -992,6 +1072,9 @@ class MatchRunner:
                 ),
                 #: 모멘트 라우팅(설계 §8.7, P4-4) — 티어 비율·사유·여유·티어별 비용/타임아웃.
                 "routing": {**self._routing.summary(), "enabled": self.config.routing.enabled},
+                #: COA·승인(설계 §4.4·§4.5, P4-6) — 보류/승인/기각/만료·틱 지연·근거 충실도.
+                #: 설계 §12.2의 `moe.approval`과 같은 블록이며 P4-8에서 그쪽으로 옮긴다.
+                "approval": self._approval.summary(),
                 "decision_latency_ms": {
                     side: {
                         "p50": round(percentile(self._decision_latency[side], 50), 1),
@@ -1205,6 +1288,22 @@ class MatchRunner:
                     if slot.tiers is not None
                 ],
             },
+            #: COA·승인 계약 — 정책·트리거·타임아웃·파일(설계 §4.3·§4.4, P4-6).
+            "approval": {
+                "schema": APPROVAL_SCHEMA,
+                "coa_schema": COA_SCHEMA,
+                "policy": self.config.approval.policy,
+                "enabled": self.config.approval.enabled,
+                "timeout_ticks": self.config.approval.timeout_ticks,
+                "on_timeout": self.config.approval.on_timeout,
+                "triggers": list(self.config.approval.enabled_triggers()),
+                "restricted_zones": [[x, y] for x, y in self.config.approval.restricted_zones],
+                "reserve_units": list(self.config.approval.reserve_units),
+                "files": [
+                    *[f"coa.{side}.jsonl" for side in SIDES],
+                    "operator.jsonl",
+                ],
+            },
         }
 
     def _account(self, routed: RoutedOrder) -> None:
@@ -1265,6 +1364,8 @@ class MatchRunner:
                     deadline_margin_ms=(
                         None if decision.plan is None else decision.plan.deadline_margin_ms
                     ),
+                    approval_required=decision.approval_required,
+                    approval_held=decision.approval_held,
                 )
             )
             self._record_route(tick, decision, accepted=accepted, order_ids=order_ids)
@@ -1319,6 +1420,13 @@ class MatchRunner:
                 prompt_over_cap=decision.prompt_over_cap,
                 fallback=decision.fallback,
                 order_ids=order_ids if called else (),
+                coa_id=decision.coa_id,
+                coa_actions=decision.coa_actions,
+                coa_rationale=decision.coa_rationale,
+                coa_risk=decision.coa_risk,
+                approval_required=decision.approval_required,
+                approval_held=decision.approval_held,
+                approval_triggers=decision.approval_triggers,
             )
         )
 

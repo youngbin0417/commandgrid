@@ -28,6 +28,7 @@ from ..core.ids import TICK_MS, Side
 from ..core.orders import Order
 from ..core.snapshot import FogOfWarSnapshot, Role, build_snapshot
 from ..core.world import WorldState
+from .approval import ApprovalQueue
 from .budget import SIDES, BudgetTracker
 from .fallback import FALLBACK_STREAK_THRESHOLD, FallbackReason, fallback_orders
 from .prompt_budget import (
@@ -179,6 +180,15 @@ class Decision:
     tier: str = "fixed"
     #: 라우터 계획 원문(사유·여유·긴급도). `routing.jsonl` 행의 근거다(P4-4).
     plan: TierPlan | None = None
+    #: COA 봉투(P4-6). `orders`는 **승인 게이트를 지난 실행 항만** 담는다.
+    coa_id: str = ""
+    coa_actions: int = 0
+    coa_rationale: int = 0
+    coa_risk: str = ""
+    #: 고영향 항을 붙잡았는가(§4.4) — `orders`에서 빠진 항의 수가 `approval_held`다.
+    approval_required: bool = False
+    approval_held: int = 0
+    approval_triggers: tuple[str, ...] = ()
 
 
 @dataclass
@@ -203,6 +213,7 @@ class AgentScheduler:
         tracker: BudgetTracker | None = None,
         max_workers: int | None = None,
         prompt_cap_tokens: int = PROMPT_CAP_TOKENS,
+        approval: ApprovalQueue | None = None,
     ) -> None:
         self._slots: tuple[AgentSlot, ...] = tuple(
             sorted(
@@ -240,6 +251,8 @@ class AgentScheduler:
         self._tier_seats: dict[str, TierBinding] = {
             slot.seat_key: slot.tiers for slot in self._slots if slot.tiers is not None
         }
+        #: 승인 게이트(P4-6). 없으면 COA를 기록하지 않는다.
+        self._approval = approval
 
     @property
     def mode(self) -> SchedulerMode:
@@ -475,7 +488,12 @@ class AgentScheduler:
         )
 
     def _plan_tier(self, slot: AgentSlot, snapshot: FogOfWarSnapshot) -> TierPlan | None:
-        """이 관측의 티어 계획. 2티어 좌석이 아니면 없다(단일 티어 = `fixed`)."""
+        """이 관측의 티어 계획. 2티어 좌석이 아니면 없다(단일 티어 = `fixed`).
+
+        `approval_pending`은 **실값**이다(P4-6): 보류 중인 COA 항이 있으면 라우터는 `deep`로 올리지
+        않는다 — 승인 지연 중에 결론을 바꾸지 않기 위해서다(§8.1). 직전 기각은 긴급도 항
+        `operator_override_last`로 올라간다.
+        """
         binding = slot.tiers
         if binding is None:
             return None
@@ -486,6 +504,12 @@ class AgentScheduler:
             snapshot=snapshot,
             state=state,
             budget_micro_left=self._budget_left(slot.side),
+            approval_pending=0
+            if self._approval is None
+            else self._approval.pending_count(slot.side),
+            operator_override_last=(
+                False if self._approval is None else self._approval.last_rejected(slot.side)
+            ),
         )
 
     def _budget_left(self, side: Side) -> int | None:
@@ -532,22 +556,32 @@ class AgentScheduler:
         if slot.fallback:
             orders = self._fallback(slot, view, _fallback_reason(reason))
             fallback = bool(orders)
+        seq = self._take_seq(slot.side)
+        gated, coa_fields = self._gate(
+            slot=slot,
+            snapshot=view,
+            orders=orders,
+            payload=None,
+            seq=seq,
+            status="SKIPPED",
+        )
         decision = Decision(
             agent_id=slot.agent_id,
             side=slot.side,
             role=slot.role,
             formation_id=slot.formation_id,
             snapshot_tick=view.tick,
-            orders=orders,
+            orders=gated,
             status="SKIPPED",
             latency_ms=0,
             error=reason,
             seat_id=slot.seat_id,
             fallback=fallback,
-            decision_seq=self._take_seq(slot.side),
+            decision_seq=seq,
             tier=_tier_name(tier_plan),
             plan=tier_plan,
             **self._prompt_fields(plan),
+            **coa_fields,
         )
         self._note_decision_tier(decision)
         return decision
@@ -599,13 +633,22 @@ class AgentScheduler:
         self._note_call(slot)
         usage, cost = self._charge(slot, agent, latency_ms)
         self._failure_streak[slot.seat_key] = 0
+        seq = self._take_seq(slot.side)
+        gated, coa_fields = self._gate(
+            slot=slot,
+            snapshot=snapshot,
+            orders=tuple(orders),
+            payload=_take_coa(agent),
+            seq=seq,
+            status="OK",
+        )
         decision = Decision(
             agent_id=slot.agent_id,
             side=slot.side,
             role=slot.role,
             formation_id=slot.formation_id,
             snapshot_tick=snapshot.tick,
-            orders=tuple(orders),
+            orders=gated,
             status="OK",
             latency_ms=latency_ms,
             error=None,
@@ -616,10 +659,11 @@ class AgentScheduler:
             cost_usd_micro=cost,
             orders_dropped=usage.orders_dropped,
             retries=usage.retries,
-            decision_seq=self._take_seq(slot.side),
+            decision_seq=seq,
             tier=_tier_name(tier_plan),
             plan=tier_plan,
             **self._prompt_fields(plan),
+            **coa_fields,
         )
         self._note_decision_tier(decision)
         return decision
@@ -648,13 +692,22 @@ class AgentScheduler:
             )
             orders = self._fallback(slot, snapshot, reason)
             fallback = bool(orders)
+        seq = self._take_seq(slot.side)
+        gated, coa_fields = self._gate(
+            slot=slot,
+            snapshot=snapshot,
+            orders=orders,
+            payload=None,
+            seq=seq,
+            status=status,
+        )
         decision = Decision(
             agent_id=slot.agent_id,
             side=slot.side,
             role=slot.role,
             formation_id=slot.formation_id,
             snapshot_tick=snapshot.tick,
-            orders=orders,
+            orders=gated,
             status=status,
             latency_ms=latency_ms,
             error=error,
@@ -666,10 +719,11 @@ class AgentScheduler:
             cost_usd_micro=cost,
             orders_dropped=usage.orders_dropped,
             retries=usage.retries,
-            decision_seq=self._take_seq(slot.side),
+            decision_seq=seq,
             tier=_tier_name(tier_plan),
             plan=tier_plan,
             **self._prompt_fields(plan),
+            **coa_fields,
         )
         self._note_decision_tier(decision)
         return decision
@@ -707,13 +761,22 @@ class AgentScheduler:
         cost: int = 0,
     ) -> Decision:
         meter = usage if usage is not None else UsageDelta()
+        seq = self._take_seq(pending.slot.side)
+        gated, coa_fields = self._gate(
+            slot=pending.slot,
+            snapshot=pending.snapshot,
+            orders=orders,
+            payload=_take_coa(pending.agent) if status == "OK" else None,
+            seq=seq,
+            status=status,
+        )
         return Decision(
             agent_id=pending.slot.agent_id,
             side=pending.slot.side,
             role=pending.slot.role,
             formation_id=pending.slot.formation_id,
             snapshot_tick=pending.snapshot.tick,
-            orders=orders,
+            orders=gated,
             status=status,
             latency_ms=_elapsed_ms(pending.submitted_at) if latency_ms is None else latency_ms,
             error=error,
@@ -725,10 +788,11 @@ class AgentScheduler:
             cost_usd_micro=cost,
             orders_dropped=meter.orders_dropped,
             retries=meter.retries,
-            decision_seq=self._take_seq(pending.slot.side),
+            decision_seq=seq,
             tier=_tier_name(pending.tier_plan),
             plan=pending.tier_plan,
             **self._prompt_fields(pending.plan),
+            **coa_fields,
         )
 
     def _pending_failed(
@@ -761,6 +825,45 @@ class AgentScheduler:
             usage=usage,
             cost=cost,
         )
+
+    def _gate(
+        self,
+        *,
+        slot: AgentSlot,
+        snapshot: FogOfWarSnapshot,
+        orders: tuple[Order, ...],
+        payload: object | None,
+        seq: int,
+        status: DecisionStatus,
+    ) -> tuple[tuple[Order, ...], dict[str, Any]]:
+        """COA 검증·승인 게이트(P4-6). 실행할 항만 돌려주고 COA 계상을 함께 넘긴다.
+
+        부르지 않은 결정(`SKIPPED`)·실패 결정에 모델의 고영향 항은 없다. 폴백 주문은 하네스가
+        만든 결정로론 주문이므로 승인 대상이 아니다(성과 분모 제외와 같은 이유, §4.11).
+        """
+        if self._approval is None or status != "OK":
+            return orders, {}
+        if payload is None and not orders:
+            return orders, {}
+        result = self._approval.consider(
+            payload=payload,
+            orders=orders,
+            snapshot=snapshot,
+            side=slot.side,
+            seat_id=slot.seat_key,
+            decision_seq=seq,
+            tick=snapshot.tick,
+        )
+        fields: dict[str, Any] = {
+            "coa_id": result.coa.coa_id,
+            "coa_actions": len(result.coa.actions),
+            "coa_rationale": len(result.coa.rationale),
+            "coa_risk": result.coa.risk.level,
+            "approval_required": result.required,
+            "approval_held": result.held_count,
+            "approval_triggers": result.triggers,
+        }
+        return result.admitted, fields
 
     def _prompt_fields(self, plan: PromptPlan | None) -> dict[str, Any]:
         """결정 행에 싣는 프롬프트 계상(§7.4). 룰봇처럼 조립이 없으면 0/빈 값이다."""
@@ -841,6 +944,18 @@ def _take_usage(agent: Agent) -> UsageDelta:
 
 async def _await_orders(awaitable: Awaitable[list[Order]]) -> list[Order]:
     return await awaitable
+
+
+def _take_coa(agent: Agent) -> object | None:
+    """어댑터가 붙잡아 둔 COA 봉투를 꺼낸다(P4-6). 없으면 `None` — 명령 배열로 접는다.
+
+    `take_usage`와 같은 규약이다: 어댑터가 경계에서 원문을 보관하고 한 번 보고하면 비운다.
+    """
+    taker = getattr(agent, "take_coa", None)
+    if not callable(taker):
+        return None
+    payload: object | None = taker()
+    return payload
 
 
 def _elapsed_ms(started: float) -> int:

@@ -35,6 +35,10 @@ def test_store_creates_standard_layout(tmp_path: Path) -> None:
     store.write_credit("RED", '{"decision_seq": 0}\n')
     # 라우팅 행 — 결정별 티어·여유(설계 §8.6, P4-4).
     store.write_routing('{"decision_seq": 0, "chosen_tier": "fast"}\n')
+    # COA 봉투와 오퍼레이터 감사 — 결정별 봉투·승인 큐(설계 §4.3·§4.5, P4-6).
+    store.write_coa("BLUE", '{"coa_id": "coa-000000-01"}\n')
+    store.write_coa("RED", '{"coa_id": "coa-000000-01"}\n')
+    store.write_operator('{"event": "held"}\n')
 
     root = tmp_path / "m-test-0001"
     assert (root / "replay" / "events.jsonl").is_file()
@@ -51,6 +55,8 @@ def test_store_creates_standard_layout(tmp_path: Path) -> None:
     assert store.read_ontology_text() is not None
     listed = {row["name"] for row in store.listing()}
     assert listed == set(ARTIFACT_NAMES)
+    assert store.read_coa("BLUE") == ({"coa_id": "coa-000000-01"},)
+    assert store.read_operator() == ({"event": "held"},)
 
 
 def test_jsonl_appends_are_readable(tmp_path: Path) -> None:

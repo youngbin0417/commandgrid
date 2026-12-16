@@ -22,7 +22,7 @@ from ..core.units import HumanLock
 from ..core.world import WorldState
 from .scheduler import Decision
 
-OrderSource = Literal["agent", "human"]
+OrderSource = Literal["agent", "human", "approval"]
 
 #: 같은 틱에 두 역할(사령관·부대장)이 같은 order_id를 낼 수 있다. 룰봇은 `ord-{tick}-{n}`을
 #: 쓰므로 충돌이 실제로 생긴다. 로그에서 명령 하나를 하나로 셀 수 있게 하네스가 빈 번호를
@@ -78,11 +78,19 @@ class OrderRouter:
         *,
         decisions: tuple[Decision, ...],
         human_orders: tuple[Order, ...],
+        approval_orders: tuple[Order, ...] = (),
     ) -> RouteResult:
+        """이 틱의 명령을 한 번에 판정한다.
+
+        `approval_orders`는 오퍼레이터가 **승인한** COA 항이다(P4-6). `issuer=HUMAN`·`priority=0`
+        이지만 오퍼레이터가 조종을 인수한 것이 아니므로 부대 잠금(H-2)을 걸지 않는다 — AI 계획의
+        허가와 직권 지휘는 다른 개입이다(§4.5).
+        """
         candidates: list[tuple[OrderSource, Order, Decision | None]] = [
             ("agent", order, decision) for decision in decisions for order in decision.orders
         ]
         candidates.extend(("human", order, None) for order in human_orders)
+        candidates.extend(("approval", order, None) for order in approval_orders)
         if not candidates:
             return RouteResult(
                 accepted=(),
@@ -129,7 +137,6 @@ class OrderRouter:
             accepted.append(order)
             if source == "human":
                 locks = self._lock_for(world, locks, order)
-
         return RouteResult(accepted=tuple(accepted), routed=tuple(routed), locks=locks)
 
     def validate_one(self, world: WorldState, order: Order) -> OrderVerdict:
@@ -207,7 +214,7 @@ class OrderRouter:
         for source, order, decision in sorted(
             candidates,
             key=lambda item: (
-                item[0] != "human",  # 인간 명령이 먼저 잡히도록(우선순위 0과 함께)
+                item[0] == "agent",  # 인간 명령·승인 항이 먼저 잡히도록(우선순위 0과 함께)
                 item[1].priority,
                 item[1].order_id,
                 item[1].side,

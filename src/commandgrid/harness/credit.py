@@ -55,7 +55,7 @@ VALIDITY_BASELINE_PERMILLE: Final[int] = 900
 #: 통신 항의 상한(유닛 수 차이, §9.4).
 COMMS_CAP: Final[int] = 20
 #: 행 스키마 이름. `metrics.credit.schema`에 남는다 — 도구가 어느 행 모양인지 알게.
-RECORD_SCHEMA: Final[str] = "decision-trace-v1"
+RECORD_SCHEMA: Final[str] = "decision-trace-v2"
 #: 신용 행에 들어가는 결정 상태(스케줄러 계약과 같은 철자).
 DecisionStatus = Literal["OK", "TIMEOUT", "ERROR", "SKIPPED"]
 
@@ -165,6 +165,9 @@ class DecisionInput:
     tier: str = "fixed"
     #: 라우터가 이 결정에 남긴 여유(ms, §8.2). 라우팅이 없으면 `None`이다.
     deadline_margin_ms: int | None = None
+    #: 승인 게이트(설계 §9.2 오퍼레이터 열, P4-6) — 기각·만료가 노력을 갈랐는지 보는 신호다.
+    approval_required: bool = False
+    approval_held: int = 0
 
 
 @dataclass(frozen=True)
@@ -218,6 +221,8 @@ class DecisionRecord:
     linked_units_close_long: int
     validity_permille: int
     deadline_margin_ms: int | None
+    approval_required: bool
+    approval_held: int
     late: int
     window_short: tuple[int, int]
     window_long: tuple[int, int]
@@ -462,6 +467,8 @@ class CreditBook:
                         0 if decision.issued <= 0 else decision.accepted * 1000 // decision.issued
                     ),
                     deadline_margin_ms=decision.deadline_margin_ms,
+                    approval_required=decision.approval_required,
+                    approval_held=decision.approval_held,
                     late=late,
                     window_short=(
                         decision.tick,

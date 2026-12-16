@@ -72,6 +72,15 @@ class RouteInput:
     prompt_over_cap: bool = False
     fallback: bool = False
     order_ids: tuple[str, ...] = ()
+    #: COA 봉투(P4-6) — 결정 하나의 `coa_id`와 그 모양. 없으면 빈 값이다.
+    coa_id: str = ""
+    coa_actions: int = 0
+    coa_rationale: int = 0
+    coa_risk: str = ""
+    #: 승인 게이트(§4.4) — 이 결정이 승인을 요구했고, 몇 항을 붙잡았는가.
+    approval_required: bool = False
+    approval_held: int = 0
+    approval_triggers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -112,6 +121,14 @@ class RouteRecord:
     cached_tokens_in: int
     fallback: bool
     order_ids: tuple[str, ...]
+    #: COA·승인(P4-6). `coa_id`는 `coa.{SIDE}.jsonl`·`operator.jsonl`과의 조인 키다(§8.6).
+    coa_id: str = ""
+    coa_actions: int = 0
+    coa_rationale: int = 0
+    coa_risk: str = ""
+    approval_required: bool = False
+    approval_held: int = 0
+    approval_triggers: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """JSONL 한 줄. 키 순서는 `sort_keys`로 고정한다(결정론)."""
@@ -156,6 +173,13 @@ def route_record(payload: RouteInput) -> RouteRecord:
         cached_tokens_in=payload.cached_tokens_in,
         fallback=payload.fallback,
         order_ids=tuple(payload.order_ids),
+        coa_id=payload.coa_id,
+        coa_actions=payload.coa_actions,
+        coa_rationale=payload.coa_rationale,
+        coa_risk=payload.coa_risk,
+        approval_required=payload.approval_required,
+        approval_held=payload.approval_held,
+        approval_triggers=tuple(payload.approval_triggers),
     )
 
 
