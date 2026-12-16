@@ -840,7 +840,8 @@ class MatchRunner:
             if self._artifacts is not None:
                 for side in SIDES:
                     self._artifacts.write_credit(side, self._credit.jsonl(side))
-                self._artifacts.write_routing(self._routing.jsonl())
+                if self.config.routing.enabled:
+                    self._artifacts.write_routing(self._routing.jsonl())
                 metrics = self.metrics()
                 self._artifacts.write_hashes(
                     self._hash_entries,

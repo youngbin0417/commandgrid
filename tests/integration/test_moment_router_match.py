@@ -191,6 +191,7 @@ def test_routing_disabled_keeps_the_old_tier_label(tmp_path: Path) -> None:
     )
     _runner, store = _run(tmp_path, config)
     assert store.read_routing() == ()
+    assert not store.exists("routing.jsonl")
     credit = _rows(store.read_credit("BLUE"))
     assert {row["tier"] for row in credit} == {"fixed"}
     assert store.read_json("metrics.json")["routing"]["enabled"] is False
