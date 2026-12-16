@@ -33,7 +33,7 @@ from ..core.snapshot import Role, build_snapshot
 from ..harness.artifacts import ArtifactStore
 from ..harness.replay import ReplayPlayer
 from ..harness.seat import c2_seat
-from . import map_api, replay_api, static, ws
+from . import console_api, map_api, replay_api, static, ws
 
 #: 재생 배속 허용 범위. 라이브 매치는 8배속까지이고, 리플레이는 느린 쪽도 허용한다.
 MIN_REPLAY_SPEED: float = 0.25
@@ -140,7 +140,15 @@ def create_replay_app(
         side: Side = "BLUE",
         view: ws.View = "spectator",
     ) -> dict[str, Any]:
-        return ws.state_message(player.world_at(tick), side=side, view=view)
+        world = player.world_at(tick)
+        return ws.state_message(
+            world,
+            side=side,
+            view=view,
+            console=console_api.replay_state(
+                store, world, side=side, view=view, initial_world=player.world_at(0)
+            ),
+        )
 
     @app.get("/replay/snapshot")
     def get_snapshot(
@@ -181,7 +189,14 @@ def create_replay_app(
         view: ws.View = "spectator",
     ) -> None:
         await websocket.accept()
-        session = ws.StreamSession(side=side, view=view)
+        initial_world = player.world_at(0)
+        session = ws.StreamSession(
+            side=side,
+            view=view,
+            console=lambda world: console_api.replay_state(
+                store, world, side=side, view=view, initial_world=initial_world
+            ),
+        )
         tick = max(0, min(from_tick, player.final_tick))
         pace = 0.1 / min(MAX_REPLAY_SPEED, max(MIN_REPLAY_SPEED, speed))
         try:

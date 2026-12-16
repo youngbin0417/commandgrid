@@ -6974,6 +6974,7 @@ __all__ = [
 | `/matches/{id}/orders` | POST | 인간 명령 접수 |
 | `/matches/{id}/coa` | GET | 최신 COA와 승인 큐(`?side=`) — 보류 항·트리거·만료 틱(§6.10, P4-6) |
 | `/matches/{id}/approval` | POST | 보류 항 승인·기각·수정 — `{"side", "coa_id", "action", "indexes?", "reject_reason?"}` |
+| `/matches/{id}/decisions` | GET | 결정 감사 추적(`?side=&limit=`) — 라우팅 행 + 신용 조인(설계 §4.8 ⑤, P4-9) |
 | `/matches/{id}/stream` | WS | 상태·이벤트 스트림 |
 | `/matches/{id}/map` | GET | 정적 지도(지형·목표·보급로 형상·공역) |
 | `/matches/{id}/replay` | GET | 리플레이 매니페스트·구간 |
@@ -7001,6 +7002,42 @@ __all__ = [
   `human_locks`, `time_limit_ticks`. 클라이언트는 반경·판정을 스스로 계산하지 않는다(N-18).
 - `?view=spectator`(기본)는 양 진영 전체를, `?view=fog&side=BLUE`는 그 진영이 아는 것만
   보낸다(§7.4 관전 시점). 접촉은 언제나 요청 `side`의 기억이다.
+- **콘솔 블록(P4-9, 추가만)**: `state`에 `coa`·`approval`·`moe`가 붙는다. 주지 않으면(리플레이
+  이전 아티팩트·단위 경로) 기존 메시지 그대로다.
+
+```jsonc
+{"type":"state","tick":300,"coa":{"schema":"coa-v1","tick":300,
+   "sides":{"BLUE":{"coa_id":"coa-000300-07","intent":{"statement":"","revision":0,
+            "priorities":["obj:OBJ-RG-02"]},"actions":[{"kind":"sortie","order_id":"ord-000300-000",
+            "unit_id":null,"target":[4,9],"ref":null}],"rationale":[],"risk":{"level":"low",
+            "drivers":[],"note":""},"expected_moe":{},"confidence_milli":0,
+            "approval":{"required":true,"reasons":["sortie_commit"]},
+            "verdict":{"coverage_milli":0,"approval_held":1,"executed":10}}}},
+ "approval":{"schema":"approval-v1","policy":"A-2","timeout_ticks":60,"enabled":true,
+   "on_timeout":"expire","triggers":["sortie_commit","fires_in_restricted_zone"],
+   "restricted_zones":[[9,7]],"reserve_units":[],"pending":2,
+   "queue":[{"coa_id":"coa-000300-07","side":"BLUE","action_index":0,"kind":"sortie",
+             "triggers":["sortie_commit"],"held_tick":300,"expires_tick":360,
+             "order_id":"ord-000300-000","order":{}}],
+   "summary":{"held":4,"approved":0,"rejected":0,"expired":2,"pending":2,
+              "reject_reasons":{},"latency_ticks_p95":60}},
+ "moe":{"schema":"moe-v1","tick":300,
+   "judge":{"scenario_id":"sc-east-coast-01","success":{"objective_attainment_min":600,
+            "force_preservation_min":600,"readiness_min":700}},
+   "sides":{"BLUE":{"objective_attainment":285,"force_preservation":1000,"readiness":1000,
+            "rationale_coverage_milli":0,"mission_success":false,
+            "cost_per_decision_usd_micro":0,
+            "source":{"msr_uptime_milli":1000,"comms_uptime_milli":1000}}},
+   "series":[{"tick":299,"BLUE":{"objective_attainment":285,"force_preservation":1000,
+              "readiness":1000,"rationale_coverage_milli":0}}]}}
+```
+
+- **격리(I-6)** — `fog` 뷰의 콘솔 블록에는 **요청 진영만** 있다. 상대 진영의 `coa.sides` 키, 보류 항,
+   승인 카운터(`summary` 대신 `side_summary`), `moe.sides`·`moe.series` 값은 **가려진 것이 아니라
+   없는 것**이다. `digest`·`audit_digest`도 `fog`에는 실리지 않는다(해시는 내용을 감추지만
+   "상대와 같은가"를 말해 주는 통로가 된다).
+- **미측정은 `null`** — 통신 가동률 표본이 없으면 `readiness`·`mission_success`가 `null`이고,
+   교전이 끝나기 전 `credit_milli`도 `null`이다(0으로 적지 않는다).
 
 ### 7.4 리플레이
 
@@ -7100,6 +7137,7 @@ __all__ = [
 | `/matches/{id}/orders` | POST | 부록 B Order JSON + `side`. 봉투(issuer=HUMAN, priority=0, 30초 만료)는 서버가 채운다 |
 | `/matches/{id}/override` | POST | `{"unit_id", "action": "CLAIM"\|"RELEASE"}` — 클릭/해제(H-2) |
 | `/matches/{id}/coa` | GET | 최신 COA·승인 큐(`?side=`). `fog` 관점은 한 진영만 본다(I-6) |
+| `/matches/{id}/decisions` | GET | 결정 감사 추적(`?side=&limit=`) — `routing.jsonl`+`credit.{SIDE}.jsonl` 조인(P4-9) |
 | `/matches/{id}/approval` | POST | `approve`·`reject`(사유 코드)·`modify`(부분 승인). 승인된 항은 **다음 틱** 명령 대기열로 들어가고 부대 잠금은 걸지 않는다(§4.5) |
 | `/matches/{id}/snapshot` | GET | `side`·`role`·`formation_id` — 어댑터가 보는 것과 같은 `FogOfWarSnapshot` |
 | `/matches/{id}/state` | GET | 관전자 상태(최신 틱, WS `state`와 같은 형태) |
@@ -7160,7 +7198,9 @@ __all__ = [
 | `web/src/protocol.ts` | 서버 페이로드 타입(ws·map·replay) |
 | `web/src/store.ts` | 상태 보관·델타 병합·100 ms 이동 보간·이벤트 효과 TTL |
 | `web/src/render.ts` | L0~L6 캔버스 렌더러(지형·MSR·목표·부대·접촉·항공·효과) |
-| `web/src/hud.ts` | 상단 바·지휘 패널·이벤트/명령 로그·타임라인 DOM |
+| `web/src/hud.ts` | 상단 바(틱·국면·MSR·통신·승인 배지)·레거시 지휘 패널·작전 일지·타임라인 DOM |
+| `web/src/console.ts` | 오퍼레이터 콘솔 모델(순수) — `fog` 격리·COA·승인 큐·지침·MOE 행·시계열 점(P4-9) |
+| `web/src/console_view.ts` | 콘솔 패널 ②~⑥ DOM — 승인·기각·수정 버튼, 근거 id 클릭 |
 | `web/src/commands.ts` | 입력 → `Order` JSON(`kind`·대상만; 봉투는 서버가 채운다) |
 | `web/src/api.ts` | REST·WebSocket 클라이언트(재연결 포함) |
 | `web/src/geometry.ts` | sector ↔ 픽셀, 히트테스트, `mm:ss` 표기 |
@@ -7188,6 +7228,9 @@ __all__ = [
 | `Esc` | `override RELEASE` + 선택 해제(H-4) |
 | 소티 버튼(ISR/AEW/CAP/CAS) | 역할을 고른 뒤 우클릭한 sector로 `sortie` |
 
+- **직권 지휘는 기본 꺼짐(P4-9)** — 위 표의 부대 클릭·우클릭·소티는 `web/index.html`의 **레거시 직접
+  조종 패널**(`<details id="legacy-controls">`, 기본 접힘)이 열려 있을 때만 동작한다. 기본 C2 모드에서
+  오퍼레이터는 **승인 큐·지침**으로 개입하고, 부대를 잠그지 않는다(승인 ≠ 직권 지휘, H-2).
 - 화면은 명령을 **낙관적으로 그리지 않는다.** `POST /orders`가 돌려준 접수 판정(`ACCEPT`/
   `REJECT`+`reason`)만 명령 로그에 남기고, 부대 상태는 서버 `state`가 바뀔 때만 바뀐다(§7.2).
 - 거부 사유는 한 줄로 보인다(`COMMS_SEVERED`·`HUMAN_LOCK`·`OUT_OF_RANGE` 등). 화면이 미리
@@ -7505,7 +7548,7 @@ delta_hz = 10
 | **P4-6** | **COA·승인 (완료)** | `agents/league/coa.py`(봉투·근거 무결성·트리거) · `harness/approval.py`(정책 A-0/A-1/A-2·큐·만료·감사·`verify_approval`) · `harness/scheduler.py`(게이트·`approval_pending` 실연결) · `harness/routing.py`(`coa_id`·`approval_*`) · `coa.{SIDE}.jsonl`·`operator.jsonl` · `GET /matches/{id}/coa`·`POST /matches/{id}/approval` · `cg replay approval` | 근거 참조 무결성(없는 id 거부·`dropped_rationale` 계상) · ROE 트리거 강제(에이전트 신고 무관) · 미보류 항 즉시 실행 · 보류 항 만료가 **틱으로 결정** · 보류 항 하나에 종결 이벤트 1개·`approval_held` 합 == `held` 감사 행 · 같은 시드 두 판 `coa`·`operator` 바이트 동일 · **`core/` 0줄** — `test_league_coa.py`·`test_harness_approval.py`·`test_harness_approval_router.py`·`test_approval_match.py` | `[T0]` |
 | **P4-7** | **리플렉터 (완료)** | `evals/opeval/reflector.py` — 진영별 투영 로더(경로 화이트리스트, I-6) · 결정론 실패 분류 **17종**(설계 §10.3 표 전 행) · 개선 제안 **17종**(§10.4 M-1~M-11·R-1~R-6) · 섹션 상한(§7.1)·파라미터 허용 범위 강제 · `proposals.jsonl`·반영 다이제스트 | 합성 트레이스로 각 분류 1건(17/17) · 각 연산 1건(17/17) · 상한 초과 시 `None`(절 240 초과·절당 2패치·세대당 3패치·티어 2·출력 200·`max_orders` 12·cadence 프리셋 경계·SYSTEM 750) · 오탐 0(정상 트레이스) · 전체 `orders.jsonl`·상대 투영 거부 · 같은 입력 두 번 같은 다이제스트 · **`core/` 0줄** — `test_opeval_reflector.py` | `[T0]` |
 | **P4-8** | **작전 평가·게이트 (완료)** | `evals/opeval/bundle.py`·`moe.py`·`season.py`·`table.py`·`gate.py`·`archive.py`·`evolver.py`·`projection.py` — 번들 세대·MOE 벡터·고정 앵커 짝 비교·rung `5→15→20`·`gate.json`(G-1~G-11)·`pointer.json`·롤백·`cg opeval run/table/diagnose/credit/gate/promote/rollback` | fixture 시즌 1회전 **결정적 재현**(두 번 돌린 `gate.json`·`moe.json`·`table.json` 바이트 동일), G-1~G-11 경계 단위 테스트, 승격 거부·롤백 — `test_opeval_bundle.py`·`test_opeval_moe.py`·`test_opeval_gate.py`·`test_opeval_season.py`·`test_opeval_cli.py`. **`core/` 0줄** | `[T0]` |
-| P4-9 | 오퍼레이터 콘솔 | `ws.py` COA·승인·MOE 블록, 콘솔 패널 6개 | `fog` 뷰 격리, 승인 큐 상호작용 E2E | `[T0]` |
+| **P4-9** | **오퍼레이터 콘솔 (완료)** | `server/console_api.py`(`coa`·`approval`·`moe` 블록·`fog` 격리·⑤ 결정 행) · `server/moe_api.py`(MOE 벡터·1초 시계열·`MoeTracker`) · `ws.py` 상태 블록(additive) · `GET /matches/{id}/decisions` · `ApprovalQueue.side_summary` · `web/src/console.ts`·`console_view.ts` + `index.html` 콘솔 6패널 · 점수판 제거 | `fog` 뷰 격리(BLUE fog에 RED 키·카운터·시계열 0건), 승인 큐 상호작용 E2E(기동→보류→승인/기각/수정→WS 반영→`operator.jsonl`·`verify_approval` OK), MOE 시계열 상한·결정론, 리플레이 무손상 — `test_console_blocks.py`·`test_operator_console.py`·`web/tests/console.test.ts`. **`core/` 0줄** | `[T0]` |
 | P4-10 | 실측 | 실제 모델로 시즌 1회전 + 세대 1회 진화 | C-7~C-13 수치(n·시드·비용 명기), `CG_ALLOW_REAL=1`+`CG_MAX_USD` | `[T2]` |
 
 > P4-0~P4-10 사이에서 코어 변경이 K-1~K-5(`WorldState.baked`·`state_hash` v2·`OrderContext.baked`·
@@ -7816,6 +7859,36 @@ CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
 > 기준선(`golden/*`·`test_legacy_seats.py`의 PRE_P4_2)은 "같은 코드면 같은 결과"의 닻이라 P4-6에서
 > 뒤집지 않았다. 켜는 것은 매치·번들 설정(`[approval] enabled = true`)이고, 콘솔 모드(P4-9)의 운영
 > 기본값 전환은 기준선 재측정과 함께 별도 PR이다.
+
+### 12.11 PR #17에서 실행한 것 (2026-12-16, 오퍼레이터 콘솔 P4-9)
+
+| 항목 | 값 | 계층 | 경로 |
+|---|---|---|---|
+| pytest | **687 passed** (기존 670 + 신규 17) | T0 | `uv run pytest` |
+| 콘솔 블록 | `state`에 `coa`·`approval`·`moe` 추가, 콘솔을 주지 않으면 기존 메시지 그대로 | T0 | `test_console_blocks.py` |
+| `fog` 격리 | BLUE fog의 `coa`·`approval`·`moe`에 `RED` 문자열 **0건**, `coa.sides`·`moe.sides` 각 1키, 시계열 점에 상대 키 없음, `summary`·`digest` 미포함(YES `side_summary`) | T0 | `test_console_blocks.py`·`test_operator_console.py` |
+| 승인 큐 E2E | A-2 매치 기동 → 보류 1+ → `POST /approval` **승인/기각(`roe_violation`)/수정(부분)** → WS 상태 큐 감소·`side_summary.approved+modified ≥ 1`·`reject_reasons == {"roe_violation": 1}` | T0 | `test_operator_console.py` |
+| 감사 | `operator.jsonl` `held ≥ 3` + `approved`·`modified`·`rejected` 각 1+, 기각 사유 코드 유지, `source="operator"`, `verify_approval` **OK**, 승인 항은 `orders.jsonl` `source="approval"`·`ACCEPT`·`human_locks == ()` | T0 | 같음 |
+| 만료 COA 재승인 | 이미 종결된 COA 승인 → **404**, 사유 코드 6종 밖 → **422** | T0 | 같음 |
+| MOE | `evals/opeval/moe.py` 산식 재사용(목표 달성·보존·가동률·근거 충실도), 시계열 상한 120점·같은 표본 순서 두 번 = 동일, 표본 없으면 `readiness`·`mission_success` **`None`** | T0 | `test_console_blocks.py` |
+| ⑤ 결정 감사 | 교전 중 `credit_milli` 전부 `None`·`credit_finalized=false`, `finish()` 뒤 숫자로 확정, `limit` 상한 200 | T0 | 같음 |
+| 리플레이 | `/replay/state`가 같은 세 블록, `read_only=true`, `fog`에 `RED` 0건, `verdict`(최종 판정)는 빼고 그 틱까지만 | T0 | `test_operator_console.py` |
+| 코어·기준선 | `core/` **0줄**, `golden/*`·레거시 3좌석 해시 불변, `[approval] enabled` 기본값 **꺼짐 유지** | T0 | `git diff --stat`, `test_legacy_seats.py` |
+| 웹 | `tsc --noEmit` 0 · **vitest 59 passed**(geometry 9 · store 7 · commands 9 · render 4 · DOM 계약 8 · console 22) · `vite build` OK(JS 61.43 kB/gzip 21.40, CSS 8.56 kB/gzip 2.35, HTML 6.10 kB) | T0 | `web/` |
+| `cg match serve` 실기동 | `GET /` 200 6,798 B · `/assets/*.js` 200 63,617 B · `POST /matches`(A-2·제한 구역 (9,7)) 201 · fog `state`에 세 블록·`pending` 1·`readiness` 1000 · `/coa` 정책 A-2·큐 2·양 진영 · `/decisions?side=BLUE` 2행(`credit_milli` null) · `/metrics.approval` `held 4 / pending 2 / expired 2` | T0 | 127.0.0.1:8099 |
+| mypy / ruff / import 계약 / SPEC | 0 오류 · 0 변경 · **7 kept** · 22 contract modules·40 runtime modules·21 checks passed | T0 | `make check`, `lint-imports`, `verify_spec.py` |
+
+> **말할 수 있는 것**: 화면이 서버가 계산한 COA·승인 큐·MOE만 그리고, `fog` 관전에서 상대 진영의
+> 판단·수치가 블록 어디에도 실리지 않으며, 오퍼레이터의 승인·기각·수정이 틱으로 결정되는 감사 행과
+> 1:1로 맞는다. **말할 수 없는 것**: 콘솔을 쓰는 오퍼레이터가 임무 성과를 지킨다는 주장(R-24·C-12)은
+> **사람이 개입하는 실측 `[T2]`** 다 — 위 표는 배관과 격리의 증거이지 성과의 증거가 아니다.
+> 화면 픽셀 확인은 이 환경에서 `127.0.0.1`에 붙는 헤드리스 브라우저가 없어 **로컬 브라우저에서 남은
+> 확인**이다(§12.5와 같은 제약). 대신 `index.html`의 id 계약·콘솔 모델·렌더러 호출을 테스트로 고정했다.
+>
+> **A-2를 기본값으로 켜지 않은 이유**: §12.10 그대로다 — 켜면 룰봇 기준선의 수락 수·상태 해시가 바뀐다.
+> P4-9는 콘솔이 **매치별로** A-2를 켜게 하고(`POST /matches`의 `approval`), 운영 기본값 전환은 기준선
+> 재측정과 함께 별도 PR로 남겼다. ④ 지침(우선 목표·금지 구역·교전 제한)의 **실행 중 변경**도 계약에
+> 없다 — 패널은 현재 값을 보여 주고 매치 설정(`[approval]`)으로 들어간다고 말한다.
 
 ## 부록 A-1. 온톨로지 카탈로그 로더 — `scenarios/ontology.py`
 

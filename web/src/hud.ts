@@ -1,7 +1,8 @@
 /**
- * HUD — 틱·국면·점수·MSR·부대 상세·이벤트·명령·타임라인. DOM만 만진다.
+ * HUD — 틱·국면·MSR·통신·승인 배지·부대 상세·작전 일지·명령·타임라인. DOM만 만진다.
  *
  * 숫자는 전부 서버 페이로드에서 온다. 표기(한국어 이름, 색)만 여기서 정한다.
+ * 점수판은 없다 — 콘솔은 점수가 아니라 COP·COA·MOE로 판단한다(설계 §4.8, SD-9).
  */
 
 import type {
@@ -87,14 +88,12 @@ export interface HeaderModel {
   mode: 'live' | 'replay';
   tick: number;
   phase: Phase;
-  score: Record<Side, number>;
   supply: SupplyView[];
   units: UnitView[];
   timeLimitTicks: number;
   view: View;
   side: Side;
 }
-
 function el<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
   if (found === null) {
@@ -108,8 +107,7 @@ export class Hud {
   private readonly tickValue = el('tick-value');
   private readonly timeValue = el('time-value');
   private readonly phaseBadge = el('phase-badge');
-  private readonly scoreBlue = el('score-blue');
-  private readonly scoreRed = el('score-red');
+  private readonly approvalChip = el('approval-chip');
   private readonly msrBlue = el('msr-blue');
   private readonly msrRed = el('msr-red');
   private readonly commsChip = el('comms-chip');
@@ -122,9 +120,7 @@ export class Hud {
   private readonly air = el('air');
   private readonly events = el('events');
   private readonly orderLog = el('order-log');
-  private readonly decisionsCard = el('decisions-card');
   private readonly decisions = el('decisions');
-  private readonly costCard = el('cost-card');
   private readonly cost = el('cost');
   private readonly noticeBox = el('notice');
   private readonly playToggle = el<HTMLButtonElement>('play-toggle');
@@ -152,20 +148,27 @@ export class Hud {
     this.mode = mode;
     this.modeBadge.textContent = mode === 'replay' ? 'REPLAY' : 'LIVE';
     this.modeBadge.className = `badge ${mode}`;
-    this.decisionsCard.hidden = mode !== 'replay';
-    this.costCard.hidden = mode !== 'replay';
     this.orderHint.textContent =
       mode === 'replay'
         ? '리플레이에서는 명령을 보낼 수 없습니다.'
-        : '명령을 고른 뒤 지도를 우클릭하면 전송합니다.';
+        : '명령을 고른 뒤 지도를 우클릭하면 전송합니다(레거시 직접 조종).';
+  }
+
+  /** 상단 승인 배지 — 보류 항과 게이트 상태만 말한다(점수는 표시하지 않는다). */
+  setApproval(pending: number, enabled: boolean, readOnly: boolean): void {
+    if (readOnly) {
+      this.approvalChip.textContent = '승인 — (리플레이)';
+      this.approvalChip.className = 'chip';
+      return;
+    }
+    this.approvalChip.textContent = enabled ? `승인 보류 ${pending}` : '승인 꺼짐';
+    this.approvalChip.className = `chip ${!enabled ? '' : pending > 0 ? 'severed' : 'open'}`;
   }
 
   setHeader(model: HeaderModel): void {
     this.tickValue.textContent = `tick ${model.tick}`;
     this.timeValue.textContent = `${formatSimTime(model.tick)} / ${formatSimTime(model.timeLimitTicks)}`;
     this.phaseBadge.textContent = PHASE_LABEL[model.phase];
-    this.scoreBlue.textContent = `BLUE ${model.score.BLUE}`;
-    this.scoreRed.textContent = `RED ${model.score.RED}`;
 
     const blue = model.supply.find((route) => route.side === 'BLUE');
     const red = model.supply.find((route) => route.side === 'RED');

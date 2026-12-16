@@ -10,10 +10,15 @@
 
 지형·목표·기동 한계 같은 정적 정보는 `GET /matches/{id}/map`이, 접촉 범위 계산은 서버가
 한다(`threat_rings`). 클라이언트는 받은 값만 그린다.
+
+**콘솔 블록**(P4-9, 설계 §4.8): `state`에는 `coa`·`approval`·`moe`가 **추가**된다(additive).
+블록의 내용·격리는 `console_api`가 만든다 — 여기서는 붙이기만 한다. `fog` 뷰에서 격리는
+`console_api`가 이미 적용했으므로 `state`는 요청 진영의 것만 담는다(I-6).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
 from ..core.comms import Jammer
@@ -236,11 +241,19 @@ def threat_rings(
 
 
 def state_message(
-    world: WorldState, *, side: Side = "BLUE", view: View = "spectator"
+    world: WorldState,
+    *,
+    side: Side = "BLUE",
+    view: View = "spectator",
+    console: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """전체 상태. 접촉은 요청한 진영이 실제로 아는 것만 담는다(정보 비대칭 유지)."""
+    """전체 상태. 접촉은 요청한 진영이 실제로 아는 것만 담는다(정보 비대칭 유지).
+
+    `console`은 콘솔 블록(`coa`·`approval`·`moe`)이다. 주지 않으면 붙지 않는다 — 리플레이·
+    단위 테스트처럼 큐가 없는 경로도 같은 함수를 쓴다.
+    """
     contacts = build_snapshot(world, side, "COMMANDER").contacts
-    return {
+    message: dict[str, Any] = {
         "type": "state",
         "match_id": world.match_id,
         "tick": world.tick,
@@ -263,6 +276,9 @@ def state_message(
         ),
         "human_locks": lock_rows(world, side=side, view=view),
     }
+    if console is not None:
+        message.update(console)
+    return message
 
 
 def event_message(event: Any) -> dict[str, Any]:
@@ -281,13 +297,29 @@ def event_message(event: Any) -> dict[str, Any]:
 class StreamSession:
     """연결 하나의 진행 상태. 같은 틱을 두 번 보내지 않고, 바뀐 부대만 델타로 보낸다."""
 
-    def __init__(self, *, side: Side = "BLUE", view: View = "spectator") -> None:
+    def __init__(
+        self,
+        *,
+        side: Side = "BLUE",
+        view: View = "spectator",
+        console: Callable[[WorldState], Mapping[str, Any]] | None = None,
+    ) -> None:
         self._side = side
         self._view = view
+        #: 콘솔 블록 공급자 — 전체 상태를 보낼 때마다 그 세계로 한 번 부른다(격리는 공급자가).
+        self._console = console
         self._units: dict[str, dict[str, Any]] = {}
         self._last_state_tick = -1
         self._last_event_tick = -1
         self._sent_tick = -1
+
+    def _state(self, world: WorldState) -> dict[str, Any]:
+        return state_message(
+            world,
+            side=self._side,
+            view=self._view,
+            console=None if self._console is None else self._console(world),
+        )
 
     def pull(self, world: WorldState) -> list[dict[str, Any]]:
         """이번 폴링에서 보낼 메시지들. 틱이 그대로면 빈 목록."""
@@ -300,7 +332,7 @@ class StreamSession:
         }
         full = self._last_state_tick < 0 or world.tick - self._last_state_tick >= STATE_EVERY_TICKS
         if full:
-            messages.append(state_message(world, side=self._side, view=self._view))
+            messages.append(self._state(world))
             self._last_state_tick = world.tick
         else:
             changed = [
@@ -317,7 +349,7 @@ class StreamSession:
 
     def final(self, world: WorldState) -> dict[str, Any]:
         """종료 시 마지막 전체 상태. 스크러빙 기준점이 된다."""
-        return state_message(world, side=self._side, view=self._view)
+        return self._state(world)
 
 
 def delta_every_ticks() -> int:

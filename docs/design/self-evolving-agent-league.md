@@ -519,7 +519,7 @@ C2 에이전트가 보는 것은 **진영 하나의 전구 상황 전부**다. �
 - **지우는 것**: 점수판(`score-blue`/`score-red`), 킬 카운터 중심 표시, 캐주얼 색·문구. 목표 달성은 **가중 목표별 막대 + 시간축**으로 보여 준다.
 - **남기는 것**: 부대 상세·이벤트·타임라인(오퍼레이터가 상황을 읽는 데 필요하다). 이름을 "작전 일지"로 바꾼다.
 - 서버 계약은 **추가만** 한다: `ws.py` 상태 메시지에 `coa`, `approval`, `moe` 블록(additive), `human_api.py`에 `POST /matches/{id}/approval`(approve/reject/modify). 기존 `spectator`/`fog` 뷰 규칙 불변 — `fog` 뷰에서 상대 COA·근거는 보이지 않는다(I-6).
-- 콘솔 본체는 **P4-9**다. 그 전까지 같은 정보를 CLI로 본다(§11.5).
+- 콘솔 본체는 **P4-9**에서 구현됐다(`web/src/console.ts`·`console_view.ts`, `server/console_api.py`). 그 전에는 같은 정보를 CLI로 봤다(§11.5).
 
 ### 4.9 호출량·토큰·비용 재산정 (진영당 단일 C2)
 
@@ -1434,7 +1434,7 @@ cost_side(µUSD) = calls × (tokens_in × p_in_micro/1000 + tokens_out × p_out_
 | **P4-6** | **COA·승인 (완료)** | `agents/league/coa.py`(스키마·참조 무결성·항 단위 트리거), `harness/approval.py`(정책 A-0/A-1/A-2·큐·만료·감사), `coa.{SIDE}.jsonl`·`operator.jsonl`, `routing.jsonl`의 `coa_id`·`approval_*`, `approval_pending` 실연결 | 근거 참조 검증 테스트(없는 id 거부), ROE 트리거 강제, 미보류 즉시 실행, 승인·기각 감사 행 수 일치 — `test_league_coa.py`·`test_harness_approval.py`·`test_approval_match.py`. 승인 게이트는 매치 설정 `[approval] enabled`(기본 꺼짐 — 기준선 보존) | `[T0]` |
 | **P4-7** | **리플렉터 (완료)** | `evals/opeval/reflector.py` — 진영별 투영 로더(경로 화이트리스트, I-6) · 분류 **17종**(§10.3 표 전 행) · 제안 **17종**(§10.4 표 전 행) · 섹션 상한(§7.1)·파라미터 허용 범위 강제 | 합성 트레이스로 각 분류 1건·각 연산 1건, 상한 초과 시 `None`, 정상 트레이스 오탐 0, 상대 투영 거부, 같은 입력 같은 다이제스트 — `test_opeval_reflector.py` | `[T0]` |
 | **P4-8** | **작전 평가·게이트 (완료)** | `evals/opeval/bundle.py`(세대·지문·검증·제안 적용) · `moe.py`(MOE 벡터·`moe.toml`) · `season.py`(앵커·짝 시드·rung) · `table.py` · `gate.py`(G-1~G-11·`gate.json`) · `archive.py`(`pointer.json`·롤백) · `evolver.py` · `projection.py` · `cg opeval` | fixture 시즌 1회전 결정적 재현(두 번 돌린 `gate.json`·`moe.json` 바이트 동일), G-1~G-11 경계 산식 테스트, 승격 거부·롤백 — `test_opeval_{bundle,moe,gate,season}.py`·`test_opeval_cli.py` | `[T0]` |
-| **P4-9** | **오퍼레이터 콘솔** | `ws.py` `coa`·`approval`·`moe` 블록, `human_api.py` 승인 엔드포인트, 콘솔 패널 6개, 점수판 제거 | `fog` 뷰 격리 테스트, 승인 큐 상호작용 E2E, MOE 시계열 렌더 | `[T0]` |
+| **P4-9** | **오퍼레이터 콘솔 (완료)** | `ws.py` `coa`·`approval`·`moe` 블록(`server/console_api.py`·`moe_api.py`), `human_api.py` 승인 엔드포인트(P4-6), `GET /decisions`, 콘솔 패널 6개(`web/src/console*.ts`), 점수판 제거 | `fog` 뷰 격리 테스트, 승인 큐 상호작용 E2E, MOE 시계열 렌더 | `[T0]` |
 | **P4-10** | 실측 | 실제 모델로 시즌 1회전 + 세대 1회 진화 | C-7·C-8·C-9·C-10·C-12·C-13 수치(n·시드·비용 명기), `CG_ALLOW_REAL=1`+`CG_MAX_USD` | `[T2]` |
 
 `P4-0`에서 `P4-10` 사이에 **코어 변경이 K-1~K-5 밖으로 늘어나면** 설계가 틀린 것이다 → §16으로 돌아온다. COA·승인·콘솔은 **코어 변경 0**을 전제로 한다.

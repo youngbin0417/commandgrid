@@ -6,12 +6,15 @@ import { makeEvent, makeMap, makeState } from './fixtures';
 
 interface Recorder {
   calls: Map<string, number>;
+  /** `fillText`로 그려진 문자열 — 라벨 하나를 정확히 지목하기 위해. */
+  texts: string[];
   ctx: CanvasRenderingContext2D;
 }
 
 /** 캔버스 없이 렌더러를 돌리기 위한 기록용 2D 컨텍스트. */
 function recorder(): Recorder {
   const calls = new Map<string, number>();
+  const texts: string[] = [];
   const bump = (name: string): void => {
     calls.set(name, (calls.get(name) ?? 0) + 1);
   };
@@ -37,7 +40,10 @@ function recorder(): Recorder {
     ellipse: () => bump('ellipse'),
     fill: () => bump('fill'),
     stroke: () => bump('stroke'),
-    fillText: () => bump('fillText'),
+    fillText: (text: string) => {
+      bump('fillText');
+      texts.push(String(text));
+    },
     setLineDash: () => bump('setLineDash'),
     measureText: () => ({ width: 10 }),
     createLinearGradient: () => gradient,
@@ -46,7 +52,7 @@ function recorder(): Recorder {
     translate: () => bump('translate'),
     rotate: () => bump('rotate'),
   };
-  return { calls, ctx: ctx as unknown as CanvasRenderingContext2D };
+  return { calls, texts, ctx: ctx as unknown as CanvasRenderingContext2D };
 }
 
 const options = {
@@ -118,5 +124,36 @@ describe('Renderer', () => {
     renderer.draw(map, model, 0, { ...options, commandMode: 'move', previewTarget: [9, 8] });
     expect((calls.get('setLineDash') ?? 0) - before).toBeGreaterThan(0);
     expect(calls.get('stroke') ?? 0).toBeGreaterThan(0);
+  });
+
+  it('marks ROE restricted zones and the highlighted rationale reference', () => {
+    const { calls, texts, ctx } = recorder();
+    const renderer = new Renderer(ctx);
+    const map = makeMap();
+    const store = new MatchStore();
+    store.applyState(makeState(), 0);
+    const model = store.renderModel(0);
+    if (model === null) {
+      throw new Error('model missing');
+    }
+    const target = model.objectives[0];
+    if (target === undefined) {
+      throw new Error('fixture has no objective');
+    }
+    // 같은 장면을 한 번 더 그려 차이만 센다(다른 층의 횟수와 섞이지 않게).
+    renderer.draw(map, model, 0, options);
+    expect(texts).not.toContain('ROE');
+    const before = calls.get('strokeRect') ?? 0;
+    renderer.draw(map, model, 0, {
+      ...options,
+      restrictedZones: [[9, 7]],
+      highlight: { ref: target.objective_id, at: 0 },
+    });
+    // 제한 구역 하나 = strokeRect 1회 + 'ROE' 라벨 1회.
+    expect((calls.get('strokeRect') ?? 0) - before).toBe(1);
+    expect(texts.filter((text) => text === 'ROE')).toHaveLength(1);
+    // 강조는 원 + 십자로 그려진다.
+    expect(calls.get('arc') ?? 0).toBeGreaterThan(0);
+    expect(calls.get('setLineDash')).toBeGreaterThan(0);
   });
 });

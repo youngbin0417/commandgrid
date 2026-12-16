@@ -14,13 +14,19 @@ import { LiveApi, ReplayApi, StreamConnection, liveStreamPath, replayStreamPath 
 import type { ConnectionStatus } from './api';
 import { buildCommand, buildSortie } from './commands';
 import type { CommandMode } from './commands';
+import { isolateBlocks, pendingBySide, REJECT_REASONS } from './console';
+import { ConsoleView } from './console_view';
 import { pointToSector, sectorLabel } from './geometry';
 import type { GridLayout } from './geometry';
 import { Hud } from './hud';
 import type {
+  ApprovalBlock,
+  CoaBlock,
   ConfigResponse,
+  DecisionRowView,
   MapPayload,
   MatchSummary,
+  MoeBlock,
   ReplayMeta,
   ReplayOrderRow,
   SectorTuple,
@@ -30,6 +36,7 @@ import type {
   View,
 } from './protocol';
 import { Renderer } from './render';
+import type { HighlightTarget } from './render';
 import { MatchStore } from './store';
 import type { OrderLogEntry } from './store';
 
@@ -37,6 +44,7 @@ type Mode = 'live' | 'replay';
 
 const store = new MatchStore();
 const hud = new Hud();
+const consoleView = new ConsoleView();
 
 const canvasElement = document.getElementById('map');
 const stageElement = document.getElementById('stage');
@@ -68,6 +76,16 @@ let config: ConfigResponse | null = null;
 let lastHudAt = 0;
 let lastPanelAt = 0;
 let rafId: number | null = null;
+// 콘솔 블록 — 서버 `state`에서 온 것을 격리해 보관한다(설계 §4.8, P4-9).
+let coaBlock: CoaBlock | undefined;
+let approvalBlock: ApprovalBlock | undefined;
+let moeBlock: MoeBlock | undefined;
+let decisionRows: DecisionRowView[] = [];
+let creditFinalized = false;
+let highlight: HighlightTarget | null = null;
+//: 레거시 직접 조종(부대 잠금·명령)은 기본 꺼짐 — C2 콘솔은 승인·지침으로 개입한다.
+let legacyMode = false;
+const HIGHLIGHT_MS = 9000;
 
 // ---------- 그리기 ----------
 
@@ -98,6 +116,8 @@ function loop(): void {
         grid: map.grid,
         commandMode: hud.getCommandMode(),
         previewTarget: store.hovered,
+        restrictedZones: approvalBlock?.restricted_zones ?? [],
+        highlight: highlight !== null && now - highlight.at < HIGHLIGHT_MS ? highlight : null,
       },
     );
   }
@@ -146,7 +166,6 @@ function updateHud(model: NonNullable<ReturnType<MatchStore['renderModel']>>, no
       mode,
       tick: model.tick,
       phase: model.phase,
-      score: model.score,
       supply: model.supply,
       units: model.units,
       timeLimitTicks: model.timeLimitTicks,
@@ -163,6 +182,24 @@ function updateHud(model: NonNullable<ReturnType<MatchStore['renderModel']>>, no
       model.tick,
       mode === 'replay' ? (replayMeta?.ticks ?? 0) : model.timeLimitTicks,
     );
+    const pending = pendingBySide(approvalBlock);
+    hud.setApproval(
+      pending[model.side],
+      approvalBlock?.enabled ?? false,
+      mode === 'replay' || approvalBlock?.read_only === true,
+    );
+    consoleView.render({
+      tick: model.tick,
+      side: model.side,
+      view: model.view,
+      coa: coaBlock,
+      approval: approvalBlock,
+      moe: moeBlock,
+      decisions: mode === 'live' ? decisionRows : undefined,
+      creditFinalized,
+      locks: model.locks,
+      legacy: legacyMode,
+    });
   }
   if (mode === 'replay' && now - lastPanelAt >= 900) {
     lastPanelAt = now;
@@ -176,6 +213,10 @@ function apply(message: StreamMessage): void {
   const now = performance.now();
   if (message.type === 'state') {
     store.applyState(message, now);
+    const isolated = isolateBlocks(message, view, side);
+    coaBlock = isolated.coa;
+    approvalBlock = isolated.approval;
+    moeBlock = isolated.moe;
     if (mode === 'replay' && replayMeta !== null) {
       hud.setTimeline(message.tick, replayMeta.ticks);
     }
@@ -245,6 +286,7 @@ async function bootLive(): Promise<void> {
   }
   window.setInterval(() => void pollSummary(), 1000);
   window.setInterval(() => void refreshLivePanels(), 2000);
+  window.setInterval(() => void refreshDecisions(), 2000);
 }
 
 async function attachMatch(id: string): Promise<void> {
@@ -258,6 +300,7 @@ async function attachMatch(id: string): Promise<void> {
   map = await live.map(id);
   store.setMap(map);
   connectLive();
+  void refreshDecisions();
   schedule();
 }
 
@@ -290,6 +333,80 @@ async function refreshLivePanels(): Promise<void> {
   }
 }
 
+// ---------- 콘솔 (P4-9) ----------
+
+async function refreshDecisions(): Promise<void> {
+  if (live === null || matchId === null) {
+    return;
+  }
+  try {
+    const body = await live.decisions(matchId, side, 40);
+    decisionRows = body.rows;
+    creditFinalized = body.credit_finalized;
+    schedule();
+  } catch {
+    decisionRows = [];
+  }
+}
+
+async function resolveApproval(
+  targetSide: Side,
+  coaId: string,
+  action: 'approve' | 'reject' | 'modify',
+  indexes?: number[],
+  rejectReason?: string,
+): Promise<void> {
+  if (live === null || matchId === null) {
+    return;
+  }
+  try {
+    const ack = await live.approval(matchId, {
+      side: targetSide,
+      coa_id: coaId,
+      action,
+      ...(indexes === undefined || indexes.length === 0 ? {} : { indexes }),
+      ...(rejectReason === undefined ? {} : { reject_reason: rejectReason }),
+    });
+    const label = action === 'approve' ? '승인' : action === 'modify' ? '수정 승인' : '기각';
+    hud.showNotice(`${label} — ${coaId} ${ack.resolved}항`, action === 'reject' ? 'error' : 'ok');
+    void refreshDecisions();
+  } catch (error) {
+    hud.showNotice(describeError(error), 'error');
+  }
+}
+
+function openRejectDialog(targetSide: Side, coaId: string): void {
+  const dialog = document.getElementById('reject-dialog');
+  const form = document.getElementById('reject-form');
+  const reason = document.getElementById('reject-reason');
+  const label = document.getElementById('reject-target');
+  if (
+    !(dialog instanceof HTMLDialogElement) ||
+    !(form instanceof HTMLFormElement) ||
+    !(reason instanceof HTMLSelectElement)
+  ) {
+    return;
+  }
+  reason.replaceChildren();
+  for (const item of REJECT_REASONS) {
+    const option = document.createElement('option');
+    option.value = item.code;
+    option.textContent = `${item.label} (${item.code})`;
+    reason.append(option);
+  }
+  if (label !== null) {
+    label.textContent = `${targetSide} · ${coaId} — 사유 코드가 operator.jsonl에 남습니다.`;
+  }
+  dialog.returnValue = '';
+  dialog.onclose = () => {
+    if (dialog.returnValue !== 'ok') {
+      return;
+    }
+    void resolveApproval(targetSide, coaId, 'reject', undefined, reason.value);
+  };
+  dialog.showModal();
+}
+
 async function withMatch(action: (id: string) => Promise<unknown>): Promise<void> {
   if (matchId === null) {
     return;
@@ -310,6 +427,13 @@ async function releaseLock(): Promise<void> {
   const unitId = store.selectedUnitId;
   store.select(null);
   hud.setActiveMode(null);
+  await releaseLockById(unitId);
+}
+
+async function releaseLockById(unitId: string): Promise<void> {
+  if (mode !== 'live' || matchId === null || live === null) {
+    return;
+  }
   try {
     await live.override(matchId, unitId, 'RELEASE', side);
     hud.showNotice(`${unitId} 잠금 해제 — AI 복귀`, 'ok');
@@ -328,6 +452,7 @@ function openNewMatch(): void {
   const record = document.getElementById('new-record');
   const blueAgent = document.getElementById('new-blue-agent');
   const redAgent = document.getElementById('new-red-agent');
+  const approvalEnabled = document.getElementById('new-approval');
   const agentHints = document.getElementById('agent-selectors');
   if (
     !(dialog instanceof HTMLDialogElement) ||
@@ -364,6 +489,9 @@ function openNewMatch(): void {
     ticks.value = String(config.defaults.time_limit_ticks);
     beachhead.value = String(config.defaults.beachhead_ticks);
   }
+  if (approvalEnabled instanceof HTMLInputElement) {
+    approvalEnabled.checked = true;
+  }
   form.onsubmit = () => undefined;
   dialog.returnValue = '';
   dialog.showModal();
@@ -383,6 +511,11 @@ function openNewMatch(): void {
           auto_start: true,
           blue_agent: blueAgent.value.trim() || 'rulebot',
           red_agent: redAgent.value.trim() || 'rulebot',
+          // 콘솔은 A-2를 **매치별로** 켜고, `[approval] enabled`의 기본값(꺼짐)은 건드리지 않는다.
+          approval: {
+            enabled: approvalEnabled instanceof HTMLInputElement && approvalEnabled.checked,
+            policy: 'A-2',
+          },
         });
         await attachMatch(created.match_id);
         hud.showNotice(`매치 시작: ${created.match_id}`, 'ok');
@@ -559,7 +692,7 @@ async function onClick(event: MouseEvent): Promise<void> {
     return;
   }
   store.select(unitId);
-  if (mode === 'live' && live !== null && matchId !== null) {
+  if (mode === 'live' && live !== null && matchId !== null && legacyMode) {
     const unit = store.unit(unitId);
     if (unit !== null && unit.side === side) {
       try {
@@ -581,6 +714,13 @@ async function onContextMenu(event: MouseEvent): Promise<void> {
   }
   if (mode === 'replay' || live === null || matchId === null) {
     hud.showNotice('리플레이에서는 명령을 보낼 수 없습니다', 'error');
+    return;
+  }
+  if (!legacyMode) {
+    hud.showNotice(
+      '기본 C2 모드에서는 부대를 직접 조종하지 않습니다 — 승인 큐로 개입하고, 직권 지휘는 레거시 패널에서 켜세요.',
+      'error',
+    );
     return;
   }
   if (pendingSortie !== null) {
@@ -643,6 +783,10 @@ async function withdraw(): Promise<void> {
   if (mode !== 'live' || live === null || matchId === null) {
     return;
   }
+  if (!legacyMode) {
+    hud.showNotice('철수 명령은 레거시 직접 조종 패널에서 쓸 수 있습니다', 'error');
+    return;
+  }
   const unit = store.unit(store.selectedUnitId);
   if (unit === null) {
     hud.showNotice('먼저 부대를 선택하세요', 'error');
@@ -682,10 +826,27 @@ hud.onCommandMode = (commandMode) => {
   }
 };
 hud.onSortie = (role) => {
+  if (!legacyMode) {
+    hud.showNotice('소티 직권 발진은 레거시 패널에서 켤 수 있습니다 — 기본은 AI 지휘입니다', 'error');
+    return;
+  }
   pendingSortie = role;
   hud.setActiveMode(null);
   hud.showNotice(`${role} 소티: 지도를 우클릭해 sector를 지정하세요`);
 };
+
+consoleView.bind({
+  onApprove: (targetSide, coaId) => void resolveApproval(targetSide, coaId, 'approve'),
+  onModify: (targetSide, coaId, indexes) =>
+    void resolveApproval(targetSide, coaId, 'modify', indexes),
+  onReject: (targetSide, coaId) => openRejectDialog(targetSide, coaId),
+  onRefClick: (ref) => {
+    highlight = { ref, at: performance.now() };
+    hud.showNotice(`근거 ${ref} — 지도에서 강조`);
+    schedule();
+  },
+  onReleaseLock: (unitId) => void releaseLockById(unitId),
+});
 
 // ---------- 문구 ----------
 
@@ -750,6 +911,12 @@ async function boot(): Promise<void> {
   });
   window.addEventListener('keydown', onKeyDown);
   new ResizeObserver(() => resize()).observe(stage);
+  const legacy = document.getElementById('legacy-controls');
+  if (legacy instanceof HTMLDetailsElement) {
+    legacy.addEventListener('toggle', () => {
+      legacyMode = legacy.open;
+    });
+  }
 
   mode = await detectMode();
   resize();

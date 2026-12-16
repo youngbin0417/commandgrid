@@ -50,11 +50,12 @@ from .credit import (
     WINDOW_SHORT_TICKS,
     CreditBook,
     DecisionInput,
+    DecisionRecord,
 )
 from .prompt_budget import PROMPT_CAP_TOKENS
 from .prompt_budget import aggregate as aggregate_prompt_tokens
 from .router import DeliveryQueue, OrderRouter, RoutedOrder
-from .routing import ROUTING_SCHEMA, RouteInput, RoutingLedger
+from .routing import ROUTING_SCHEMA, RouteInput, RouteRecord, RoutingLedger
 from .scheduler import AgentScheduler, AgentSlot, Decision, SchedulerMode
 from .seat import (
     DEFAULT_SEAT_MODE,
@@ -983,6 +984,8 @@ class MatchRunner:
                     str(candidate): self._approval.latest_coa(candidate) for candidate in sides
                 },
                 "summary": self._approval.summary(),
+                #: 한 진영만 센 요약 — `fog` 콘솔이 상대의 승인 수치·다이제스트를 보지 않게(I-6).
+                "side_summary": None if side is None else self._approval.side_summary(side),
             }
 
     def resolve_approval(
@@ -1013,6 +1016,23 @@ class MatchRunner:
                 indexes=indexes,
                 reject_reason=reject_reason,
             )
+
+    # ---------- 콘솔 조회 (P4-9, 읽기 전용) ----------
+
+    def coa_rows(self, side: Side) -> tuple[dict[str, Any], ...]:
+        """`coa.{SIDE}.jsonl`에 쓸 COA 행 — 콘솔 ②와 MOE 근거 충실도의 재료."""
+        with self._lock:
+            return self._approval.coa_rows(side)
+
+    def routing_rows(self, side: Side | None = None) -> tuple[RouteRecord, ...]:
+        """라우팅 장부의 행 — 콘솔 ⑤의 결정 단위 기록(`routing.jsonl`와 같은 값)."""
+        with self._lock:
+            return self._routing.rows(side)
+
+    def credit_rows(self, side: Side | None = None) -> tuple[DecisionRecord, ...]:
+        """신용 행 — 교전이 끝나야 채워진다(그 전에는 빈 튜플, 0이 아니다)."""
+        with self._lock:
+            return self._credit.records(side)
 
     def snapshot(
         self,

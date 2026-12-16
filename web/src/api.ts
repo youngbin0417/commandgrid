@@ -7,6 +7,7 @@
 
 import type {
   ConfigResponse,
+  DecisionsResponse,
   MapPayload,
   MatchSummary,
   OrderVerdictResponse,
@@ -53,6 +54,31 @@ export interface CreateMatchBody {
   /** `rulebot` 또는 `llm[:MODEL][@BASE_URL]`. 생략하면 설정 파일의 어댑터를 쓴다. */
   blue_agent?: string;
   red_agent?: string;
+  /** 승인 게이트(설계 §4.4). 콘솔 기본값은 A-2 — 고영향만 사전 승인(DQ-10). */
+  approval?: {
+    enabled: boolean;
+    policy?: 'A-0' | 'A-1' | 'A-2';
+    timeout_ticks?: number;
+  };
+}
+
+/** `POST /matches/{id}/approval` 본문 — 승인·기각·수정(설계 §4.5). */
+export interface ApprovalBody {
+  side: Side;
+  coa_id: string;
+  action: 'approve' | 'reject' | 'modify';
+  /** `modify`는 승인할 항만 고른다(부분 승인). */
+  indexes?: number[];
+  reject_reason?: string;
+}
+
+export interface ApprovalAck {
+  coa_id: string;
+  side: Side;
+  action: string;
+  resolved: number;
+  tick: number;
+  pending: number;
 }
 
 export class LiveApi {
@@ -126,6 +152,21 @@ export class LiveApi {
     return request(`/matches/${encodeURIComponent(matchId)}/override`, {
       method: 'POST',
       body: JSON.stringify({ side, unit_id: unitId, action }),
+    });
+  }
+
+  /** ⑤ 결정 감사 추적 — 라우팅 + 신용(설계 §4.8 ⑤). */
+  async decisions(matchId: string, side: Side, limit = 40): Promise<DecisionsResponse> {
+    return request(
+      `/matches/${encodeURIComponent(matchId)}/decisions?side=${side}&limit=${limit}`,
+    );
+  }
+
+  /** ③ 승인 큐 — 승인·기각·수정(설계 §4.5). */
+  async approval(matchId: string, body: ApprovalBody): Promise<ApprovalAck> {
+    return request(`/matches/${encodeURIComponent(matchId)}/approval`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   }
 }

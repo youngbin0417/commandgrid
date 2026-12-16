@@ -16,6 +16,7 @@
 | `/matches/{id}/override` | POST | 부대 잡기/놓기 |
 | `/matches/{id}/coa` | GET | 최신 COA·승인 큐(설계 §4.8, P4-6) |
 | `/matches/{id}/approval` | POST | 보류 항 승인·기각·수정 |
+| `/matches/{id}/decisions` | GET | 결정 감사 추적(라우팅+신용, 설계 §4.8 ⑤) |
 | `/matches/{id}/snapshot` | GET | 지휘관 관측(Fog of War) |
 | `/matches/{id}/state` | GET | 관전자 상태(최신 틱) |
 | `/matches/{id}/map` | GET | 정적 지도(지형·목표·보급로·공역) |
@@ -57,7 +58,7 @@ from ..harness.runner import (
     model_env_names,
 )
 from ..harness.seat import SEAT_MODES
-from . import human_api, map_api, replay_api, static, ws
+from . import console_api, human_api, map_api, moe_api, replay_api, static, ws
 
 MatchStatus = Literal["created", "running", "paused", "finished", "stopped"]
 POLL_SECONDS: float = 0.02
@@ -96,6 +97,9 @@ class MatchRuntime:
         self.config = config
         self.match_id = config.resolved_match_id()
         self.runner = MatchRunner(config, artifacts_root=runs_root)
+        #: 콘솔 ⑥의 표본(틱 훅) — 세계를 바꾸지 않고 세기만 한다(P4-9).
+        self.moe = moe_api.MoeTracker()
+        self.moe.prime(self.runner.world)
         self.created_at = time.time()
         self._thread: threading.Thread | None = None
         self._status: MatchStatus = "created"
@@ -176,9 +180,18 @@ class MatchRuntime:
 
     def _loop(self) -> None:
         try:
-            self.runner.run()
+            self.runner.run(on_tick=self.moe.sample)
         finally:
             self._status = "stopped" if self.runner.stopped else "finished"
+
+    def step(self) -> None:
+        """한 틱 전진 + MOE 표본. `MatchRunner.advance()`와 달리 ⑥의 표본이 쌓인다."""
+        self.runner.advance()
+        self.moe.sample(self.runner)
+
+    def console_blocks(self, *, side: Side, view: ws.View) -> dict[str, Any]:
+        """`state` 메시지에 붙는 콘솔 블록 — 뷰 격리는 `console_api`가 한다(I-6)."""
+        return console_api.console_state(self.runner, self.moe, side=side, view=view)
 
 
 class MatchRegistry:
@@ -374,6 +387,16 @@ def create_app(
         """최신 COA와 승인 큐 — 보류 항·만료 시각·트리거 사유(설계 §4.8 ②·③)."""
         return human_api.coa_state(_runtime(registry, match_id).runner, side=side)
 
+    @app.get("/matches/{match_id}/decisions")
+    def get_decisions(match_id: str, side: Side | None = None, limit: int = 40) -> dict[str, Any]:
+        """결정 감사 추적 — 라우팅 행에 신용을 조인한다(설계 §4.8 ⑤, P4-9).
+
+        `side`를 주면 그 진영만 본다 — `fog` 콘솔의 호출 방식이다(I-6).
+        """
+        return console_api.decision_rows(
+            _runtime(registry, match_id).runner, side=side, limit=limit
+        )
+
     @app.post("/matches/{match_id}/approval")
     def post_approval(match_id: str, request: human_api.ApprovalRequest) -> dict[str, Any]:
         """보류 항 승인·기각·수정(§4.5). 승인된 항은 다음 틱의 명령 대기열로 들어간다."""
@@ -405,7 +428,12 @@ def create_app(
         view: ws.View = "spectator",
     ) -> dict[str, Any]:
         runtime = _runtime(registry, match_id)
-        return ws.state_message(runtime.world, side=side, view=view)
+        return ws.state_message(
+            runtime.world,
+            side=side,
+            view=view,
+            console=runtime.console_blocks(side=side, view=view),
+        )
 
     @app.get("/matches/{match_id}/map")
     def get_map(match_id: str) -> dict[str, Any]:
@@ -458,7 +486,11 @@ def create_app(
             await websocket.close(code=WS_NOT_FOUND)
             return
         await websocket.accept()
-        session = ws.StreamSession(side=side, view=view)
+        session = ws.StreamSession(
+            side=side,
+            view=view,
+            console=lambda world: runtime.console_blocks(side=side, view=view),
+        )
         try:
             while True:
                 messages = session.pull(runtime.world)
