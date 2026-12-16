@@ -1,11 +1,11 @@
-"""승격 게이트 — 고정 앵커 대비 짝 비교 G-1~G-11 (설계 §10.6, P4-8).
+"""승격 게이트 — 고정 앵커 대비 짝 비교 G-1~G-12 (설계 §10.6, P4-8).
 
 게이트는 **후보 세대를 채택할지** 정하는 절차다. 판정은 앵커 대비 절대 임무 성공률이 하고
 (C-8), 신용·MOE·오퍼레이터 개입은 **보조 신호**다(§10.9). 그래서 규칙이 셋으로 나뉜다.
 
 | 종류 | 게이트 | 하는 일 |
 |---|---|---|
-| 구조 | G-1·G-8·G-9 | 번들·프롬프트 상한·카탈로그 지문 — **위반이면 자동 탈락** |
+| 구조 | G-1·G-8·G-9·G-12 | 번들·프롬프트 상한·카탈로그 지문·폴백 비율 — **위반이면 자동 탈락** |
 | 성과 | G-2·G-3·G-5·G-6·G-7 | 앵커 대비 임무 성공률·유효율 바닥·held-out·표본·노이즈 |
 | 보조 | G-4·G-10·G-11 | 비용, 오퍼레이터 개입, 근거 품질 |
 
@@ -16,6 +16,9 @@
   성과를 주장할 수 없다.
 - **사람 검토 플래그는 탈락이 아니다.** G-10(개입 증가)·전력 보존 악화·신용 회귀는 플래그다 —
   판정은 앵커 임무 성공률이 한다(§10.6 "자동 탈락 사유가 아니다").
+- **후보가 지휘했는가**(G-12, #19). 폴백(하네스 안전망) 결정이 절반 이상이면 후보의 성과가
+  아니다. 모델을 아예 부르지 않은 후보는 탈락이 아니라 **사람 검토 플래그**다 — 자체 워크플로우로
+  결정하는 후보를 막지 않되 승격 전에 눈에 띄게 한다.
 
 `gate.json`은 벽시계를 쓰지 않는다. 같은 시즌을 두 번 돌리면 같은 바이트·같은 `digest`다.
 """
@@ -51,6 +54,7 @@ GATE_IDS: Final[tuple[str, ...]] = (
     "G-9",
     "G-10",
     "G-11",
+    "G-12",
 )
 
 GATE_NAMES: Final[Mapping[str, str]] = {
@@ -65,6 +69,7 @@ GATE_NAMES: Final[Mapping[str, str]] = {
     "G-9": "카탈로그 동일",
     "G-10": "오퍼레이터 개입 상한",
     "G-11": "근거 품질",
+    "G-12": "폴백 결정 비율",
 }
 
 GateStatus = Literal["pass", "fail", "not_applicable"]
@@ -81,6 +86,8 @@ NOISE_PP: Final[float] = 5.0
 MAX_OPERATOR_DELTA_PP: Final[float] = 10.0
 #: G-11: 근거 충실도 바닥.
 MIN_RATIONALE_COVERAGE: Final[float] = 0.95
+#: G-12: 후보 진영 결정 중 폴백(하네스 안전망) 결정 비율 상한. **이상이면 탈락**(#19).
+MAX_FALLBACK_SHARE: Final[float] = 0.50
 #: 신용 보조: 평균 신용 하락이 이 비율을 넘으면 회귀 플래그.
 CREDIT_REGRESSION_RATIO: Final[float] = 0.10
 #: 신용 보조: 기준선이 0 이하라 상대 비율을 쓸 수 없을 때, 이 절대 하락폭(‰)을 넘으면 플래그.
@@ -494,6 +501,55 @@ def g11_rationale(rows: Sequence[EngagementRow]) -> GateCheck:
     )
 
 
+def g12_fallback_share(rows: Sequence[EngagementRow]) -> GateCheck:
+    """G-12 — 후보 진영 결정의 폴백(하네스 안전망) 비율이 50% 미만이어야 한다(#19).
+
+    폴백은 후보의 결정이 아니라 하네스가 대신 낸 것이다(§4.11). 절반 이상이면 이 시즌은 후보의
+    성과가 아니다. **모델 호출 0회는 탈락이 아니다** — 자체 워크플로우로 결정하는 후보를 막지
+    않고 사람 검토 플래그만 켠다.
+
+    분모는 `credit_mean`과 같은 기준이다 — 워밍업·절단 행은 뺀다(`season.decision_counts`).
+    """
+    decisions = sum(row.entrant_decisions for row in rows)
+    fallback = sum(row.entrant_fallback_decisions for row in rows)
+    calls = sum(row.entrant_model_calls for row in rows)
+    no_tier_fits = sum(row.entrant_no_tier_fits for row in rows)
+    value = {
+        "entrant_decisions": decisions,
+        "entrant_fallback_decisions": fallback,
+        "fallback_share": round(fallback / decisions, 4) if decisions else None,
+        "entrant_model_calls": calls,
+        "entrant_no_tier_fits": no_tier_fits,
+    }
+    if decisions == 0:
+        return _check(
+            "G-12",
+            ok=None,
+            value=value,
+            threshold=MAX_FALLBACK_SHARE,
+            detail="no entrant decisions recorded",
+        )
+    share = fallback / decisions
+    ok = share < MAX_FALLBACK_SHARE
+    review = ok and calls == 0
+    detail = (
+        f"fallback {fallback}/{decisions} decisions ({share * 100:.1f}%), "
+        f"model calls {calls}, no_tier_fits {no_tier_fits}"
+    )
+    if not ok:
+        detail += " — the harness safety net commanded more than the candidate"
+    elif review:
+        detail += " — no model call: human review before promotion"
+    return _check(
+        "G-12",
+        ok=ok,
+        value=value,
+        threshold=MAX_FALLBACK_SHARE,
+        detail=detail,
+        review=review,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 조기 탈락 — rung 하나로 결정나는 계약 위반
 # ---------------------------------------------------------------------------
@@ -503,7 +559,8 @@ def early_elimination(rung: RungResult) -> str | None:
     """rung 하나에서 **계약 위반**이 나오면 이유를 돌려준다(성과 판정은 사다리 끝에서).
 
     명령 유효율(G-3)이나 프롬프트 상한(G-8)은 표본을 더 모아도 좋아지지 않는다 — 예산을
-    더 쓰지 않고 멈춘다(ASHA식 예산, §10.6).
+    더 쓰지 않고 멈춘다(ASHA식 예산, §10.6). 폴백 비율(G-12)도 같다 — 하네스가 대신 지휘한
+    판은 표본을 늘려도 후보의 것이 되지 않는다.
     """
     rows = rung.rows
     validity = g3_validity(rows)
@@ -512,6 +569,10 @@ def early_elimination(rung: RungResult) -> str | None:
     cap = g8_prompt_cap(rows)
     if cap.status == "fail":
         return "G-8 prompt cap breached"
+    fallback = g12_fallback_share(rows)
+    if fallback.status == "fail":
+        share = fallback.value["fallback_share"]
+        return f"G-12 fallback share {share} at or above {MAX_FALLBACK_SHARE}"
     return None
 
 
@@ -733,6 +794,7 @@ def evaluate(
         g9_catalog(all_rows),
         g10_operator(final_rows),
         g11_rationale(final_rows),
+        g12_fallback_share(all_rows),
     )
     entrant_moe = aggregate([row.entrant_moe for row in final_rows])
     anchor_moe = aggregate([row.anchor_moe for row in final_rows])

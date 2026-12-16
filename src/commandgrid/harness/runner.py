@@ -739,6 +739,11 @@ class MatchRunner:
 
         self._accepted = 0
         self._by_reason: dict[str, int] = {}
+        #: 진영별 수락·거부(#28) — 게이트가 후보 진영만 보고 앵커에 희석되지 않게 한다.
+        self._accepted_by_side: dict[Side, int] = {side: 0 for side in SIDES}
+        self._rejected_by_side: dict[Side, int] = {side: 0 for side in SIDES}
+        #: 폴백 결정이 낸 명령 — `order_validity`의 분자·분모에서 뺀다(§4.11, 모의 성공 금지).
+        self._fallback_orders_by_side: dict[Side, int] = {side: 0 for side in SIDES}
         self._decisions: dict[str, int] = {}
         self._decision_latency: dict[Side, list[int]] = {side: [] for side in SIDES}
         self._human_orders = 0
@@ -818,8 +823,18 @@ class MatchRunner:
                 world = world.model_copy(update={"human_locks": result.locks})
                 self._log_locks(tick, result.locks)
                 self.world = world
+            #: 폴백 결정이 낸 명령은 `order_validity`에서 뺀다(§4.11) — 결정 조인 키로 가린다.
+            fallback_keys = {
+                (decision.side, decision.decision_seq)
+                for decision in decisions
+                if decision.fallback and decision.decision_seq is not None
+            }
             for routed in result.routed:
-                self._account(routed)
+                self._account(
+                    routed,
+                    fallback=routed.decision_side is not None
+                    and (routed.decision_side, routed.decision_seq) in fallback_keys,
+                )
                 self._log_order(tick, routed)
             self._record_decisions(tick, decisions, result.routed)
             world = step(world, result.accepted)
@@ -934,6 +949,7 @@ class MatchRunner:
             self._human_orders += 1
             if not verdict.accepted:
                 self._by_reason[verdict.reason] = self._by_reason.get(verdict.reason, 0) + 1
+                self._rejected_by_side[side] += 1
                 self._log_order(
                     tick,
                     RoutedOrder(order=prepared, verdict=verdict, source="human"),
@@ -1081,12 +1097,30 @@ class MatchRunner:
             dropped = sum(self.tracker.usage(side).orders_dropped for side in SIDES)
             issued = self._accepted + rejected + len(self._human) + dropped
             uptime: dict[str, float] = {}
+            orders_by_side: dict[str, dict[str, Any]] = {}
             for side in SIDES:
                 route = world.route_of(side)
                 elapsed = max(1, world.tick)
                 uptime[side] = (
                     0.0 if route is None else round(min(1.0, route.uptime_ticks / elapsed), 4)
                 )
+                dropped_side = self.tracker.usage(side).orders_dropped
+                pending_side = self._human.pending_count(side)
+                accepted_side = self._accepted_by_side[side]
+                rejected_side = self._rejected_by_side[side]
+                issued_side = accepted_side + rejected_side + pending_side + dropped_side
+                orders_by_side[side] = {
+                    "accepted": accepted_side,
+                    "rejected": rejected_side,
+                    "dropped_by_adapter": dropped_side,
+                    "pending_delivery": pending_side,
+                    #: 폴백 명령은 분자·분모에서 뺐다(§4.11) — 기록만 남긴다.
+                    "fallback_orders": self._fallback_orders_by_side[side],
+                    "issued": issued_side,
+                    "order_validity": (
+                        round(accepted_side / issued_side, 4) if issued_side else 1.0
+                    ),
+                }
             return {
                 "match_id": world.match_id,
                 "scenario_id": world.scenario_id,
@@ -1095,6 +1129,11 @@ class MatchRunner:
                 "evidence_layer": "T0",
                 "ticks": world.tick,
                 "order_validity": round(self._accepted / issued, 4) if issued else 1.0,
+                #: 진영별 유효율(#28) — 후보 판정에 앵커 숫자가 섞이지 않게 한다.
+                "order_validity_by_side": {
+                    side: block["order_validity"] for side, block in orders_by_side.items()
+                },
+                "orders_by_side": orders_by_side,
                 "orders": {
                     "accepted": self._accepted,
                     "rejected": rejected,
@@ -1351,12 +1390,18 @@ class MatchRunner:
             },
         }
 
-    def _account(self, routed: RoutedOrder) -> None:
+    def _account(self, routed: RoutedOrder, *, fallback: bool = False) -> None:
+        side = routed.order.side
+        if fallback:
+            self._fallback_orders_by_side[side] += 1
+            return
         if routed.verdict.accepted:
             self._accepted += 1
+            self._accepted_by_side[side] += 1
             return
         reason = routed.verdict.reason
         self._by_reason[reason] = self._by_reason.get(reason, 0) + 1
+        self._rejected_by_side[side] += 1
 
     def _record_decisions(
         self,

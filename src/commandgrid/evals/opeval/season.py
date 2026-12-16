@@ -272,9 +272,17 @@ class EngagementRow:
     entrant_moe: MoeValues
     anchor_moe: MoeValues
     order_validity: float
+    #: 앵커 진영의 명령 유효율 — `order_validity`는 **후보 진영** 값이다(#28).
+    anchor_order_validity: float
     cost_usd_micro: int
     over_cap_actual: int
     max_prompt_tokens: int
+    #: 후보 진영의 집계 대상 결정 수(워밍업·절단 제외)와 그중 폴백 결정 수 — G-12의 입력(#19).
+    entrant_decisions: int
+    entrant_fallback_decisions: int
+    #: 후보 진영이 모델을 부른 횟수와 `no_tier_fits`로 못 부른 횟수 — 기록·검토 플래그용(#19).
+    entrant_model_calls: int
+    entrant_no_tier_fits: int
     ontology_hash: str
     approval_enabled: bool
     entrant_reject_rate: float | None
@@ -319,9 +327,14 @@ class EngagementRow:
             "entrant_moe": self.entrant_moe.as_dict(),
             "anchor_moe": self.anchor_moe.as_dict(),
             "order_validity": self.order_validity,
+            "anchor_order_validity": self.anchor_order_validity,
             "cost_usd_micro": self.cost_usd_micro,
             "over_cap_actual": self.over_cap_actual,
             "max_prompt_tokens": self.max_prompt_tokens,
+            "entrant_decisions": self.entrant_decisions,
+            "entrant_fallback_decisions": self.entrant_fallback_decisions,
+            "entrant_model_calls": self.entrant_model_calls,
+            "entrant_no_tier_fits": self.entrant_no_tier_fits,
             "ontology_hash": self.ontology_hash,
             "approval_enabled": self.approval_enabled,
             "entrant_reject_rate": self.entrant_reject_rate,
@@ -625,14 +638,26 @@ class SeasonRunner:
             "RED": () if store is None else store.read_coa("RED"),
         }
         routing_rows = () if store is None else store.read_routing()
-        order_rows = () if store is None else store.read_orders()
-        order_validity, cost, over_cap, max_prompt = entrant_accounting(
+        credit_text = "" if store is None else store.read_credit(entrant_side)
+        anchor_credit_text = "" if store is None else store.read_credit(anchor_side)
+        #: 폴백 명령은 runner가 `order_validity` 계상에서 뺐다(§4.11) — 진영별 값만 읽는다(#28).
+        validity_by_side = metrics.get("order_validity_by_side", {})
+        order_validity = float(
+            validity_by_side.get(entrant_side, metrics.get("order_validity", 0.0))
+        )
+        anchor_order_validity = float(
+            validity_by_side.get(anchor_side, metrics.get("order_validity", 0.0))
+        )
+        cost, over_cap, max_prompt = entrant_accounting(
             metrics=metrics,
-            orders=order_rows,
             routing_rows=routing_rows,
             entrant_side=entrant_side,
             prompt_cap_tokens=self.spec.prompt_cap_tokens,
         )
+        entrant_routing = tuple(row for row in routing_rows if row.get("side") == entrant_side)
+        entrant_decisions, entrant_fallback = decision_counts(credit_text)
+        model_calls = sum(1 for row in entrant_routing if row.get("chosen_tier") != "none")
+        no_tier_fits = sum(1 for row in entrant_routing if row.get("reason") == "no_tier_fits")
         live = {
             side: sum(unit.strength for unit in runner.world.units if unit.side == side)
             for side in ("BLUE", "RED")
@@ -666,8 +691,8 @@ class SeasonRunner:
         operator_rows = () if store is None else store.read_operator()
         entrant_rates = approval_rates(operator_rows, entrant_side)
         anchor_rates = approval_rates(operator_rows, anchor_side)
-        credit_entrant = None if store is None else credit_mean(store.read_credit(entrant_side))
-        credit_anchor = None if store is None else credit_mean(store.read_credit(anchor_side))
+        credit_entrant = credit_mean(credit_text)
+        credit_anchor = credit_mean(anchor_credit_text)
         self._charge += cost
         return EngagementRow(
             match_id=match_id,
@@ -690,9 +715,14 @@ class SeasonRunner:
             entrant_moe=entrant_values,
             anchor_moe=anchor_values,
             order_validity=order_validity,
+            anchor_order_validity=anchor_order_validity,
             cost_usd_micro=cost,
             over_cap_actual=over_cap,
             max_prompt_tokens=max_prompt,
+            entrant_decisions=entrant_decisions,
+            entrant_fallback_decisions=entrant_fallback,
+            entrant_model_calls=model_calls,
+            entrant_no_tier_fits=no_tier_fits,
             ontology_hash=str(_manifest_hash(runner)),
             approval_enabled=bool(approval_block.get("enabled", False)),
             entrant_reject_rate=entrant_rates[0],
@@ -858,9 +888,16 @@ def load_rows(path: Path | str) -> tuple[EngagementRow, ...]:
                 entrant_moe=_moe_values(raw.get("entrant_moe", {})),
                 anchor_moe=_moe_values(raw.get("anchor_moe", {})),
                 order_validity=float(raw.get("order_validity", 0.0)),
+                anchor_order_validity=float(
+                    raw.get("anchor_order_validity", raw.get("order_validity", 0.0))
+                ),
                 cost_usd_micro=int(raw.get("cost_usd_micro", 0)),
                 over_cap_actual=int(raw.get("over_cap_actual", 0)),
                 max_prompt_tokens=int(raw.get("max_prompt_tokens", 0)),
+                entrant_decisions=int(raw.get("entrant_decisions", 0)),
+                entrant_fallback_decisions=int(raw.get("entrant_fallback_decisions", 0)),
+                entrant_model_calls=int(raw.get("entrant_model_calls", 0)),
+                entrant_no_tier_fits=int(raw.get("entrant_no_tier_fits", 0)),
                 ontology_hash=str(raw.get("ontology_hash", "")),
                 approval_enabled=bool(raw.get("approval_enabled", False)),
                 entrant_reject_rate=_float_or_none(raw.get("entrant_reject_rate")),
@@ -934,37 +971,20 @@ def _estimated_tokens(row: Mapping[str, Any]) -> int:
 def entrant_accounting(
     *,
     metrics: Mapping[str, Any],
-    orders: Sequence[Mapping[str, Any]],
     routing_rows: Sequence[Mapping[str, Any]],
     entrant_side: Side,
     prompt_cap_tokens: int,
-) -> tuple[float, int, int, int]:
-    """게이트 계상 4종을 후보 진영 값으로만 계산한다(#28).
+) -> tuple[int, int, int]:
+    """게이트 계상 중 비용·프롬프트 초과를 후보 진영 값으로만 계산한다(#28).
 
-    반환은 `(order_validity, cost_usd_micro, over_cap_actual, max_prompt_tokens)`다.
-    `metrics.order_validity`과 `metrics.llm` 비용은 두 진영 합산이라 앵커 숫자가 섞인다 —
-    명령 로그는 `order.side`(없으면 `decision_side`), 라우팅 로그는 `side`로 후보만 고른다.
+    반환은 `(cost_usd_micro, over_cap_actual, max_prompt_tokens)`다. 유효율은 runner가
+    진영별로 이미 계상한다(`metrics.order_validity_by_side`). 비용은 `metrics.llm[side]`,
+    초과·최대 토큰은 라우팅 로그의 `side`로 후보만 고른다.
     """
     llm = metrics.get("llm")
     side_llm = llm.get(entrant_side) if isinstance(llm, Mapping) else None
     block: Mapping[str, Any] = side_llm if isinstance(side_llm, Mapping) else {}
     cost = int(block.get("cost_usd_micro", 0) or 0)
-    dropped = int(block.get("orders_dropped", 0) or 0)
-    accepted = 0
-    rejected = 0
-    for row in orders:
-        order = row.get("order")
-        order_block = order if isinstance(order, Mapping) else {}
-        side = order_block.get("side", row.get("decision_side"))
-        if side != entrant_side:
-            continue
-        status = row.get("status")
-        if status == "ACCEPT":
-            accepted += 1
-        elif status == "REJECT":
-            rejected += 1
-    issued = accepted + rejected + max(0, dropped)
-    order_validity = round(accepted / issued, 4) if issued else 1.0
     own_routing = [row for row in routing_rows if row.get("side") == entrant_side]
     over_cap = sum(
         1
@@ -975,7 +995,40 @@ def entrant_accounting(
         (_estimated_tokens(row) for row in own_routing),
         default=0,
     )
-    return order_validity, cost, over_cap, max_prompt
+    return cost, over_cap, max_prompt
+
+
+def _credit_rows(text: str) -> list[Mapping[str, Any]]:
+    rows: list[Mapping[str, Any]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        row = json.loads(stripped)
+        if isinstance(row, Mapping):
+            rows.append(row)
+    return rows
+
+
+def _counted(row: Mapping[str, Any]) -> bool:
+    """집계 대상 행인가 — 워밍업·절단 행은 뺀다(`harness/credit.py`의 `eval_eligible` 기준, #28)."""
+    tick = row.get("tick")
+    return (
+        isinstance(tick, int)
+        and tick >= WARMUP_TICKS
+        and not bool(row.get("truncated_short"))
+        and not bool(row.get("truncated_long"))
+    )
+
+
+def decision_counts(text: str) -> tuple[int, int]:
+    """`credit.{SIDE}.jsonl` 본문 → (집계 대상 결정 수, 그중 폴백 결정 수). G-12의 입력(#19).
+
+    분모는 `credit_mean`과 같은 기준이다 — 워밍업·절단 행은 뺀다. 폴백 행은 **분자에 들어가므로**
+    뺄 수 없다(그것이 G-12가 재는 값이다).
+    """
+    rows = [row for row in _credit_rows(text) if _counted(row)]
+    return len(rows), sum(1 for row in rows if bool(row.get("fallback")))
 
 
 def credit_mean(text: str) -> int | None:
@@ -983,22 +1036,12 @@ def credit_mean(text: str) -> int | None:
 
     `harness/credit.py`의 `DecisionRecord.eval_eligible`와 같은 기준이다 — 워밍업
     (`tick < WARMUP_TICKS`)과 절단(`truncated_short`/`truncated_long`) 행은 뺀다(#28).
+    폴백 결정도 뺀다 — 하네스 안전망이 낸 결정은 후보의 것이 아니다(§4.11, #19).
     """
     values: list[int] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        row = json.loads(stripped)
+    for row in _credit_rows(text):
         value = row.get("credit_milli")
-        tick = row.get("tick")
-        if (
-            not isinstance(value, int)
-            or not isinstance(tick, int)
-            or tick < WARMUP_TICKS
-            or bool(row.get("truncated_short"))
-            or bool(row.get("truncated_long"))
-        ):
+        if not isinstance(value, int) or not _counted(row) or bool(row.get("fallback")):
             continue
         values.append(value)
     if not values:

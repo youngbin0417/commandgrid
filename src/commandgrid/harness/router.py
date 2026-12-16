@@ -258,3 +258,7 @@ class DeliveryQueue:
 
     def due_ticks(self) -> tuple[int, ...]:
         return tuple(sorted(item[0] for item in self._items))
+
+    def pending_count(self, side: Side) -> int:
+        """전달 대기 중인 명령 수(진영별) — `order_validity` 분모의 진영별 계상(#28)."""
+        return sum(1 for _, _, order in self._items if order.side == side)

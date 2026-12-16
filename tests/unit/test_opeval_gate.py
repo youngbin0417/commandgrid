@@ -44,6 +44,7 @@ from commandgrid.evals.opeval.gate import (
     g9_catalog,
     g10_operator,
     g11_rationale,
+    g12_fallback_share,
     load_verdict,
 )
 from commandgrid.evals.opeval.moe import MoeValues
@@ -95,9 +96,14 @@ def row(
     entrant_success: bool = True,
     anchor_success: bool = True,
     order_validity: float = 0.99,
+    anchor_order_validity: float = 1.0,
     cost_usd_micro: int = 100,
     over_cap_actual: int = 0,
     max_prompt_tokens: int = 1_900,
+    entrant_decisions: int = 10,
+    entrant_fallback_decisions: int = 0,
+    entrant_model_calls: int = 10,
+    entrant_no_tier_fits: int = 0,
     ontology_hash: str = "abc",
     approval_enabled: bool = False,
     entrant_reject_rate: float | None = None,
@@ -127,9 +133,14 @@ def row(
         entrant_moe=moe(success=entrant_success, coverage=coverage, dropped=dropped),
         anchor_moe=moe(success=anchor_success),
         order_validity=order_validity,
+        anchor_order_validity=anchor_order_validity,
         cost_usd_micro=cost_usd_micro,
         over_cap_actual=over_cap_actual,
         max_prompt_tokens=max_prompt_tokens,
+        entrant_decisions=entrant_decisions,
+        entrant_fallback_decisions=entrant_fallback_decisions,
+        entrant_model_calls=entrant_model_calls,
+        entrant_no_tier_fits=entrant_no_tier_fits,
         ontology_hash=ontology_hash,
         approval_enabled=approval_enabled,
         entrant_reject_rate=entrant_reject_rate,
@@ -209,6 +220,49 @@ def test_g3_boundary() -> None:
     bad = g3_validity([row(order_validity=0.95), row(match_id="m-t-02", order_validity=0.9499)])
     assert bad.status == "fail"
     assert bad.value["min"] == 0.9499
+
+
+# ---------------------------------------------------------------------------
+# G-12 폴백 결정 비율 (#19)
+# ---------------------------------------------------------------------------
+
+
+def test_g12_fails_when_half_of_the_decisions_are_fallback() -> None:
+    """폴백이 절반이면 후보의 시즌이 아니다 — 경계값 50%에서 뒤집힌다."""
+    assert g12_fallback_share([row(entrant_fallback_decisions=4)]).status == "pass"
+    boundary = g12_fallback_share([row(entrant_fallback_decisions=5)])
+    assert boundary.status == "fail"
+    assert boundary.value["fallback_share"] == 0.5
+
+
+def test_g12_fails_when_every_decision_is_fallback() -> None:
+    """P4-10 실측의 g001 재현 — 24/24 `no_tier_fits`면 탈락한다."""
+    check = g12_fallback_share(
+        [
+            row(
+                entrant_decisions=24,
+                entrant_fallback_decisions=24,
+                entrant_model_calls=0,
+                entrant_no_tier_fits=24,
+            )
+        ]
+    )
+    assert check.status == "fail"
+    assert check.value["entrant_model_calls"] == 0
+
+
+def test_g12_flags_review_when_the_model_is_never_called() -> None:
+    """모델 호출 0회는 탈락이 아니다 — 자체 워크플로우 후보는 사람 검토로 넘어간다."""
+    check = g12_fallback_share(
+        [row(entrant_decisions=10, entrant_fallback_decisions=0, entrant_model_calls=0)]
+    )
+    assert check.status == "pass"
+    assert check.review is True
+
+
+def test_g12_is_not_applicable_without_decisions() -> None:
+    assert g12_fallback_share([row(entrant_decisions=0)]).status == "not_applicable"
+    assert g12_fallback_share([]).status == "not_applicable"
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +391,14 @@ def test_early_elimination_stops_on_contract_breach() -> None:
     assert early_elimination(rung([row()])) is None
     assert early_elimination(rung([row(order_validity=0.5)])) is not None
     assert early_elimination(rung([row(over_cap_actual=2)])) is not None
+
+
+def test_early_elimination_stops_on_a_fallback_heavy_rung() -> None:
+    """폴백이 절반 이상이면 다음 rung에 예산을 쓰지 않는다(#19, G-12)."""
+    assert early_elimination(rung([row(entrant_fallback_decisions=4)])) is None
+    stopped = early_elimination(rung([row(entrant_fallback_decisions=5)]))
+    assert stopped is not None
+    assert "G-12" in stopped
 
 
 def _season(

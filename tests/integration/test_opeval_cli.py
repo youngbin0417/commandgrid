@@ -164,6 +164,7 @@ def test_run_gate_and_promote_refusal(workspace: dict[str, Path]) -> None:
         "G-9",
         "G-10",
         "G-11",
+        "G-12",
     }
     assert payload["promotable"] is False
     assert (out / "generations" / "g001-cand-1" / "archive.json").is_file()

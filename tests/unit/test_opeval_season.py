@@ -29,6 +29,7 @@ from commandgrid.evals.opeval.season import (
     SeasonRunner,
     SeasonSpec,
     credit_mean,
+    decision_counts,
     entrant_accounting,
     load_rows,
     write_result,
@@ -338,9 +339,14 @@ def _accounting_row(
         entrant_moe=moe,
         anchor_moe=moe,
         order_validity=order_validity,
+        anchor_order_validity=1.0,
         cost_usd_micro=cost,
         over_cap_actual=over_cap,
         max_prompt_tokens=max_prompt,
+        entrant_decisions=10,
+        entrant_fallback_decisions=0,
+        entrant_model_calls=10,
+        entrant_no_tier_fits=0,
         ontology_hash="abc",
         approval_enabled=False,
         entrant_reject_rate=None,
@@ -353,19 +359,14 @@ def _accounting_row(
 
 
 def test_entrant_accounting_ignores_the_anchor() -> None:
-    """앵커의 무효 명령·고비용·초과 프롬프트가 후보 G-3·G-4·G-8을 오염하지 않는다(#28)."""
+    """앵커의 고비용·초과 프롬프트가 후보 G-3·G-4·G-8을 오염하지 않는다(#28)."""
     metrics = {
-        "order_validity": 0.3571,
+        "order_validity_by_side": {"BLUE": 1.0, "RED": 0.1},
         "llm": {
             "BLUE": {"cost_usd_micro": 120, "orders_dropped": 0},
             "RED": {"cost_usd_micro": 900, "orders_dropped": 3},
         },
     }
-    orders = [
-        *({"status": "ACCEPT", "order": {"side": "BLUE"}} for _ in range(4)),
-        {"status": "ACCEPT", "order": {"side": "RED"}},
-        *({"status": "REJECT", "order": {"side": "RED"}} for _ in range(9)),
-    ]
     routing_rows = [
         {
             "side": "BLUE",
@@ -388,15 +389,14 @@ def test_entrant_accounting_ignores_the_anchor() -> None:
             "prompt_budget": {"estimated_tokens": 4500},
         },
     ]
-    validity, cost, over_cap, max_prompt = entrant_accounting(
+    cost, over_cap, max_prompt = entrant_accounting(
         metrics=metrics,
-        orders=orders,
         routing_rows=routing_rows,
         entrant_side="BLUE",
         prompt_cap_tokens=2200,
     )
-    assert (validity, cost, over_cap, max_prompt) == (1.0, 120, 0, 2100)
-    row = _accounting_row(validity, cost, over_cap, max_prompt)
+    assert (cost, over_cap, max_prompt) == (120, 0, 2100)
+    row = _accounting_row(metrics["order_validity_by_side"]["BLUE"], cost, over_cap, max_prompt)
     assert g3_validity([row]).status == "pass"
     assert g4_cost([row], 120).status == "pass"
     assert g8_prompt_cap([row]).status == "pass"
@@ -405,17 +405,12 @@ def test_entrant_accounting_ignores_the_anchor() -> None:
 def test_entrant_accounting_does_not_mask_a_bad_entrant() -> None:
     """반대로 앵커가 깨끗해도 후보의 무효 명령·초과 프롬프트는 그대로 드러난다(#28)."""
     metrics = {
-        "order_validity": 0.75,
+        "order_validity_by_side": {"BLUE": 0.5, "RED": 1.0},
         "llm": {
             "BLUE": {"cost_usd_micro": 500, "orders_dropped": 0},
             "RED": {"cost_usd_micro": 10, "orders_dropped": 0},
         },
     }
-    orders = [
-        {"status": "ACCEPT", "order": {"side": "BLUE"}},
-        {"status": "REJECT", "order": {"side": "BLUE"}},
-        *({"status": "ACCEPT", "order": {"side": "RED"}} for _ in range(4)),
-    ]
     routing_rows = [
         {
             "side": "BLUE",
@@ -428,15 +423,14 @@ def test_entrant_accounting_does_not_mask_a_bad_entrant() -> None:
             "prompt_budget": {"estimated_tokens": 900},
         },
     ]
-    validity, cost, over_cap, max_prompt = entrant_accounting(
+    cost, over_cap, max_prompt = entrant_accounting(
         metrics=metrics,
-        orders=orders,
         routing_rows=routing_rows,
         entrant_side="BLUE",
         prompt_cap_tokens=2200,
     )
-    assert (validity, cost, over_cap, max_prompt) == (0.5, 500, 1, 3000)
-    row = _accounting_row(validity, cost, over_cap, max_prompt)
+    assert (cost, over_cap, max_prompt) == (500, 1, 3000)
+    row = _accounting_row(metrics["order_validity_by_side"]["BLUE"], cost, over_cap, max_prompt)
     assert g3_validity([row]).status == "fail"
     assert g4_cost([row], 100).status == "fail"
     assert g8_prompt_cap([row]).status == "fail"
@@ -483,3 +477,39 @@ def test_evolve_with_zero_candidates_only_writes_proposals(tmp_path: Path) -> No
     assert evolution.candidates == ()
     after = sorted(path.name for path in (agents / "blue-anvil" / "generations").iterdir())
     assert after == before
+
+
+def test_credit_mean_excludes_fallback_decisions() -> None:
+    """폴백 결정은 하네스 안전망이 낸 것 — 후보의 신용이 아니다(§4.11, #19)."""
+    text = "\n".join(
+        json.dumps(row)
+        for row in (
+            {"tick": 400, "credit_milli": 100, "fallback": False},
+            {"tick": 400, "credit_milli": 300, "fallback": False},
+            {"tick": 400, "credit_milli": 900, "fallback": True},
+        )
+    )
+    assert credit_mean(text) == 200
+    assert credit_mean(json.dumps({"tick": 400, "credit_milli": 900, "fallback": True})) is None
+
+
+def test_decision_counts() -> None:
+    """G-12의 입력 — 집계 대상 결정 수와 그중 폴백 결정 수(#19)."""
+    text = "\n".join(
+        json.dumps(row)
+        for row in (
+            {"tick": 400, "side": "BLUE", "decision_seq": 0, "fallback": False},
+            {"tick": 400, "side": "BLUE", "decision_seq": 1, "fallback": True},
+            {"tick": 400, "side": "BLUE", "decision_seq": 2, "fallback": True},
+            {"tick": 100, "side": "BLUE", "decision_seq": 3, "fallback": True},
+            {
+                "tick": 400,
+                "side": "BLUE",
+                "decision_seq": 4,
+                "fallback": True,
+                "truncated_long": True,
+            },
+        )
+    )
+    assert decision_counts(text) == (3, 2)
+    assert decision_counts("") == (0, 0)
