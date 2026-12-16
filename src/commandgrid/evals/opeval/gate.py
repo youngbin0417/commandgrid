@@ -83,6 +83,8 @@ MAX_OPERATOR_DELTA_PP: Final[float] = 10.0
 MIN_RATIONALE_COVERAGE: Final[float] = 0.95
 #: 신용 보조: 평균 신용 하락이 이 비율을 넘으면 회귀 플래그.
 CREDIT_REGRESSION_RATIO: Final[float] = 0.10
+#: 신용 보조: 기준선이 0 이하라 상대 비율을 쓸 수 없을 때, 이 절대 하락폭(‰)을 넘으면 플래그.
+CREDIT_REGRESSION_FLOOR_MILLI: Final[int] = 50
 #: MOE 보조: 전력 보존이 이만큼(‰) 나빠지면 사람 검토 플래그.
 MOE_REVIEW_DROP_MILLI: Final[int] = 200
 
@@ -773,7 +775,12 @@ def evaluate(
 
 
 def _credit_block(rows: Sequence[EngagementRow]) -> dict[str, Any]:
-    """신용 보조 — 하락 > 10%면 회귀 플래그(자동 탈락 아님, §10.6)."""
+    """신용 보조 — 회귀면 플래그(자동 탈락 아님, §10.6).
+
+    기준선이 양수면 하락 > 10%로 본다. 신용은 0이 중립이고 음수는 국지적 손해인데
+    (`CREDIT_MIN=-1000`), 기준선이 0 이하이면 상대 비율이 부호가 뒤집히거나 0으로 나눠져
+    판정이 죽는다(#32). 그 구간은 절대 하락폭 > `CREDIT_REGRESSION_FLOOR_MILLI`‰로 본다.
+    """
     entrant = [
         float(row.entrant_credit_mean_milli)
         for row in rows
@@ -793,7 +800,10 @@ def _credit_block(rows: Sequence[EngagementRow]) -> dict[str, Any]:
         }
     before = round(sum(anchor) / len(anchor), 2)
     after = round(sum(entrant) / len(entrant), 2)
-    regression = before > 0 and (before - after) / before > CREDIT_REGRESSION_RATIO
+    if before > 0:
+        regression = (before - after) / before > CREDIT_REGRESSION_RATIO
+    else:
+        regression = before - after > CREDIT_REGRESSION_FLOOR_MILLI
     return {
         "credit_mean_before": before,
         "credit_mean_after": after,

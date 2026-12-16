@@ -378,6 +378,29 @@ def test_evaluate_moe_and_credit_flags() -> None:
     assert report.moe["entrant"]["objective_attainment"] == 700
 
 
+@pytest.mark.parametrize(
+    ("anchor_credit", "entrant_credit", "expected"),
+    [
+        (100, 95, False),
+        (-55, -55, False),
+        (-50, -500, True),
+        (-55, -500, True),
+        (0, -100, True),
+        (0, -10, False),
+        (-55, 50, False),
+    ],
+)
+def test_credit_regression_handles_zero_or_negative_baseline(
+    anchor_credit: int, entrant_credit: int, expected: bool
+) -> None:
+    """앵커 신용 평균이 0 이하이면 상대 비율 대신 절대 하락폭으로 판정한다(#32)."""
+    rows = [row(entrant_credit=entrant_credit, anchor_credit=anchor_credit)]
+    report = evaluate(_season(rows), bundle=load_bundle(BLUE))
+    assert report.credit["basis"] == "measured"
+    assert report.credit["regression"] is expected
+    assert ("credit_regression" in report.flags) is expected
+
+
 def test_gate_report_is_deterministic() -> None:
     rows = _success_rows(5, 5)
     first = evaluate(_season(rows), bundle=load_bundle(BLUE))
