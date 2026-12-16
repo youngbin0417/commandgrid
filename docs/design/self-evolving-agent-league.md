@@ -1262,11 +1262,11 @@ swap = true               # 같은 시드를 양 진영으로 한 번씩
 ticks = 6000              # 게이트 교전은 10분. 45분(27000)은 시연용
 max_usd = 10.00           # §11.4의 산술로 정한다
 prompt_cap_tokens = 2200  # 시즌 차원에서도 고정
-cadence_ticks = 50        # 단일 C2 지휘 주기
+cadence_ticks = 50        # 단일 C2 지휘 주기 — 이 시즌의 양 진영 좌석 값을 덮어쓴다(#35)
 
 [[entrant]]
 bundle = "blue-anvil"
-side = "BLUE"             # 좌석은 번들이 소유한다(단일 출처, 진영당 1개)
+side = "BLUE"             # 좌석은 번들이 소유하고, 시즌 cadence_ticks가 시즌 조건으로 적용된다(진영당 1개)
 
 [[anchor]]
 bundle = "anchor-rulebot-strong"
@@ -1276,6 +1276,8 @@ side = "RED"
 # bundle = "champion-s-2026-11"
 # side = "RED"
 ```
+
+`provider_mode = "real"`인 시즌은 `pacing_ms == 100`(`TICK_MS`)이어야 한다 — 아니면 로드 시 `SeasonError`다(§3.6, #35).
 
 ### 11.2 앵커와 자기 대전 (확정)
 

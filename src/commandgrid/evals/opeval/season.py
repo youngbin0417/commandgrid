@@ -107,6 +107,7 @@ class SeasonSpec:
     beachhead_ticks: int = 6_000
     max_usd: float | None = None
     prompt_cap_tokens: int = PROMPT_CAP_TOKENS
+    #: 시즌의 단일 C2 지휘 주기 — 번들 좌석 값보다 우선한다(#35, 같은 조건의 교전 묶음).
     cadence_ticks: int = 50
     provider_mode: ProviderMode = "fixture"
     record: bool = True
@@ -205,9 +206,17 @@ class SeasonSpec:
         unknown = sorted(set(budget_raw) - set(BUDGET_KEYS))
         if unknown:
             raise SeasonError(f"unknown season [budget] keys: {', '.join(unknown)}")
+        cadence_ticks = int(season.get("cadence_ticks", 50))
+        if not 1 <= cadence_ticks <= 600:
+            raise SeasonError(f"cadence_ticks must be 1..600 (got {cadence_ticks})")
         pacing_ms = int(season.get("pacing_ms", 1 if provider_mode == "fixture" else TICK_MS))
         if not 1 <= pacing_ms <= 1000:
             raise SeasonError(f"pacing_ms must be 1..1000 (got {pacing_ms})")
+        if provider_mode == "real" and pacing_ms != TICK_MS:
+            raise SeasonError(
+                f"real season requires pacing_ms == {TICK_MS} (got {pacing_ms}): "
+                "deadlines are judged in ticks and only exist on the wall clock at TICK_MS"
+            )
         return cls(
             id=str(season["id"]),
             scenario=str(season.get("scenario", "sc-east-coast-01")),
@@ -220,7 +229,7 @@ class SeasonSpec:
             beachhead_ticks=int(season.get("beachhead_ticks", min(ticks, 6_000))),
             max_usd=(None if season.get("max_usd") is None else float(season["max_usd"])),
             prompt_cap_tokens=prompt_cap,
-            cadence_ticks=int(season.get("cadence_ticks", 50)),
+            cadence_ticks=cadence_ticks,
             provider_mode=provider_mode,
             record=bool(season.get("record", True)),
             rungs=rungs,
@@ -530,16 +539,21 @@ class SeasonRunner:
         entrant = self.bundle(self.spec.entrant.bundle)
         chosen = anchor or self.spec.anchors[0]
         anchor_bundle = self.bundle(chosen.bundle)
+        cadence = self.spec.cadence_ticks
         sides = {
             "BLUE": (
-                side_spec(entrant, adapter=self._adapter(entrant))
+                side_spec(entrant, adapter=self._adapter(entrant), cadence_ticks=cadence)
                 if entrant_side == "BLUE"
-                else side_spec(anchor_bundle, adapter=self._adapter(anchor_bundle))
+                else side_spec(
+                    anchor_bundle, adapter=self._adapter(anchor_bundle), cadence_ticks=cadence
+                )
             ),
             "RED": (
-                side_spec(entrant, adapter=self._adapter(entrant))
+                side_spec(entrant, adapter=self._adapter(entrant), cadence_ticks=cadence)
                 if entrant_side == "RED"
-                else side_spec(anchor_bundle, adapter=self._adapter(anchor_bundle))
+                else side_spec(
+                    anchor_bundle, adapter=self._adapter(anchor_bundle), cadence_ticks=cadence
+                )
             ),
         }
         prompt_cap = min(self.spec.prompt_cap_tokens, entrant.manifest.prompt.max_prompt_tokens)

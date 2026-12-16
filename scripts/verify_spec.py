@@ -45,6 +45,9 @@ HEADER = re.compile(r"# file: (src/commandgrid/[a-z_/]+\.py)")
 
 #: 계약 계층 — SPEC 코드 블록이 반드시 있어야 한다.
 CONTRACT_PREFIXES = ("commandgrid/core/", "commandgrid/scenarios/", "commandgrid/agents/")
+#: 설계 문서의 §11.1 시즌 예시 — 선언된 `[season]` 키가 실제로 읽히는지 대조한다(§5 권위).
+DESIGN = ROOT / "docs" / "design" / "self-evolving-agent-league.md"
+SEASON_EXAMPLE = re.compile(r"### 11\.1 시즌\s*\n\s*```toml\n(.*?)```", re.DOTALL)
 #: 런타임 계층 — SPEC 코드 블록 대신 §7.6 서술 계약 + 테스트로 검증한다.
 RUNTIME_MODULES = frozenset(
     {
@@ -97,7 +100,43 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
+def verify_season_keys() -> None:
+    """설계 §11.1에 선언된 시즌 키가 `SeasonSpec`에 실제로 읽히고 강제되는지 대조한다(#35, §5)."""
+    import tomllib
+    from dataclasses import fields
+
+    from commandgrid.evals.opeval.season import SeasonSpec
+
+    match = SEASON_EXAMPLE.search(DESIGN.read_text(encoding="utf-8"))
+    if match is None:
+        fail("season example (### 11.1 시즌 toml block) not found in design doc")
+    example = tomllib.loads(match.group(1))
+    declared = sorted(example.get("season", {}))
+    known = {item.name for item in fields(SeasonSpec)}
+    unknown = [key for key in declared if key not in known]
+    if unknown:
+        fail(f"season keys declared in design §11.1 are not read by SeasonSpec: {unknown}")
+    season_files = sorted((ROOT / "opeval" / "seasons").glob("*/*.toml"))
+    if not season_files:
+        fail("no season files under opeval/seasons to check")
+    for path in season_files:
+        try:
+            spec = SeasonSpec.from_toml(path)
+        except ValueError as exc:
+            fail(f"{path.relative_to(ROOT)} rejected by SeasonSpec: {exc}")
+            continue
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))["season"]
+        for key in ("cadence_ticks", "pacing_ms"):
+            if key in raw and spec.as_dict()[key] != raw[key]:
+                fail(f"{path.relative_to(ROOT)}: {key} not carried into SeasonSpec")
+    print(
+        f"OK   season keys authority checked ({len(declared)} declared, "
+        f"{len(season_files)} season files loaded)"
+    )
+
+
 def main() -> int:
+    verify_season_keys()
     text = SPEC.read_text()
     blocks = FENCE.findall(text)
     if not blocks:

@@ -629,13 +629,18 @@ def approval_spec(bundle: Bundle) -> ApprovalSpec:
     )
 
 
-def side_spec(bundle: Bundle, *, adapter: AdapterKind) -> SideSpec:
+def side_spec(
+    bundle: Bundle, *, adapter: AdapterKind, cadence_ticks: int | None = None
+) -> SideSpec:
     """번들 → 진영 설정. 좌석 파라미터(cadence·상한·유효)가 **여기서만** 세계에 닿는다.
 
     `adapter`는 시즌의 `provider_mode`가 정한다(fixture = 룰봇). 선언된 어댑터와 다르면
     교전은 그대로 돌되 표·게이트가 `provider_mode`로 그 사실을 밝힌다(I-10).
+    `cadence_ticks`는 시즌의 지휘 주기 오버라이드다 — 주면 번들 좌석 값 대신 그 값이
+    시즌 내내 양 진영에 적용된다(#35).
     """
     seat = bundle.manifest.seat_spec
+    cadence = seat.cadence_ticks if cadence_ticks is None else cadence_ticks
     #: 룰봇은 모델을 부르지 않는다 — 티어 스펙을 넘기지 않아 환경변수 이름도 찾지 않는다.
     tiers = (
         {name: spec for name, spec in bundle.manifest.tier.items() if name in seat.tiers}
@@ -644,7 +649,7 @@ def side_spec(bundle: Bundle, *, adapter: AdapterKind) -> SideSpec:
     )
     commander = AgentSpec(
         adapter=adapter,
-        cadence_ticks=seat.cadence_ticks,
+        cadence_ticks=cadence,
         max_orders=seat.max_orders,
         valid_ticks=min(C2_VALID_TICKS, max(1, seat.deadline_ms // MS_PER_TICK)),
         allowed_orders=C2_ORDERS,

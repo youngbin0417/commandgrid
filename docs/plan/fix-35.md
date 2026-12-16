@@ -1,0 +1,7 @@
+# 이슈 #35 수정 — 시즌 설정 권위(cadence_ticks·pacing_ms) 및 계약 문서 최신화 (계획, 2026-12-16)
+
+- **목표**: ① `season.toml`의 `cadence_ticks`를 시즌 오버라이드로 양 진영 C2 좌석(`SideSpec`/`AgentSpec`)에 실제 전달해 교전 주기에 반영한다. ② `provider_mode = "real"` 시즌은 `pacing_ms == TICK_MS(100)`이 아니면 로드 시 `SeasonError(ValueError)`로 거부한다. ③ `verify_spec.py`가 설계 §11.1에 선언된 시즌 키와 `SeasonSpec` 필드·커밋된 시즌 파일을 대조하게 하고, `implicit-contracts.md`를 PR #41·#43·이번 PR 기준으로 최신화한다.
+- **건드릴 파일**: `src/commandgrid/evals/opeval/season.py`(`from_dict` 검증·`config_for`), `src/commandgrid/evals/opeval/bundle.py`(`side_spec` cadence 오버라이드 인자), `scripts/verify_spec.py`(시즌 키 권위 대조), `docs/design/implicit-contracts.md`, `docs/design/self-evolving-agent-league.md`(§11.1 cadence 소유 서술), `tests/unit/test_opeval_season.py`.
+- **테스트**: `cadence_ticks`를 50이 아닌 값으로 둔 시즌의 `MatchConfig` 양 진영 `commander.cadence_ticks`와 실제 `metrics.seats[].cadence_ticks`가 그 값인지 확인. real 시즌 `pacing_ms`가 100이 아니면(1·250·99 등) 거부, 100·생략은 허용. `cadence_ticks` 범위 밖(0 등) 거부.
+- **검증 명령**: `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy --strict src`, `uv run lint-imports`, `uv run python scripts/verify_spec.py`, `git diff --stat main -- src/ web/src/`(≤400줄).
+- **위험**: 시즌 `cadence_ticks`가 번들 좌석 값을 덮어쓰므로 번들과 다른 cadence를 쓰면 기존 번들 교전과 호출 수·해시가 달라진다(시즌 조건을 같은 값으로 맞추는 것이 의도). 커밋된 시즌·번들은 모두 50·real pacing 100이라 기존 fixture 결과는 그대로다. `core/`·`golden/*`는 건드리지 않는다.
