@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-16 (P4-3 — 프롬프트 하드 상한 2,200·`harness/prompt_budget.py`·L0~L4 압축 사다리) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) |
+| 최종 갱신 | 2026-12-16 (P4-5 — 결정 단위 신용 `harness/credit.py`·+150/+300 창·분할·절단·`credit.{SIDE}.jsonl`) |
+| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) |
 
 ---
 

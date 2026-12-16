@@ -6075,7 +6075,7 @@ delta_hz = 10
 | **P4-2** | **단일 C2 좌석 (완료)** | `harness/seat.py`(진영당 1개), 좌석 스펙이 11종·`max_orders=12`·유효 20틱을 덮어쓰기, 레거시 옵트인, `fallback.py` | 1좌석 교전 결정론 재현, 호출 수 540/진영(10분 120), 레거시 3좌석 대조군 유지 — `test_single_seat_match.py`·`test_harness_seat.py`·`test_harness_fallback.py`·`test_legacy_seats.py` | `[T0]` |
 | **P4-3** | **프롬프트 상한 (완료)** | `harness/prompt_budget.py`(L0~L4·`PromptTelemetry`), 온톨로지 요약 재작성(344→163), SYSTEM 압축(787→676), L1a 공중 직사각형 런·L1c `[x,y]`·L1d 유닛 열 지향 표, `PreparedPrompt` 경계 | 두 시나리오·양 진영·틱 0/500/1,500/3,000에서 추정 ≤ 2,200(실측 1,644~2,091), L4 경로가 `SKIPPED`+`prompt_over_cap`으로 계상되고 HTTP 요청 0 — `test_prompt_budget.py`·`test_prompt_sections.py`·`test_prompt_budget_match.py` | `[T0]` |
 | P4-4 | 모멘트 라우터 | 2티어, `deadline_first`, `routing.jsonl` | 라우팅 순수성·재현성, 조인 무결성, `no_tier_fits` 계상 | `[T0]` |
-| P4-5 | 결정 단위 신용 | `harness/credit.py`, 창·분할·절단, `credit.{SIDE}.jsonl` | 재계산 비트 동일, 행 수 == 결정 수 | `[T0]` |
+| **P4-5** | **결정 단위 신용 (완료)** | `harness/credit.py` — +150/+300틱 창·중복 균등 분할·절단·워밍업 300, `credit.{SIDE}.jsonl`(진영 투영), `metrics.credit`, 결정 행에 프롬프트 추정 토큰·토큰·비용(µUSD) | 동일 시드 2회 `credit.{SIDE}.jsonl` **바이트 동일**(행에 벽시계 값 없음) · 행 수 == 결정 수(`SKIPPED` 포함) · **승패 역전 단위 테스트**(패배 판의 좋은 결정 > 0, 승리 판의 나쁜 결정 < 0, 승자만 뒤집으면 행 동일) — `test_harness_credit.py`·`test_credit_match.py`. 재계산 CLI(`cg opeval credit`)는 P4-4 `routing.jsonl` 이후 | `[T0]` |
 | P4-6 | COA·승인 | `agents/league/coa.py`, `harness/approval.py`, `operator.jsonl` | 근거 참조 무결성, ROE 트리거 강제, 승인·기각 감사 행 수 일치 | `[T0]` |
 | P4-7 | 리플렉터 | 분류 16종, 제안 13종, 섹션 상한 | 합성 트레이스로 각 분류 1건, 상한 초과 시 `None` | `[T0]` |
 | P4-8 | 작전 평가·게이트 | 시즌·MOE·앵커·rung·`gate.json`·롤백 | fixture 시즌 결정적 재현, G-1~G-11 산식 테스트 | `[T0]` |

@@ -1018,6 +1018,9 @@ runs/{id}/events.BLUE.jsonl     # side==BLUE 또는 side==null 인 사건만
 - 저장: `runs/{id}/credit.{SIDE}.jsonl` (압축 없음, P-표준 540행 × ~250 B ≈ **135 KB/진영**(45분), 평균 120행 ≈ 30 KB, gitignore).
 - **재계산**: `cg opeval credit --match <id>`가 `orders.jsonl` + `locks.jsonl` + 시나리오로 교전을 재생하며 신용을 다시 계산하고, 저장된 파일과 **비트 단위 비교**한다. 하네스·러너가 결정론적이므로 가능하고, 이 테스트가 "신용은 아티팩트에서 유도된다"를 증명한다(`[T0]`).
 - 행 수 검사: `len(credit.{SIDE}.jsonl) == decisions.{SIDE}` (`SKIPPED` 포함 — 호출하지 않은 결정도 행을 남긴다).
+- **재계산 CLI(`cg opeval credit --match <id>`)는 P4-4 `routing.jsonl` 이후에 붙인다.** 결정 로그가 없으면
+  재생이 결정 경계를 모르므로 창을 다시 열 수 없다. 그때까지의 동일성 보증은 **같은 설정·같은 시드
+  재실행의 바이트 비교**다(`tests/integration/test_credit_match.py`) — 행에는 벽시계 값을 싣지 않는다.
 
 ### 9.7 리플렉터·게이트 입력
 
@@ -1425,7 +1428,7 @@ cost_side(µUSD) = calls × (tokens_in × p_in_micro/1000 + tokens_out × p_out_
 | **P4-2** | 단일 C2 좌석 | `harness/seat.py`(진영당 1개), 좌석 스펙이 허용 명령 11종·`max_orders=12`·유효 20틱을 덮어쓰기, 레거시 옵트인, 봉투 `formation_id`, `fallback.py` | 1좌석 교전이 결정론적으로 재현, 호출 수 540/진영(10분 120) 확인, 레거시 3좌석 대조군 동작 유지 | `[T0]` |
 | **P4-3** | 프롬프트 상한 | `harness/prompt_budget.py`, L0~L4, 온톨로지 요약 재작성, 공중 직사각형 인코딩, L1d 유닛 행 축약 | 두 시나리오·여러 틱에서 **추정 ≤ 2,200** 테스트, L4 경로가 `SKIPPED`로 계상 | `[T0]` |
 | **P4-4** | 라우터 | 2티어, `deadline_first`, `fixed:<tier>` 대조군, `routing.jsonl` | 라우팅 순수성·재현성, 조인 무결성, `no_tier_fits`·`prompt_over_cap` 계상 | `[T0]` |
-| **P4-5** | 신용 | `harness/credit.py`, 창·분할·절단, `credit.{SIDE}.jsonl`, 재계산 | 재계산 비트 동일, 행 수 == 결정 수, 격리 화이트리스트 테스트 | `[T0]` |
+| **P4-5** | 신용 (완료) | `harness/credit.py`, 창·분할·절단, `credit.{SIDE}.jsonl`, 재계산 | 동일 시드 2회 **바이트 동일**(행에 벽시계 값 없음)·행 수 == 결정 수·격리 화이트리스트·**승패 역전 단위 테스트** — 재계산 CLI(`cg opeval credit`)는 P4-4 `routing.jsonl` 이후 | `[T0]` |
 | **P4-6** | **COA·승인** | `agents/league/coa.py`(스키마·참조 무결성), `harness/approval.py`(트리거·큐·감사), `coa.{SIDE}.jsonl`·`operator.jsonl` | 근거 참조 검증 테스트(없는 id 거부), ROE 트리거 강제, 미보류 즉시 실행, 승인·기각 감사 행 수 일치 | `[T0]` |
 | **P4-7** | 리플렉터 | 분류 16종(신용·오퍼레이터·근거 포함), 제안 13종, 섹션 상한 | 합성 트레이스로 각 분류 1건, 상한 초과 시 `None` | `[T0]` |
 | **P4-8** | **작전 평가·게이트** | 시즌·평가표(MOE)·앵커(룰봇)·rung·`gate.json`·`pointer.json`·롤백 | fixture 시즌 1회전 결정적 재현, G-1~G-11 산식 테스트 | `[T0]` |
