@@ -1,0 +1,19 @@
+{
+  "bins": 6,
+  "cells": [
+    {
+      "bundle_hash": "4c4eb31e9b162620",
+      "candidate": "g001-cand-2",
+      "cost_usd_micro_per_match": 0,
+      "descriptor": [
+        0,
+        2
+      ],
+      "generation": 1,
+      "mission_success_rate": 0.5,
+      "promotable": false,
+      "season_id": "s-2026-12-a-real"
+    }
+  ],
+  "schema": "archive-v1"
+}

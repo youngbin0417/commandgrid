@@ -1,0 +1,69 @@
+# CommandGrid agent bundle (설계 부록 A v0.3) — 데이터다(N-21).
+id = "blue-anvil"
+label = "Blue Anvil — TOC 통합 지휘, 정밀 사격"
+generation = 1
+adapter = "llm"
+playbook = "playbook.md"
+memory = "memory.jsonl"
+
+[prompt]
+language = "en"
+variant = "c2-v1"
+max_prompt_tokens = 2200
+
+[[seat]]
+role = "COMMANDER"
+per = "side"
+cadence_ticks = 50
+deadline_ms = 2000
+max_orders = 12
+tiers = ["fast", "deep"]
+
+[coa]
+require_rationale = true
+max_rationale = 4
+claim_max_chars = 160
+
+[approval]
+enabled = false
+policy = "A-2"
+timeout_ticks = 60
+triggers = ["fires_in_restricted_zone", "sortie_commit", "ew_jamming", "formation_withdraw", "reserve_commit"]
+
+[fallback]
+mode = "hold_defend"
+
+[legacy]
+seats = []
+
+[tier.deep]
+model_env = "CG_BLUE_DEEP_LLM_MODEL"
+max_output_tokens = 800
+temperature = 0.2
+timeout_ms = 2000
+structured_mode = "json_object"
+
+[tier.fast]
+model_env = "CG_BLUE_FAST_LLM_MODEL"
+max_output_tokens = 800
+temperature = 0.1
+timeout_ms = 1800
+
+[routing]
+enabled = true
+policy = "deadline_first"
+fixed_tier = "fast"
+safety_ms = 250
+min_margin_ms = 150
+deep_min_urgency = 3
+escalate_after_timeouts = 2
+prior_p95_ms = { fast = 1797 }
+
+[routing.urgency]
+comms_severed = 3
+contact_within_3 = 2
+intent_age_over_450 = 1
+msr_degraded = 3
+no_orders_last_2 = 1
+objective_lost = 3
+operator_override_last = 1

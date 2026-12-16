@@ -1,0 +1,329 @@
+{
+  "budget": {
+    "limit_usd": 3.0,
+    "spent_usd": 0.043896,
+    "stopped_early": false
+  },
+  "entrant": {
+    "adapter": "llm",
+    "bundle_hash": "1829c9ae9741843e",
+    "bundle_id": "blue-anvil",
+    "cadence_ticks": 50,
+    "generation": 0,
+    "generation_name": "g000",
+    "max_prompt_tokens": 2200,
+    "schema": "bundle-v1",
+    "tiers": [
+      "fast",
+      "deep"
+    ]
+  },
+  "rows": [
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": 4,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 3000,
+          "ticks": 600
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "RED",
+      "approval_enabled": false,
+      "cost_usd_micro": 10160,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -25,
+      "entrant_generation": 0,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 982,
+        "mission_success": false,
+        "objective_attainment": 285,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 1200,
+          "ticks": 600
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "BLUE",
+      "match_id": "m-s-2026-12-a-e07br10",
+      "max_prompt_tokens": 2133,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.8442,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 1200,
+        "RED": 3000
+      },
+      "season_id": "s-2026-12-a-real",
+      "seed": 7,
+      "seed_set": "evol",
+      "ticks": 600,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": -2,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 600
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "BLUE",
+      "approval_enabled": false,
+      "cost_usd_micro": 10588,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -3,
+      "entrant_generation": 0,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 3000,
+          "ticks": 600
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "RED",
+      "match_id": "m-s-2026-12-a-e07rr11",
+      "max_prompt_tokens": 1813,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9682,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 3000
+      },
+      "season_id": "s-2026-12-a-real",
+      "seed": 7,
+      "seed_set": "evol",
+      "ticks": 600,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": 4,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 1000,
+        "mission_success": true,
+        "objective_attainment": 714,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 3000,
+          "ticks": 600
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "RED",
+      "approval_enabled": false,
+      "cost_usd_micro": 12166,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -16,
+      "entrant_generation": 0,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 982,
+        "mission_success": false,
+        "objective_attainment": 285,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 1200,
+          "ticks": 600
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "BLUE",
+      "match_id": "m-s-2026-12-a-h27br10",
+      "max_prompt_tokens": 2179,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.8433,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 1200,
+        "RED": 3000
+      },
+      "season_id": "s-2026-12-a-real",
+      "seed": 27,
+      "seed_set": "holdout",
+      "ticks": 600,
+      "winner": "RED"
+    },
+    {
+      "anchor": "anchor-rulebot-strong",
+      "anchor_credit_mean_milli": 15,
+      "anchor_modify_rate": null,
+      "anchor_moe": {
+        "force_preservation": 986,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 600
+        }
+      },
+      "anchor_reject_rate": null,
+      "anchor_side": "BLUE",
+      "approval_enabled": false,
+      "cost_usd_micro": 10982,
+      "ended": "score",
+      "entrant": "blue-anvil",
+      "entrant_credit_mean_milli": -40,
+      "entrant_generation": 0,
+      "entrant_modify_rate": null,
+      "entrant_moe": {
+        "force_preservation": 938,
+        "mission_success": false,
+        "objective_attainment": 0,
+        "rationale_coverage_milli": 0,
+        "rationale_dropped": 0,
+        "readiness": 1000,
+        "source": {
+          "comms_uptime_milli": 1000,
+          "msr_uptime_milli": 1000,
+          "score": 0,
+          "ticks": 600
+        }
+      },
+      "entrant_reject_rate": null,
+      "entrant_side": "RED",
+      "match_id": "m-s-2026-12-a-h27rr11",
+      "max_prompt_tokens": 2078,
+      "ontology_hash": "b467bace83dcba9d75078bf64b237724",
+      "order_validity": 0.9036,
+      "over_cap_actual": 0,
+      "rung": 1,
+      "score": {
+        "BLUE": 0,
+        "RED": 0
+      },
+      "season_id": "s-2026-12-a-real",
+      "seed": 27,
+      "seed_set": "holdout",
+      "ticks": 600,
+      "winner": null
+    }
+  ],
+  "rungs": [
+    {
+      "evol": {
+        "anchor_rate": 0.5,
+        "anchor_success": 1,
+        "entrant_rate": 0.5,
+        "entrant_success": 1,
+        "n": 2,
+        "paired_diff_pp": 0.0,
+        "seed_set": "evol"
+      },
+      "holdout": {
+        "anchor_rate": 0.5,
+        "anchor_success": 1,
+        "entrant_rate": 0.0,
+        "entrant_success": 0,
+        "n": 2,
+        "paired_diff_pp": 50.0,
+        "seed_set": "holdout"
+      },
+      "matches": 4,
+      "n": 1,
+      "rung": 1,
+      "stopped_by_budget": false
+    }
+  ],
+  "schema": "season-v1",
+  "season": {
+    "anchors": [
+      {
+        "bundle": "anchor-rulebot-strong",
+        "id": "anchor-rulebot-strong",
+        "side": "RED"
+      }
+    ],
+    "beachhead_ticks": 300,
+    "budget": {
+      "price_usd_micro_per_1k_in": 300,
+      "price_usd_micro_per_1k_in_cached": 6,
+      "price_usd_micro_per_1k_out": 1200
+    },
+    "cadence_ticks": 50,
+    "entrant": {
+      "bundle": "blue-anvil",
+      "side": "BLUE"
+    },
+    "holdout": [
+      27
+    ],
+    "id": "s-2026-12-a-real",
+    "max_usd": 3.0,
+    "moe_file": "",
+    "notes": [],
+    "pacing_ms": 100,
+    "prompt_cap_tokens": 2200,
+    "provider_mode": "real",
+    "record": true,
+    "rungs": [
+      1
+    ],
+    "scenario": "sc-east-coast-01",
+    "schema": "season-v1",
+    "seeds": [
+      7
+    ],
+    "swap": true,
+    "ticks": 600
+  },
+  "stopped_reason": "G-3 order validity {'min': 0.8433, 'rows': 4} below 0.95",
+  "truncated": false
+}

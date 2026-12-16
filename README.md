@@ -19,7 +19,7 @@
 | `web/` | TypeScript + Canvas 2D **오퍼레이터 콘솔** — COP 지도·COA·승인 큐·지침/잠금·결정 감사·MOE 시계열 (P4-9) |
 | [`LICENSE`](./LICENSE) | MIT |
 
-## 현재 상태 (Phase 3 완료 + Phase 4 P4-0~P4-9 완료)
+## 현재 상태 (Phase 3 완료 + Phase 4 P4-0~P4-10 완료)
 
 - 코어 엔진(`core/`), 시나리오(`scenarios/`), 룰봇(`agents/rulebot.py`) — Phase 1-A.
 - 룰봇 n=20 밸런스 게이트 통과: BLUE 승률 0.50 (`evals/balance.json`).
@@ -208,6 +208,27 @@
     `operator.jsonl` 감사 행 → `verify_approval` OK), MOE 시계열 상한·결정론, 리플레이 무손상
     (`tests/unit/test_console_blocks.py`·`tests/integration/test_operator_console.py`·`web/tests/console.test.ts`).
 
+- **P4-10 실 모델 `[T2]` 시즌 1회전 + 세대 1회 진화** — 룰봇 fixture로만 돌던 자가성장 루프를
+  **실제 모델 응답**으로 처음 끝까지 돌렸다(`opeval/seasons/s-2026-12-a/season.real.toml`).
+  - **돌린 것** — 시즌 1회전(g000) → 리플렉터 진단 → 후보 `g001-cand-2` → 게이트(G-1~G-11).
+    조건: `sc-east-coast-01` 600틱(60초)·cadence 50·프롬프트 상한 2,200·진화 시드 7·held-out 27·스왑,
+    `[gate] rungs = [1]` → **n = 1, 4교전**, 상한 `CG_MAX_USD=3.00`.
+  - **지출** — **43,896 µUSD ($0.0439)**, 교전당 10,974 µUSD, 호출당 914 µUSD. 단가표는 피크 상한
+    (µUSD/1k: 입력 300·캐시 히트 6·출력 1,200)이라 실지출은 그 이하다. 교전 한 판 12회 호출·
+    캐시 히트 34.1%·평균 지연 1,321 ms·p95 1,541 ms·프롬프트 추정 1,644~2,111(초과 0).
+  - **결과** — 임무 성공 0.25(1/4, Wilson 0.046~0.699) vs 앵커 0.50(2/4), 유효율 0.890(최저 0.8433),
+    근거 충실도 **0‰**(모델이 COA 근거를 내지 않는다). 리플렉터는 분류 2종·제안 3건(플레이북 2문장 +
+    `prior_p95_ms.fast = 1,797`)을 냈고, 게이트는 **G-6(표본)만 실패 → 승격 불가**로 막았다.
+  - **설계로 돌려보낼 것 넷** — ① 추론을 기본으로 켠 모델은 2,000 ms 데드라인을 100% 넘는다(12/12
+    `TIMEOUT`) → `CG_LLM_EXTRA_BODY`로 추론을 끈 조건이 이 수치의 전제다. ② 측정 p95를 그대로 사전으로
+    쓰는 재보정은 양 티어를 다 탈락시켜 `no_tier_fits` 24/24로 라우터를 굶긴다. ③ **게이트 맹점** —
+    호출 0·폴백만 있는 후보가 G-2·G-3·G-4를 통과했다(표본 G-6 하나만 막았다). ④ 게이트 재실행이
+    g000 교전 아티팩트를 덮는다(`match_id`에 세대가 없다).
+  - **한계는 숨기지 않는다** — 이 환경은 한 프로세스가 5분을 넘지 못해 사다리를 `n = 1`까지만 올렸고,
+    C-7~C-13의 대조군(`fixed:deep`·`legacy3`·상한 off·`coa` on/off)은 돌리지 않았다. 그래서 이 실행은
+    설계 §0.2의 주장을 **증명하지 않는다** — 루프가 실 모델로 돈다는 것과, 그 자리에서 드러난 네 가지
+    사실만 남긴다(SPEC §12.12).
+
 ```bash
 uv sync
 uv run pytest                        # Python (unit + determinism + integration)
@@ -275,6 +296,16 @@ uv run cg opeval credit   runs/opeval/m-fixture-s-e07br10                # 신�
 uv run cg opeval gate     --season fixture-s --bundle blue-anvil --candidate g001-cand-1
 uv run cg opeval promote  --bundle blue-anvil --candidate g001-cand-1    # 게이트 통과 시에만
 uv run cg opeval rollback --bundle blue-anvil --to g000                  # 포인터만 되돌린다
+
+# 실 모델 [T2] — 플래그·상한·단가표가 없으면 시작하지 않는다 (P4-10, SPEC §12.12)
+set -a && . ./.env && set +a
+export CG_ALLOW_REAL=1 CG_MAX_USD=3.00
+export CG_LLM_MODEL=<모델> CG_BLUE_FAST_LLM_MODEL=<모델> CG_BLUE_DEEP_LLM_MODEL=<모델>
+export CG_LLM_EXTRA_BODY='{"<추론 필드>": {"type": "disabled"}}'   # 2,000 ms 데드라인용
+uv run cg opeval run    --season opeval/seasons/s-2026-12-a/season.real.toml
+uv run cg opeval diagnose --season opeval/seasons/s-2026-12-a/season.real.toml --bundle blue-anvil --apply 1
+uv run cg opeval gate   --season opeval/seasons/s-2026-12-a/season.real.toml \
+  --bundle blue-anvil --candidate g001-cand-2 --baseline-cost-micro 10974
 
 make check                           # lint + typecheck + test
 ```

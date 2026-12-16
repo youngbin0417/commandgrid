@@ -1,0 +1,283 @@
+{
+  "baseline_cost_usd_micro": 10974,
+  "bundle_id": "blue-anvil",
+  "candidate": "g001-cand-2",
+  "credit": {
+    "basis": "measured",
+    "credit_mean_after": -55.0,
+    "credit_mean_before": -55.0,
+    "regression": false
+  },
+  "digest": "a2cd0d88f7d16e63726f88d3a1f12c104a1815ad76afa3f72c6b27bb7c865d37",
+  "final_rows_digest": "80674cea440796ababb0c060e1600ea5d2b21851d8c6e470eca316a8fdb26c06",
+  "flags": [],
+  "gates": {
+    "G-1": {
+      "detail": "bundle validates (부록 A)",
+      "name": "구조 무결",
+      "review": false,
+      "status": "pass",
+      "threshold": {
+        "bundle_hash": "non-empty",
+        "problems": 0
+      },
+      "value": {
+        "bundle_hash": "4c4eb31e9b162620",
+        "max_prompt_tokens": 2200,
+        "playbook_sections": [
+          "AIR",
+          "FIRES",
+          "INTENT",
+          "SUPPLY"
+        ],
+        "problems": [],
+        "schema": "bundle-v1",
+        "seats": 1
+      }
+    },
+    "G-10": {
+      "detail": "approval was disabled in every engagement — no operator intervention",
+      "name": "오퍼레이터 개입 상한",
+      "review": false,
+      "status": "not_applicable",
+      "threshold": 10.0,
+      "value": null
+    },
+    "G-11": {
+      "detail": "no COA rows: rationale quality is not applicable in this provider mode",
+      "name": "근거 품질",
+      "review": false,
+      "status": "not_applicable",
+      "threshold": 0.95,
+      "value": {
+        "rationale_coverage_milli": null,
+        "rationale_dropped": 0
+      }
+    },
+    "G-2": {
+      "detail": "drop 0.00pp vs anchor over n=2 (anchor 0.500 / entrant 0.500)",
+      "name": "앵커 대비 비열등",
+      "review": false,
+      "status": "pass",
+      "threshold": 3.0,
+      "value": {
+        "anchor_ci": {
+          "high": 0.9055,
+          "low": 0.0945,
+          "method": "wilson",
+          "n": 2,
+          "z": 1.96
+        },
+        "anchor_rate": 0.5,
+        "anchor_success": 1,
+        "drop_pp": 0.0,
+        "entrant_ci": {
+          "high": 0.9055,
+          "low": 0.0945,
+          "method": "wilson",
+          "n": 2,
+          "z": 1.96
+        },
+        "entrant_rate": 0.5,
+        "entrant_success": 1,
+        "n": 2
+      }
+    },
+    "G-3": {
+      "detail": "worst order_validity 1.0000 over 4 engagements",
+      "name": "명령 유효율 바닥",
+      "review": false,
+      "status": "pass",
+      "threshold": 0.95,
+      "value": {
+        "min": 1.0,
+        "rows": 4
+      }
+    },
+    "G-4": {
+      "detail": "cost per match 0 µUSD vs baseline 10974 µUSD",
+      "name": "비용 상한",
+      "review": false,
+      "status": "pass",
+      "threshold": 0.2,
+      "value": {
+        "baseline_usd_micro": 10974,
+        "increase_ratio": -1.0,
+        "measured_usd_micro": 0
+      }
+    },
+    "G-5": {
+      "detail": "held-out drop 0.00pp over n=2, worst validity 1.0000",
+      "name": "held-out 시드",
+      "review": false,
+      "status": "pass",
+      "threshold": {
+        "drop_pp": 3.0,
+        "order_validity": 0.95
+      },
+      "value": {
+        "anchor_ci": {
+          "high": 0.9055,
+          "low": 0.0945,
+          "method": "wilson",
+          "n": 2,
+          "z": 1.96
+        },
+        "anchor_rate": 0.5,
+        "anchor_success": 1,
+        "drop_pp": 0.0,
+        "entrant_ci": {
+          "high": 0.9055,
+          "low": 0.0945,
+          "method": "wilson",
+          "n": 2,
+          "z": 1.96
+        },
+        "entrant_rate": 0.5,
+        "entrant_success": 1,
+        "min_order_validity": 1.0,
+        "n": 2
+      }
+    },
+    "G-6": {
+      "detail": "rungs [1] (contract [5, 15, 20]) — sample smaller than the contract: no promotion",
+      "name": "표본",
+      "review": false,
+      "status": "fail",
+      "threshold": [
+        5,
+        15,
+        20
+      ],
+      "value": {
+        "final_n": 1,
+        "paired": true,
+        "rungs": [
+          1
+        ]
+      }
+    },
+    "G-7": {
+      "detail": "CI overlap (entrant 0.15~0.85, anchor 0.15~0.85), diff 0.00pp, cost 0 vs 10974 µUSD",
+      "name": "노이즈 규칙",
+      "review": false,
+      "status": "pass",
+      "threshold": {
+        "ci": 0.95,
+        "noise_pp": 5.0
+      },
+      "value": {
+        "cheaper": true,
+        "ci_overlap": true,
+        "cost_usd_micro_per_match": 0,
+        "diff_pp": 0.0
+      }
+    },
+    "G-8": {
+      "detail": "over-cap calls 0, peak estimated prompt 0 tokens",
+      "name": "상한 준수",
+      "review": false,
+      "status": "pass",
+      "threshold": {
+        "over_cap_actual": 0
+      },
+      "value": {
+        "max_prompt_tokens": 0,
+        "over_cap_actual": 0
+      }
+    },
+    "G-9": {
+      "detail": "1 distinct ontology hashes over 4 engagements",
+      "name": "카탈로그 동일",
+      "review": false,
+      "status": "pass",
+      "threshold": {
+        "distinct": 1
+      },
+      "value": {
+        "ontology_hashes": [
+          "b467bace83dcba9d75078bf64b237724"
+        ],
+        "rows": 4
+      }
+    }
+  },
+  "generation": 1,
+  "moe": {
+    "anchor": {
+      "force_preservation": 1000,
+      "mission_success_rate": 0.5,
+      "n": 4,
+      "objective_attainment": 499,
+      "rationale_coverage_milli": null,
+      "rationale_dropped": 0,
+      "readiness": 1000
+    },
+    "entrant": {
+      "force_preservation": 1000,
+      "mission_success_rate": 0.5,
+      "n": 4,
+      "objective_attainment": 499,
+      "rationale_coverage_milli": null,
+      "rationale_dropped": 0,
+      "readiness": 1000
+    },
+    "preservation_drop_milli": 0
+  },
+  "parent_generation": 0,
+  "promotable": false,
+  "provider_mode": "real",
+  "rungs": [
+    {
+      "evol": {
+        "anchor_rate": 0.5,
+        "anchor_success": 1,
+        "entrant_rate": 0.5,
+        "entrant_success": 1,
+        "n": 2,
+        "paired_diff_pp": 0.0,
+        "seed_set": "evol"
+      },
+      "holdout": {
+        "anchor_rate": 0.5,
+        "anchor_success": 1,
+        "entrant_rate": 0.5,
+        "entrant_success": 1,
+        "n": 2,
+        "paired_diff_pp": 0.0,
+        "seed_set": "holdout"
+      },
+      "matches": 4,
+      "n": 1,
+      "rung": 1,
+      "stopped_by_budget": false
+    }
+  ],
+  "sample": {
+    "engagements": 4,
+    "holdout_engagements": 2,
+    "n": 1,
+    "rungs": [
+      1
+    ],
+    "seeds": [
+      7,
+      27
+    ]
+  },
+  "schema": "gate-v1",
+  "season_id": "s-2026-12-a-real",
+  "stopped_reason": null,
+  "summary": {
+    "failed": [
+      "G-6"
+    ],
+    "not_applicable": [
+      "G-10",
+      "G-11"
+    ],
+    "passed": 8,
+    "review": []
+  },
+  "truncated": false
+}

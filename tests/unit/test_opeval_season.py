@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from commandgrid.evals.gate import SuiteBudget
+from commandgrid.core.ids import TICK_MS
+from commandgrid.evals.gate import RealGate, SuiteBudget
 from commandgrid.evals.opeval.evolver import evolve
 from commandgrid.evals.opeval.gate import early_elimination, evaluate
 from commandgrid.evals.opeval.season import (
@@ -77,6 +78,74 @@ def test_planned_season_parses() -> None:
     assert spec.rungs == (5, 15)
     assert spec.max_usd == 10.0
     assert spec.ticks == 6_000
+
+
+REAL_SEASON = TINY_SEASON.replace('provider_mode = "fixture"', 'provider_mode = "real"')
+REAL_BUDGET = """
+[budget]
+price_usd_micro_per_1k_in = 270
+price_usd_micro_per_1k_out = 1100
+price_usd_micro_per_1k_in_cached = 70
+max_calls_per_side = 40
+"""
+
+
+def test_real_season_defaults_to_a_tick_length_pacing(tmp_path: Path) -> None:
+    """실측 시즌은 페이싱이 `TICK_MS`여야 데드라인이 벽시계에 존재한다(§3.6).
+
+    fixture는 가속 모드라 페이싱이 쓰이지 않는다 — 기본 1ms는 실측에 쓰이면 모든 호출을 늦춘다.
+    """
+    spec = SeasonSpec.from_toml(write_season(tmp_path, REAL_SEASON))
+    assert spec.provider_mode == "real"
+    assert spec.speed == 1.0
+    assert spec.pacing_ms == TICK_MS
+    assert SeasonSpec.from_toml(write_season(tmp_path)).pacing_ms == 1
+    paced_text = REAL_SEASON.replace(
+        'provider_mode = "real"', 'provider_mode = "real"\npacing_ms = 250'
+    )
+    paced = SeasonSpec.from_toml(write_season(tmp_path, paced_text))
+    assert paced.pacing_ms == 250
+    with pytest.raises(SeasonError):
+        SeasonSpec.from_toml(
+            write_season(
+                tmp_path,
+                REAL_SEASON.replace(
+                    'provider_mode = "real"', 'provider_mode = "real"\npacing_ms = 0'
+                ),
+            )
+        )
+
+
+def test_real_season_budget_block_is_strict(tmp_path: Path) -> None:
+    """`[budget]`은 단가표를 교전 예산으로 넘긴다 — 모르는 키는 거부하고 단가 없는 실측은 막는다."""
+    spec = SeasonSpec.from_toml(write_season(tmp_path, REAL_SEASON + REAL_BUDGET))
+    assert spec.prices_configured is True
+    budget = spec.budget_spec()
+    assert budget.price().cost_micro(tokens_in=1_000, tokens_out=0) == 270
+    assert budget.price().cost_micro(tokens_in=1_000, tokens_out=0, cached_tokens_in=1_000) == 70
+    assert budget.max_calls_per_side == 40
+    assert SeasonSpec.from_toml(write_season(tmp_path, REAL_SEASON)).prices_configured is False
+    with pytest.raises(SeasonError):
+        SeasonSpec.from_toml(
+            write_season(
+                tmp_path,
+                REAL_SEASON + "\n[budget]\nprice_usd_micro_per_1k_in = 1\nnonsense = 2\n",
+            )
+        )
+
+
+def test_real_season_refuses_to_start_without_a_price_card(tmp_path: Path) -> None:
+    """게이트를 통과해도 단가표가 없으면 시작하지 않는다 — 0원짜리 실측은 비용을 주장할 수 없다."""
+    spec = SeasonSpec.from_toml(write_season(tmp_path, REAL_SEASON))
+    runner = SeasonRunner(
+        spec,
+        runs_root=tmp_path / "runs",
+        gate=RealGate.resolve(allow_real=True, max_usd=1.0),
+        env={},
+    )
+    with pytest.raises(SeasonError) as caught:
+        runner.run()
+    assert "price card" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -210,6 +279,7 @@ def test_evolve_builds_a_candidate_from_the_season(tmp_path: Path) -> None:
     result = runner.run()
     out = tmp_path / "out"
     write_result(out, result)
+    before = sorted(path.name for path in (agents / "blue-anvil" / "generations").iterdir())
     evolution = evolve(
         result.entrant,
         runs_root=tmp_path / "runs",
@@ -222,8 +292,39 @@ def test_evolve_builds_a_candidate_from_the_season(tmp_path: Path) -> None:
     assert len(evolution.candidates) == 1
     build = evolution.candidates[0]
     assert build.bundle.generation == 1
-    assert build.bundle.generation_name == "g001-cand-1"
+    # 번들 사본에 이미 있는 후보 세대는 덮어쓰지 않고 다음 빈 번호로 만든다(I-9).
+    generations = agents / "blue-anvil" / "generations"
+    assert build.bundle.generation_name not in before
+    assert build.bundle.generation_name == f"g001-cand-{len(before)}"
+    for name in before:
+        assert (generations / name).is_dir()
     assert build.path.is_dir()
     summary = evolution.as_dict()
     assert summary["schema"] == "evolution-v1"
     assert len(summary["reflections"]) == 4
+
+
+def test_evolve_with_zero_candidates_only_writes_proposals(tmp_path: Path) -> None:
+    """`--apply 0`은 제안만 남긴다 — 후보 세대를 만들지 않는다(CLI 도움말과 같은 동작)."""
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    agents = tmp_path / "agents"
+    shutil.copytree(Path("opeval/agents/blue-anvil"), agents / "blue-anvil")
+    shutil.copytree(Path("opeval/agents/anchor-rulebot-strong"), agents / "anchor-rulebot-strong")
+    runner = SeasonRunner(spec, agents_root=agents, runs_root=tmp_path / "runs")
+    result = runner.run()
+    out = tmp_path / "out"
+    write_result(out, result)
+    before = sorted(path.name for path in (agents / "blue-anvil" / "generations").iterdir())
+
+    evolution = evolve(
+        result.entrant,
+        runs_root=tmp_path / "runs",
+        out_dir=out,
+        rows=result.rungs[0].rows,
+        candidates=0,
+    )
+
+    assert evolution.proposals_path.is_file()
+    assert evolution.candidates == ()
+    after = sorted(path.name for path in (agents / "blue-anvil" / "generations").iterdir())
+    assert after == before

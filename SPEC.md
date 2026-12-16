@@ -5058,7 +5058,7 @@ from collections.abc import Mapping
 from typing import Any, Final, Literal
 
 from openai import APITimeoutError, AsyncOpenAI
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..core.agents import AgentDescriptor, PreparedPrompt
 from ..core.ids import Side
@@ -5179,6 +5179,12 @@ class LLMTimeoutError(TimeoutError):
     """모델 호출이 데드라인을 넘겼다. 하네스는 이 예외를 `TIMEOUT`으로 계상한다(§3.6)."""
 
 
+#: 어댑터가 직접 정하는 요청 필드 — `extra_body`가 덮으면 호출 계약이 깨진다.
+CONTRACT_REQUEST_FIELDS: frozenset[str] = frozenset(
+    {"model", "messages", "temperature", "max_tokens", "response_format", "seed"}
+)
+
+
 class LLMSettings(BaseModel):
     """모델·엔드포인트·호출 형태. **키는 여기 없다** — 어댑터 생성자로만 받는다(N-13)."""
 
@@ -5196,6 +5202,20 @@ class LLMSettings(BaseModel):
     seed: int | None = None
     #: 스키마 위반 시 재요청 횟수(SPEC §6.6: 1회).
     retry_limit: int = Field(default=1, ge=0, le=2)
+    #: 엔드포인트가 받는 **추가 요청 필드**(D-4). 모델이 추론(reasoning)을 기본으로 켜 두면
+    #: 2,000 ms 데드라인을 넘기므로, 배포가 그 필드를 끌 수 있어야 한다. 계약 필드
+    #: (`model`·`messages`·`temperature`·`max_tokens`·`response_format`·`seed`)는 덮을 수 없다.
+    extra_body: Mapping[str, Any] = Field(default_factory=dict)
+
+    @field_validator("extra_body")
+    @classmethod
+    def _no_contract_fields(cls, value: Mapping[str, Any]) -> Mapping[str, Any]:
+        reserved = sorted(set(value) & CONTRACT_REQUEST_FIELDS)
+        if reserved:
+            raise ValueError(
+                f"extra_body may not override contract request fields: {', '.join(reserved)}"
+            )
+        return value
 
 
 class CallUsage(BaseModel):
@@ -5597,6 +5617,9 @@ class OpenAICompatibleAdapter:
             kwargs["response_format"] = {"type": "json_object"}
         if self.settings.seed is not None:
             kwargs["seed"] = self.settings.seed
+        if self.settings.extra_body:
+            # SDK는 모르는 키워드를 거부한다 — 추가 필드는 `extra_body`로만 본문에 합쳐진다.
+            kwargs["extra_body"] = dict(self.settings.extra_body)
         client = AsyncOpenAI(
             base_url=self.settings.base_url,
             api_key=self._api_key,
@@ -7362,6 +7385,8 @@ HTTP로 확인한다(§12.4).
 | 사다리 | 게이트 표본 `n = 5 → 15 → 20`. 낮춘 사다리(`[gate] rungs`)는 G-6이 **통과하지 않는다** |
 | MOE | `moe.toml`(시나리오별 심판, 학습 금지) — `attainment ≥ 600 & preservation ≥ 600 & readiness ≥ 700`이면 임무 성공. **단일 점수로 접지 않는다** |
 | 실행 모드 | `provider_mode = "fixture"`(룰봇, `[T0]`) / `"real"`(모델 호출, `CG_ALLOW_REAL=1` + `CG_MAX_USD` 필요) |
+| 페이싱 | `pacing_ms` — 틱 하나의 벽시계 ms. 실측은 `100`(= `TICK_MS`)이어야 데드라인이 벽시계에 존재한다(1 ms면 2,000 ms 데드라인이 20 ms가 된다). 기본: fixture 1 · real 100 |
+| 단가표 | `[budget]` — `price_usd_micro_per_1k_in`·`_out`·`_in_cached`(µUSD/1k)와 진영별 한도. **단가표 없는 실측 시즌은 시작하지 않는다** — 비용이 0으로 남아 `CG_MAX_USD`를 강제할 수 없고, 0원짜리 실측은 비용을 주장할 수 없다 |
 
 게이트 11개(`gate.json`의 `gates`):
 
@@ -7448,6 +7473,7 @@ delta_hz = 10
 | `api_key_env` | 키를 읽을 환경변수 이름(기본 `OPENAI_API_KEY`) |
 | `temperature` / `max_output_tokens` / `timeout_ms` / `seed` | 호출 형태. `timeout_ms` 기본은 역할 데드라인(§3.6) |
 | `structured_mode` | `json_object`(기본) 또는 `none` — 문법 제약을 지원하지 않는 엔드포인트용 |
+| `extra_body` (환경 `CG_LLM_EXTRA_BODY`) | 엔드포인트 전용 **추가 요청 필드**(JSON 객체). 모델이 추론(reasoning)을 기본으로 켜 두면 2,000 ms 데드라인을 넘기므로 배포가 그것을 끌 수 있어야 한다. 계약 필드(`model`·`messages`·`temperature`·`max_tokens`·`response_format`·`seed`)는 덮을 수 없다 |
 | `scenario_brief` | 정적 prefix에 들어가는 시나리오 브리핑(영어). 경기 중 불변 |
 
 `.env.example`에 이름만 적어 둔다. CLI 선택자는 `rulebot` 또는 `llm[:MODEL][@BASE_URL]`이고,
@@ -7549,7 +7575,7 @@ delta_hz = 10
 | **P4-7** | **리플렉터 (완료)** | `evals/opeval/reflector.py` — 진영별 투영 로더(경로 화이트리스트, I-6) · 결정론 실패 분류 **17종**(설계 §10.3 표 전 행) · 개선 제안 **17종**(§10.4 M-1~M-11·R-1~R-6) · 섹션 상한(§7.1)·파라미터 허용 범위 강제 · `proposals.jsonl`·반영 다이제스트 | 합성 트레이스로 각 분류 1건(17/17) · 각 연산 1건(17/17) · 상한 초과 시 `None`(절 240 초과·절당 2패치·세대당 3패치·티어 2·출력 200·`max_orders` 12·cadence 프리셋 경계·SYSTEM 750) · 오탐 0(정상 트레이스) · 전체 `orders.jsonl`·상대 투영 거부 · 같은 입력 두 번 같은 다이제스트 · **`core/` 0줄** — `test_opeval_reflector.py` | `[T0]` |
 | **P4-8** | **작전 평가·게이트 (완료)** | `evals/opeval/bundle.py`·`moe.py`·`season.py`·`table.py`·`gate.py`·`archive.py`·`evolver.py`·`projection.py` — 번들 세대·MOE 벡터·고정 앵커 짝 비교·rung `5→15→20`·`gate.json`(G-1~G-11)·`pointer.json`·롤백·`cg opeval run/table/diagnose/credit/gate/promote/rollback` | fixture 시즌 1회전 **결정적 재현**(두 번 돌린 `gate.json`·`moe.json`·`table.json` 바이트 동일), G-1~G-11 경계 단위 테스트, 승격 거부·롤백 — `test_opeval_bundle.py`·`test_opeval_moe.py`·`test_opeval_gate.py`·`test_opeval_season.py`·`test_opeval_cli.py`. **`core/` 0줄** | `[T0]` |
 | **P4-9** | **오퍼레이터 콘솔 (완료)** | `server/console_api.py`(`coa`·`approval`·`moe` 블록·`fog` 격리·⑤ 결정 행) · `server/moe_api.py`(MOE 벡터·1초 시계열·`MoeTracker`) · `ws.py` 상태 블록(additive) · `GET /matches/{id}/decisions` · `ApprovalQueue.side_summary` · `web/src/console.ts`·`console_view.ts` + `index.html` 콘솔 6패널 · 점수판 제거 | `fog` 뷰 격리(BLUE fog에 RED 키·카운터·시계열 0건), 승인 큐 상호작용 E2E(기동→보류→승인/기각/수정→WS 반영→`operator.jsonl`·`verify_approval` OK), MOE 시계열 상한·결정론, 리플레이 무손상 — `test_console_blocks.py`·`test_operator_console.py`·`web/tests/console.test.ts`. **`core/` 0줄** | `[T0]` |
-| P4-10 | 실측 | 실제 모델로 시즌 1회전 + 세대 1회 진화 | C-7~C-13 수치(n·시드·비용 명기), `CG_ALLOW_REAL=1`+`CG_MAX_USD` | `[T2]` |
+| **P4-10** | **실측 `[T2]` (완료)** | 실제 모델로 시즌 1회전(g000 4교전·600틱·시드 7/27) → 리플렉터 진단(분류 2종·제안 3건) → 후보 `g001-cand-2` 생성 → 게이트 평가(G-6 실패로 승격 불가). 실행 창이 5분이라 사다리는 `n = 1`까지만 올랐다 — 계약 사다리 `5→15→20`은 미달 | 실측 수치·지출·게이트 판정은 §12.12. **`core/` 0줄**, `golden/*` 불변 | `[T2]` |
 
 > P4-0~P4-10 사이에서 코어 변경이 K-1~K-5(`WorldState.baked`·`state_hash` v2·`OrderContext.baked`·
 > `build_snapshot` 오버라이드·`bake()` 메모이즈)를 넘어 늘어나면 설계가 틀린 것이다 — 설계서 §16으로
@@ -7889,6 +7915,63 @@ CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
 > P4-9는 콘솔이 **매치별로** A-2를 켜게 하고(`POST /matches`의 `approval`), 운영 기본값 전환은 기준선
 > 재측정과 함께 별도 PR로 남겼다. ④ 지침(우선 목표·금지 구역·교전 제한)의 **실행 중 변경**도 계약에
 > 없다 — 패널은 현재 값을 보여 주고 매치 설정(`[approval]`)으로 들어간다고 말한다.
+
+### 12.12 PR #18에서 실행한 것 (2026-12-16, 실 모델 `[T2]` 시즌·진화 P4-10)
+
+**무엇을 돌렸나.** `opeval/seasons/s-2026-12-a/season.real.toml`(`provider_mode = "real"`)로
+**시즌 1회전 → 리플렉터 진단 → 후보 세대 1개 → 게이트**를 실제 모델 응답으로 끝까지 돌렸다.
+
+| 항목 | 값 | 계층 | 경로 |
+|---|---|---|---|
+| 실행 조건 | 시나리오 `sc-east-coast-01` · 틱 **600**(벽시계 60초, H-Hour 300) · cadence 50 · 프롬프트 상한 2,200 · 진영 스왑 | `[T2]` | `season.real.toml` |
+| 모델 | OpenAI 호환이면 무엇이든 — 실행 환경이 고른 **저지연 모델 1종**(`fast`·`deep` 같은 모델, 티어는 데드라인만 다름). 추론(reasoning) 비활성 `CG_LLM_EXTRA_BODY` | `[T2]` | 환경변수(이름만) |
+| 시드·n | 진화 시드 **7** · held-out **27** · `[gate] rungs = [1]` → **n = 1**, 교전 **4판** | `[T2]` | `season.g000.json` |
+| 단가표 | 피크 상한 µUSD/1k — 입력 300 · 캐시 히트 6 · 출력 1,200 (실지출은 이 값 이하) | `[T2]` | `season.real.toml [budget]` |
+| 상한 / 지출 | `CG_MAX_USD=3.00` (시즌 `max_usd=3.00`) / **43,896 µUSD = $0.0439** (교전당 평균 10,974 µUSD, 호출당 914 µUSD) | `[T2]` | `season.g000.json` `budget` |
+| 단일 교전 스모크(같은 번들·설정, 시드 7) | 호출 **12회** · 입력 36,078 / 출력 5,089 토큰 · 캐시 히트 **34.1 %** · 평균 지연 **1,321 ms** · p95 **1,541 ms** · 프롬프트 추정 1,644~2,111(상한 내) · 비용 13,312 µUSD | `[T2]` | `cg match run` |
+| **추론 켠 상태(대조)** | 호출 12건 **전부 TIMEOUT**(2,097 ms) · 토큰 0 — 합성 프롬프트에서 2,737~4,052 ms, 출력 800에서 절단(추론 토큰 335~636) | `[T2]` | 위 스모크 |
+| 시즌 1회전(g000) | 임무 성공 **0.25**(1/4, Wilson 0.046~0.699) vs 앵커 **0.50**(2/4, 0.150~0.850) · evol 1/2=1/2 · held-out **0/2 vs 1/2**(−50.0 pp) | `[T2]` | `table.g000.md` |
+| MOE(g000) | 목표 달성 321 vs 357 · 전력 보존 975 vs 996 · 가동률 1,000 · 근거 충실도 **0‰** · 신용 평균 **−21‰** · 유효율 0.890(최저 0.8433) | `[T2]` | `moe.g000.json` |
+| 명령 거부(스모크 판) | 41/230 — `OUT_OF_RANGE` 22 · `NO_AIRFRAME` 12 · `NO_NAVAL_ROUNDS` 7. 조기 탈락 사유도 G-3(`min 0.8433`) | `[T2]` | `runs/{id}/` |
+| 리플렉터 진단 | 4교전 반영, 대표 `m-s-2026-12-a-e07br10` · 분류 **2종**(`reject_out_of_range` 2판, `tier_mismatch` 3판) · 제안 **3건** · 다이제스트 `bf8924f2…` | `[T2]` | `generations/g000/proposals.jsonl`·`reflections.json` |
+| 후보 세대 | `g001-cand-2` — 적용 **3** 거부 **0**, `bundle_hash` `4c4eb31e9b162620`. R-1 INTENT 1문장 · M-5 FIRES 1문장 · R-2 `prior_p95_ms.fast = 1,797` | `[T2]` | `opeval/agents/blue-anvil/generations/g001-cand-2/` |
+| 게이트 | **G-1·G-2·G-3·G-4·G-5·G-7·G-8·G-9 통과 · G-6 실패 · G-10·G-11 해당 없음 → 승격 불가** | `[T2]` | `generations/g001-cand-2/gate.json` |
+| 후보 시즌의 실제 동작 | 결정 **24/24 `no_tier_fits` → SKIPPED**, 모델 호출 **0회**, 비용 **0**, 폴백 `hold_defend`만 발행 → 유효율 1.000·임무 성공 0.50/0.50 | `[T2]` | `season.json`(후보)·`routing.jsonl` |
+| `core/` · 기준선 | `core/` **0줄**, `golden/*` 불변 | `[T0]` | `git diff --stat` |
+| pytest | **693 passed**(기존 687 + 신규 6: 실측 시즌 페이싱·단가표·단가 없는 실측 거부·후보 0개·extra body 2건) | `[T0]` | `uv run pytest` |
+| mypy / ruff / import 계약 / SPEC | 0 오류 · 0 변경 · **7 kept** · 22 contract 모듈·40 runtime·21 checks passed | `[T0]` | `make check`, `lint-imports`, `verify_spec.py` |
+
+**이 실행이 만든 결론 넷 (설계로 돌려보낼 것).**
+
+1. **2,000 ms C2 데드라인은 "추론 끈 모델"에서만 성립한다.** 추론을 기본값으로 두면 호출당
+   2.7~4.1초로 데드라인을 100% 넘고, 하네스는 설계대로 그 관측을 버린다(12/12 `TIMEOUT`, 토큰 0).
+   같은 모델에서 추론만 끄면 1.3초대(평균 1,321 ms, p95 1,541 ms)로 들어온다 — 이 저장소의 `[T2]`
+   수치는 그 조건에서 나온 것이다(R-2·§4.10).
+2. **측정 p95를 그대로 사전으로 쓰는 재보정(R-2)은 라우터를 굶긴다.** 후보는 `prior_p95_ms.fast = 1,797`을
+   받았고, `fast` 여유 = 2,000 − 1,797 − 250 = **−47 ms**, `deep`은 사전 미지정 → 2,000×0.95 = 1,900 → 여유
+   **−150 ms**로 둘 다 탈락해 `no_tier_fits` 24/24가 됐다. 재보정 제안은 `deadline − safety − min_margin`
+   으로 상한을 씌워야 한다(설계 §8.4 보강 후보).
+3. **게이트에 맹점이 있다 — "아무것도 안 한 후보"가 성과 게이트를 통과한다.** 호출 0·폴백 명령만 있는
+   후보가 G-2(0.00 pp)·G-3(유효율 1.000)·G-4(비용 0)를 **통과**했고, 막은 것은 표본(G-6) 하나뿐이었다.
+   `no_tier_fits` 비율 또는 호출 수를 G-3·G-4의 전제로 넣어야 한다.
+4. **게이트 재실행이 g000의 교전 아티팩트를 덮는다.** `match_id`에 세대가 없어 후보 시즌이 같은
+   `runs/opeval/m-s-2026-12-a-…`를 다시 쓴다 — 증거는 `season.g000.json`으로 따로 남겼다.
+
+> **말할 수 있는 것**: 실제 모델 응답으로 시즌 1회전·진단·후보 생성·게이트 판정이 **한 번 끝까지
+> 돌았다**. 지출은 $0.0439(상한 $3.00), 프롬프트는 상한 안(초과 0), 게이트는 후보를 **승격 불가**로
+> 막았고 그 사유는 표본 부족이다.
+> **말할 수 없는 것 — C-7~C-13.** 이 실행은 **n = 1**(시드 7·27, 4교전, 600틱)이라 계약 사다리
+> (5→15→20)에 못 미치고, 대조군(fixed:deep · legacy3 · 상한 off · coa on/off)을 돌리지 않았다.
+> 그래서 C-7(비용−X%)·C-8(세대 상승)·C-9(신용 우선)·C-10·C-11·C-12·C-13은 **수치가 아니라 방향과
+> 반증 가능한 사실**만 남는다: 라우팅은 12/12 `fast`(여유 550 ms)로 갔고, 신용 하위 6결정의 거부가
+> 20건(하위: `NO_AIRFRAME` 8·`OUT_OF_RANGE` 12) vs 상위 6결정 14건(4·10)으로 신용이 원인 쪽에
+> 몰렸으며, COA 근거 충실도는 **0‰** — 모델이 근거를 내지 않으므로 C-13의 전제(근거 있는 COA)가
+> 이 모델에서는 성립하지 않는다. 세대 상승(C-8)은 g0 0.25 → g1 0.50으로 보이지만 **g1이 모델을
+> 한 번도 부르지 않았으므로** 상승이 아니라 교착이다.
+>
+> **사다리를 올리려면** 실행 창이 5분보다 긴 곳에서 같은 파일로 `CG_ALLOW_REAL=1 CG_MAX_USD=3.00`을
+> 주고 `[gate] rungs = [5, 15]`로 바꿔 돌린다 — 600틱 교전 하나가 60초이므로 `n = 5`는 20교전 ≈ 20분,
+> `n = 15`는 60교전 ≈ 60분이다. 이 환경은 한 프로세스가 5분을 넘지 못해 `n = 1`에서 멈췄다.
 
 ## 부록 A-1. 온톨로지 카탈로그 로더 — `scenarios/ontology.py`
 

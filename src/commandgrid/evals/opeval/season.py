@@ -27,10 +27,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from ...core.ids import Side
+from ...core.ids import TICK_MS, Side
 from ...harness.prompt_budget import PROMPT_CAP_TOKENS
 from ...harness.runner import BudgetSpec, MatchConfig, MatchRunner
-from ..gate import BudgetExhausted, RealGate, SuiteBudget
+from ..gate import ENV_MAX_USD, BudgetExhausted, RealGate, SuiteBudget
 from ..matrix import parse_seeds, slug
 from .bundle import (
     AdapterKind,
@@ -55,6 +55,18 @@ SEASON_SCHEMA: Final[str] = "season-v1"
 #: 게이트가 요구하는 표본 사다리(§10.6 G-6). `season.toml [gate] rungs`로 **낮출 수는 있어도**
 #: 계약을 넘겨 표본을 부풀릴 수는 없다 — 낮추면 G-6이 그 사실을 적는다.
 CONTRACT_LADDER: Final[tuple[int, ...]] = (5, 15, 20)
+
+#: `season.toml [budget]`이 받는 키 — 단가(µUSD/1k)·진영별 한도. 모르는 키는 설정 오류다.
+#: 실측 시즌은 **단가표가 없으면 비용이 0으로 남아** `CG_MAX_USD`를 강제할 수 없다(§6.5).
+BUDGET_KEYS: Final[tuple[str, ...]] = (
+    "max_calls_per_side",
+    "max_tokens_in_per_side",
+    "max_tokens_out_per_side",
+    "max_cost_usd_per_side",
+    "price_usd_micro_per_1k_in",
+    "price_usd_micro_per_1k_out",
+    "price_usd_micro_per_1k_in_cached",
+)
 
 #: 실행 모드. `fixture`는 룰봇으로 도는 구조 증거, `real`은 모델 호출(게이트 통과 필요).
 ProviderMode = Literal["fixture", "real"]
@@ -100,6 +112,24 @@ class SeasonSpec:
     rungs: tuple[int, ...] = CONTRACT_LADDER
     moe_file: str = ""
     notes: tuple[str, ...] = ()
+    #: 틱 하나의 벽시계 ms. 실측은 데드라인을 **틱으로** 판정하므로 `TICK_MS`여야 한다 —
+    #: 1ms로 두면 2,000ms 데드라인이 20ms가 되어 모든 호출이 늦는다(§3.6).
+    pacing_ms: int = 1
+    #: `[budget]` 블록 — 단가표와 진영별 한도. 교전마다 `BudgetSpec`으로 넘긴다.
+    budget: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def speed(self) -> float:
+        """fixture는 가속(0), 실측은 실시간 1배속 — LLM 데드라인이 벽시계에 존재해야 한다."""
+        return 0.0 if self.provider_mode == "fixture" else 1.0
+
+    def budget_spec(self) -> BudgetSpec:
+        """`[budget]` → 교전 예산. 단가가 없으면 비용은 0으로 남고 상한은 강제되지 않는다."""
+        return BudgetSpec(**dict(self.budget)) if self.budget else BudgetSpec()
+
+    @property
+    def prices_configured(self) -> bool:
+        return self.budget_spec().price().configured
 
     @property
     def fixture_ladder(self) -> bool:
@@ -129,6 +159,8 @@ class SeasonSpec:
             "rungs": list(self.rungs),
             "moe_file": self.moe_file,
             "notes": list(self.notes),
+            "pacing_ms": self.pacing_ms,
+            "budget": dict(sorted(self.budget.items())),
         }
 
     @classmethod
@@ -165,6 +197,16 @@ class SeasonSpec:
             raise SeasonError("rung sizes must be positive integers")
         if tuple(sorted(set(rungs))) != tuple(rungs):
             raise SeasonError("rung sizes must be strictly increasing")
+        provider_mode = _provider_mode(season.get("provider_mode", "fixture"))
+        budget_raw = data.get("budget", {})
+        if not isinstance(budget_raw, Mapping):
+            raise SeasonError("season [budget] must be a table")
+        unknown = sorted(set(budget_raw) - set(BUDGET_KEYS))
+        if unknown:
+            raise SeasonError(f"unknown season [budget] keys: {', '.join(unknown)}")
+        pacing_ms = int(season.get("pacing_ms", 1 if provider_mode == "fixture" else TICK_MS))
+        if not 1 <= pacing_ms <= 1000:
+            raise SeasonError(f"pacing_ms must be 1..1000 (got {pacing_ms})")
         return cls(
             id=str(season["id"]),
             scenario=str(season.get("scenario", "sc-east-coast-01")),
@@ -178,11 +220,13 @@ class SeasonSpec:
             max_usd=(None if season.get("max_usd") is None else float(season["max_usd"])),
             prompt_cap_tokens=prompt_cap,
             cadence_ticks=int(season.get("cadence_ticks", 50)),
-            provider_mode=_provider_mode(season.get("provider_mode", "fixture")),
+            provider_mode=provider_mode,
             record=bool(season.get("record", True)),
             rungs=rungs,
             moe_file=str(season.get("moe_file", "")),
             notes=tuple(str(note) for note in season.get("notes", [])),
+            pacing_ms=pacing_ms,
+            budget={str(key): value for key, value in budget_raw.items()},
         )
 
     @classmethod
@@ -426,6 +470,8 @@ class SeasonRunner:
         self._bundles: dict[str, Bundle] = {}
         self._initial: dict[tuple[str, int], dict[Side, int]] = {}
         self._charge = 0
+        #: 직전 짝(두 교전)의 비용 — 다음 교전을 시작해도 되는가의 투영값(§6.3).
+        self._last_pair_cost = 0
 
     # ---------- 준비 ----------
 
@@ -490,13 +536,13 @@ class SeasonRunner:
             time_limit_ticks=self.spec.ticks,
             beachhead_ticks=min(self.spec.ticks, self.spec.beachhead_ticks),
             record=self.spec.record,
-            speed=0.0 if self.spec.provider_mode == "fixture" else 1.0,
-            pacing_ms=1,
+            speed=self.spec.speed,
+            pacing_ms=self.spec.pacing_ms,
             prompt_cap_tokens=prompt_cap,
             routing=routing_spec(entrant),
             approval=approval_spec(entrant),
             sides=sides,
-            budget=BudgetSpec(),
+            budget=self.spec.budget_spec(),
         )
 
     def run_match(self, *, seed: int, seed_set: SeedSet, rung: int, tag: str) -> EngagementRow:
@@ -684,7 +730,7 @@ class SeasonRunner:
                         break
                     try:
                         if budget is not None:
-                            budget.assert_can_start(projected_micro=self._charge)
+                            budget.assert_can_start(projected_micro=self._last_pair_cost)
                     except BudgetExhausted:
                         stopped = True
                         if budget is not None:
@@ -694,8 +740,9 @@ class SeasonRunner:
                         seed=seed, seed_set=seed_set, rung=rung, tag=tag, anchor=anchor
                     )
                     rows.extend(pair)
+                    self._last_pair_cost = sum(row.cost_usd_micro for row in pair)
                     if budget is not None:
-                        budget.charge(sum(row.cost_usd_micro for row in pair))
+                        budget.charge(self._last_pair_cost)
         return RungResult(rung=rung, n=n, rows=tuple(rows), stopped_by_budget=stopped)
 
     # ---------- 사다리 ----------
@@ -712,6 +759,15 @@ class SeasonRunner:
             # 실측은 플래그와 상한이 둘 다 있어야 시작한다(AGENTS §6.5).
             decision = self.gate.evaluate(needs_real=True)
             limit_micro = decision.max_usd_micro
+            if not self.spec.prices_configured:
+                # 단가표가 없으면 토큰은 세지만 비용이 0으로 남아 상한을 강제할 수 없다.
+                # 0원짜리 실측은 "비용"을 주장할 수 없으므로 시작 전에 멈춘다(§6.5, SD-7).
+                raise SeasonError(
+                    "real season needs a price card: add [budget] price_usd_micro_per_1k_in / "
+                    "price_usd_micro_per_1k_out (and in_cached) to the season file — without it "
+                    "every engagement records cost 0 and "
+                    f"{ENV_MAX_USD} cannot be enforced"
+                )
         else:
             decision = self.gate.evaluate(needs_real=False)
             limit_micro = None

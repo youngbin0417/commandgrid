@@ -145,7 +145,9 @@ def evolve(
         encoding="utf-8",
     )
     builds: list[CandidateBuild] = []
-    for index in range(1, max(1, candidates) + 1):
+    count = max(0, candidates)
+    start = _first_free_index(bundle, count)
+    for index in range(start, start + count):
         try:
             builds.append(apply_proposals(bundle, proposals, index=index))
         except ProposalRejected as exc:  # pragma: no cover - apply는 거부를 모아 돌려준다
@@ -159,6 +161,25 @@ def evolve(
         proposals_path=proposals_path,
         candidates=tuple(builds),
     )
+
+
+def _first_free_index(bundle: Bundle, candidates: int) -> int:
+    """이미 있는 후보 세대를 덮어쓰지 않는 첫 번호 — 세대는 지우지 않는다(I-9).
+
+    fixture 데모로 만든 `g001-cand-1` 같은 기존 증거가 그 자리에 있으면 `g001-cand-2`로
+    건너뛴다. 덮어쓰면 그 후보로 낸 `gate.json`·`archive.json`이 가리키는 `bundle_hash`가
+    사라져 증거가 재현 불가능해진다.
+    """
+    base = bundle.path.parent
+    need = max(1, candidates)
+    index = 1
+    while True:
+        names = [
+            base / f"g{bundle.generation + 1:03d}-cand-{index + offset}" for offset in range(need)
+        ]
+        if not any(path.exists() for path in names):
+            return index
+        index += 1
 
 
 def _context_summary(bundle: Bundle) -> dict[str, Any]:

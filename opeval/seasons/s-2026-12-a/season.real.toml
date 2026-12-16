@@ -1,0 +1,45 @@
+# P4-10 `[T2]` 실측 시즌 — **실제 모델 호출**로 시즌 1회전을 돈다(설계 §11.1·§11.4, SPEC §10 P4-10).
+#
+# `season.toml`(fixture)은 룰봇으로 도는 구조 증거다(I-10). 이 파일은 같은 시나리오·앵커·프롬프트 상한을
+# 쓰되 `provider_mode = "real"`로 모델을 부른다. 실행에는 플래그와 상한이 **둘 다** 필요하다(§6.5):
+#
+#   set -a && . ./.env && set +a
+#   CG_ALLOW_REAL=1 CG_MAX_USD=3.00 CG_LLM_MODEL=<모델> uv run cg opeval run \
+#     --season opeval/seasons/s-2026-12-a/season.real.toml
+#
+# 실행 창 제약: 틱 하나가 벽시계 100 ms(speed 1)이고 C2 좌석 데드라인이 틱으로 판정되므로
+# 600틱 교전 하나가 약 60초다. 한 프로세스가 5분을 넘지 못하는 실행 환경에서 사다리는 n=1까지만
+# 올릴 수 있었다 — 표·PR 본문에 그 사실을 적는다(G-6은 계약 사다리 미달로 실패한다).
+[season]
+id = "s-2026-12-a-real"
+scenario = "sc-east-coast-01"
+seeds = "7"
+holdout = "27"
+swap = true
+ticks = 600
+beachhead_ticks = 300
+max_usd = 3.00
+prompt_cap_tokens = 2200
+cadence_ticks = 50
+provider_mode = "real"
+pacing_ms = 100
+
+[[entrant]]
+bundle = "blue-anvil"
+side = "BLUE"
+
+[[anchor]]
+bundle = "anchor-rulebot-strong"
+side = "RED"
+id = "anchor-rulebot-strong"
+
+[gate]
+rungs = [1]
+
+[budget]
+# 단가표는 **마이크로 USD / 1k 토큰**이다(SD-7). 값은 실행일 공표된 피크 단가(보수적 상한)이고,
+# 실제 지출은 이 값 이하다. 단가표가 없으면 비용이 0으로 남아 `CG_MAX_USD`를 강제할 수 없으므로
+# 실측 시즌은 단가표 없이 시작하지 않는다.
+price_usd_micro_per_1k_in = 300
+price_usd_micro_per_1k_out = 1200
+price_usd_micro_per_1k_in_cached = 6
