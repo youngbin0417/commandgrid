@@ -67,6 +67,8 @@ MEMORY_CAP_TOKENS: Final[int] = min(SECTION_CAPS["memory"], 120)
 PLAYBOOK_CAP_TOKENS: Final[int] = SECTION_CAPS["playbook"]
 #: 좌석 데드라인 상한(부록 A: `deadline_ms <= cadence_ticks x 100`).
 MS_PER_TICK: Final[int] = 100
+#: 후보 디렉터리에 함께 살 수 있는 증거 파일 — 번들을 다시 쓰면 지운다(#27, N-24).
+STALE_EVIDENCE_FILES: Final[tuple[str, ...]] = ("gate.json", "archive.json")
 
 
 class BundleError(ValueError):
@@ -884,9 +886,17 @@ def write_bundle(
     playbook: str,
     memory: Sequence[str],
 ) -> None:
-    """세대 디렉터리를 만든다. 같은 경로가 있으면 **덮어쓴다**(후보 재생성은 결정론이다)."""
+    """세대 디렉터리를 만든다. 같은 경로가 있으면 **덮어쓴다**(후보 재생성은 결정론이다).
+
+    같은 경로를 다시 쓰면 그 자리에 남아 있던 `gate.json`·`archive.json`은 **다른 번들의 증거**다 —
+    지운다(#27). 게이트를 다시 돌리기 전에는 그 후보에 승격 증거가 없는 상태로 남는다.
+    """
     root = Path(path)
     root.mkdir(parents=True, exist_ok=True)
+    for stale in STALE_EVIDENCE_FILES:
+        evidence = root / stale
+        if evidence.is_file():
+            evidence.unlink()
     (root / manifest.playbook).write_text(playbook, encoding="utf-8")
     (root / manifest.memory).write_text("".join(f"{line}\n" for line in memory), encoding="utf-8")
     (root / "bundle.toml").write_text(dump_manifest(manifest), encoding="utf-8")

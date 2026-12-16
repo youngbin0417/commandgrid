@@ -528,6 +528,8 @@ class GateReport:
     parent_generation: int | None
     season_id: str
     provider_mode: str
+    #: 게이트를 돌린 그 번들의 지문 — 승격이 증거를 번들에 묶는 자리다(#27).
+    bundle_hash: str
     gates: tuple[GateCheck, ...]
     rungs: tuple[RungResult, ...]
     truncated: bool = False
@@ -568,6 +570,7 @@ class GateReport:
         return {
             "schema": GATE_SCHEMA,
             "bundle_id": self.bundle_id,
+            "bundle_hash": self.bundle_hash,
             "candidate": self.candidate,
             "generation": self.generation,
             "parent_generation": self.parent_generation,
@@ -633,10 +636,15 @@ def _rows_digest(rows: Sequence[EngagementRow]) -> str:
 
 @dataclass(frozen=True)
 class GateVerdict:
-    """`gate.json`을 다시 읽은 판정 — 승격이 필요한 만큼만 들고 다니는 요약."""
+    """`gate.json`을 다시 읽은 판정 — 승격이 필요한 만큼만 들고 다니는 요약.
+
+    `bundle_hash`·`candidate`·`bundle_id`·`provider_mode`는 승격이 증거를 **그 후보의 그 번들**에
+    묶는 데 쓴다(`archive.promote`, #27).
+    """
 
     candidate: str
     bundle_id: str
+    bundle_hash: str
     season_id: str
     provider_mode: str
     promotable: bool
@@ -650,6 +658,7 @@ class GateVerdict:
         return {
             "candidate": self.candidate,
             "bundle_id": self.bundle_id,
+            "bundle_hash": self.bundle_hash,
             "season_id": self.season_id,
             "provider_mode": self.provider_mode,
             "promotable": self.promotable,
@@ -658,24 +667,43 @@ class GateVerdict:
         }
 
 
+def _body_digest(payload: Mapping[str, Any]) -> str:
+    """`digest` 키를 뺀 본문의 해시 — `GateReport.digest()`와 같은 정규화다."""
+    body = {key: value for key, value in payload.items() if key != "digest"}
+    canonical = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def load_verdict(path: Path | str) -> GateVerdict:
-    """저장된 `gate.json` → `GateVerdict`. 파일이 없거나 스키마가 다르면 `ValueError`."""
+    """저장된 `gate.json` → `GateVerdict`. 없거나 스키마·`digest`가 다르면 `ValueError`.
+
+    `digest`를 다시 계산해 대조한다(#27) — 파일의 `promotable`·`failed`를 그대로 믿으면 손으로 고친
+    `gate.json`이 게이트를 통과한 것처럼 보인다. `provider_mode`가 비어 있는 옛 파일도 거부한다.
+    """
     file = Path(path)
     if not file.is_file():
         raise FileNotFoundError(f"gate.json not found: {file}")
     payload: dict[str, Any] = json.loads(file.read_text(encoding="utf-8"))
     if payload.get("schema") != GATE_SCHEMA:
         raise ValueError(f"not a {GATE_SCHEMA} file: {file}")
+    stored = str(payload.get("digest", ""))
+    recomputed = _body_digest(payload)
+    if not stored or stored != recomputed:
+        raise ValueError(
+            f"gate.json digest mismatch in {file}: stored {stored or '(none)'!r}, "
+            f"recomputed {recomputed!r} — the file was edited after the gate ran"
+        )
     summary = payload.get("summary", {})
     failed = summary.get("failed", []) if isinstance(summary, Mapping) else []
     return GateVerdict(
         candidate=str(payload.get("candidate", "")),
         bundle_id=str(payload.get("bundle_id", "")),
+        bundle_hash=str(payload.get("bundle_hash", "")),
         season_id=str(payload.get("season_id", "")),
         provider_mode=str(payload.get("provider_mode", "")),
         promotable=bool(payload.get("promotable", False)),
         failed=tuple(str(gate_id) for gate_id in failed),
-        digest=str(payload.get("digest", "")),
+        digest=stored,
     )
 
 
@@ -728,6 +756,7 @@ def evaluate(
         parent_generation=parent,
         season_id=season.spec.id,
         provider_mode=season.spec.provider_mode,
+        bundle_hash=bundle.bundle_hash,
         gates=gates,
         rungs=rungs,
         truncated=season.truncated,

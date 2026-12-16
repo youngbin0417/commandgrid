@@ -25,6 +25,7 @@ from commandgrid.evals.opeval.bundle import (
     load_bundle,
     parse_generation,
     read_pointer,
+    write_bundle,
     write_pointer,
 )
 from commandgrid.evals.opeval.gate import (
@@ -392,11 +393,34 @@ def test_verdict_round_trip(tmp_path: Path) -> None:
     assert verdict.promotable == report.promotable
     assert verdict.failed_ids() == report.failed_ids()
     assert verdict.digest == report.digest()
+    assert verdict.bundle_hash == report.bundle_hash
+    assert verdict.candidate == report.candidate
     with pytest.raises(FileNotFoundError):
         load_verdict(tmp_path / "missing.json")
     (tmp_path / "bad.json").write_text(json.dumps({"schema": "nope"}), encoding="utf-8")
     with pytest.raises(ValueError):
         load_verdict(tmp_path / "bad.json")
+
+
+def test_load_verdict_rejects_an_edited_gate_json(tmp_path: Path) -> None:
+    """`digest`를 다시 세지 않으면 손으로 고친 `gate.json`이 게이트를 통과한 것처럼 보인다(#27)."""
+    report = evaluate(_season(_success_rows(5, 5)), bundle=load_bundle(BLUE))
+    path = report.write(tmp_path / "gate.json")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["candidate"] = "g999-cand-9"
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="digest mismatch"):
+        load_verdict(path)
+    # `digest`가 아예 없어도 믿지 않는다.
+    edited = json.loads(path.read_text(encoding="utf-8"))
+    edited.pop("digest")
+    path.write_text(
+        json.dumps(edited, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="digest mismatch"):
+        load_verdict(path)
 
 
 # ---------------------------------------------------------------------------
@@ -424,34 +448,97 @@ def test_archive_keeps_the_better_entry_per_cell(tmp_path: Path) -> None:
     assert [cell["candidate"] for cell in payload["cells"]] == ["g001-cand-2"]
 
 
+def _candidate(bundle_dir: Path, *, name: str = "g001-cand-1", generation: int = 1) -> Path:
+    """g000을 복사해 후보 세대 하나를 만든다 — 세대 번호가 달라 `bundle_hash`도 다르다."""
+    candidate = bundle_dir.parent / name
+    candidate.mkdir()
+    for file in ("bundle.toml", "playbook.md", "memory.jsonl"):
+        text = (bundle_dir / file).read_text(encoding="utf-8")
+        if file == "bundle.toml":
+            text = text.replace("generation = 0", f"generation = {generation}")
+        (candidate / file).write_text(text, encoding="utf-8")
+    return candidate
+
+
+def _evidence(
+    candidate_dir: Path, *, provider_mode: str = "real", promotable: bool = True
+) -> GateVerdict:
+    """후보 디렉터리에서 바로 만든 증거 — 바인딩 필드를 모두 제대로 채운다."""
+    bundle = load_bundle(candidate_dir)
+    return GateVerdict(
+        candidate=bundle.generation_name,
+        bundle_id=bundle.bundle_id,
+        bundle_hash=bundle.bundle_hash,
+        season_id="t-s",
+        provider_mode=provider_mode,
+        promotable=promotable,
+        failed=(),
+        digest="x",
+    )
+
+
 def test_promote_refuses_without_a_passing_gate(tmp_path: Path) -> None:
     bundle_dir = copy_bundle(tmp_path)
-    candidate = bundle_dir.parent / "g001-cand-1"
-    candidate.mkdir()
-    for name in ("bundle.toml", "playbook.md", "memory.jsonl"):
-        source = (bundle_dir / name).read_text(encoding="utf-8")
-        (candidate / name).write_text(source, encoding="utf-8")
-    verdict = GateVerdict("g001-cand-1", "blue-anvil", "t-s", "fixture", False, ("G-6",), "x")
+    candidate = _candidate(bundle_dir)
+    verdict = _evidence(candidate, promotable=False)
     with pytest.raises(ArchiveError):
         promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+
+
+def test_promote_rejects_another_candidates_evidence(tmp_path: Path) -> None:
+    """재현 1 — 다른 후보의 `gate.json`으로는 포인터를 옮기지 못한다(#27)."""
+    bundle_dir = copy_bundle(tmp_path)
+    first = _candidate(bundle_dir, name="g001-cand-1", generation=1)
+    _candidate(bundle_dir, name="g002-cand-1", generation=2)
+    with pytest.raises(ArchiveError, match="candidate"):
+        promote(tmp_path / "agents", "blue-anvil", "g002-cand-1", _evidence(first))
+    assert read_pointer(tmp_path / "agents" / "blue-anvil") is None
+
+
+def test_promote_rejects_evidence_after_the_candidate_is_rebuilt(tmp_path: Path) -> None:
+    """재현 2 — 후보를 다시 쓰면 옛 증거(과 `gate.json` 자체)가 무효다(#27)."""
+    bundle_dir = copy_bundle(tmp_path)
+    candidate = _candidate(bundle_dir)
+    verdict = _evidence(candidate)
+    (candidate / "gate.json").write_text("{}\n", encoding="utf-8")
+    (candidate / "archive.json").write_text("{}\n", encoding="utf-8")
+    bundle = load_bundle(candidate)
+    write_bundle(
+        candidate,
+        bundle.manifest,
+        bundle.playbook,
+        [*bundle.memory, "Keep the reserve until the enemy commits."],
+    )
+    # 같은 경로의 증거 파일은 지워진다 — 게이트를 다시 돌리기 전에는 증거가 없다.
+    assert not (candidate / "gate.json").exists()
+    assert not (candidate / "archive.json").exists()
+    assert load_bundle(candidate).bundle_hash != verdict.bundle_hash
+    with pytest.raises(ArchiveError, match="bundle_hash"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+
+
+def test_promote_rejects_fixture_evidence_without_an_explicit_opt_in(tmp_path: Path) -> None:
+    """T0(룰봇) 시즌의 성공은 성능이 아니다(I-10) — 기본 경로는 `real`만 승격한다(#27)."""
+    bundle_dir = copy_bundle(tmp_path)
+    candidate = _candidate(bundle_dir)
+    verdict = _evidence(candidate, provider_mode="fixture")
+    with pytest.raises(ArchiveError, match="provider_mode"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+    assert read_pointer(tmp_path / "agents" / "blue-anvil") is None
+    # 포인터 기계장치만 시험하는 자리는 명시적으로 열 수 있다.
+    move = promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict, allow_non_real=True)
+    assert move.to_generation == "g001-cand-1"
+    assert "(fixture)" in (tmp_path / "agents" / "blue-anvil" / "releases.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_promote_and_rollback_move_only_the_pointer(tmp_path: Path) -> None:
     bundle_dir = copy_bundle(tmp_path)
     parent = load_bundle(bundle_dir)
-    candidate = bundle_dir.parent / "g001-cand-1"
-    candidate.mkdir()
-    for name in ("bundle.toml", "playbook.md", "memory.jsonl"):
-        source = (bundle_dir / name).read_text(encoding="utf-8")
-        (candidate / name).write_text(source, encoding="utf-8")
-    (candidate / "bundle.toml").write_text(
-        (bundle_dir / "bundle.toml")
-        .read_text(encoding="utf-8")
-        .replace("generation = 0", "generation = 1"),
-        encoding="utf-8",
-    )
+    candidate = _candidate(bundle_dir)
     root = tmp_path / "agents" / "blue-anvil"
-    verdict = GateVerdict("g001-cand-1", "blue-anvil", "t-s", "fixture", True, (), "x")
+    verdict = _evidence(candidate)
     move = promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
     assert move.to_generation == "g001-cand-1"
     assert current_generation(root).name == "g001-cand-1"  # type: ignore[union-attr]

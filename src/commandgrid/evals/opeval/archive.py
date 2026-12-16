@@ -8,7 +8,9 @@
   로그 빈이고, 비교 순서는 `(게이트 통과, 임무 성공률, -비용, bundle_hash)`다 — 같은 시즌을 두 번
   돌리면 같은 자리가 바뀐다(§10.7).
 - **승격은 게이트 증거를 요구한다**(N-24). `gate.json`이 `promotable = false`면 승격하지 않는다.
-  사람 승인은 CLI를 부르는 사람이 한다(SD-6) — 코드는 그 자리를 열어 두기만 한다.
+  증거는 **그 후보의 그 번들**에 묶인다 — 후보·번들·`bundle_hash`가 다르면 거부하고,
+  `provider_mode`가 `real`이 아니면 승격하지 않는다(#27). 사람 승인은 CLI를 부르는 사람이 한다
+  (SD-6) — 코드는 그 자리를 열어 두기만 한다.
 """
 
 from __future__ import annotations
@@ -42,7 +44,23 @@ class ArchiveError(RuntimeError):
 
 
 class PromotionEvidence(Protocol):
-    """승격에 필요한 최소 증거 — `gate.json`을 다시 읽어도 같은 판정을 쓴다(N-24)."""
+    """승격에 필요한 최소 증거 — `gate.json`을 다시 읽어도 같은 판정을 쓴다(N-24).
+
+    **증거는 그 후보의 것이다**(#27). 후보 이름·번들 id·번들 지문·제공자 모드가 함께 있어야
+    다른 후보·다른 시즌·다른 번들의 `gate.json`으로 포인터를 옮길 수 없다.
+    """
+
+    @property
+    def candidate(self) -> str: ...
+
+    @property
+    def bundle_id(self) -> str: ...
+
+    @property
+    def bundle_hash(self) -> str: ...
+
+    @property
+    def provider_mode(self) -> str: ...
 
     @property
     def season_id(self) -> str: ...
@@ -205,12 +223,26 @@ def promote(
     report: PromotionEvidence,
     *,
     note: str = "",
+    allow_non_real: bool = False,
 ) -> PointerMove:
-    """후보를 승격한다 — 게이트가 `promotable`이어야 한다(N-24, SD-6)."""
+    """후보를 승격한다 — 게이트 증거가 **그 후보의 것**이어야 한다(N-24, SD-6).
+
+    증거 바인딩 넷을 강제한다(#27): 증거의 `candidate`·`bundle_id`·`bundle_hash`가 승격 대상과
+    같아야 하고, `provider_mode`가 `real`이어야 한다 — fixture(룰봇) 시즌의 성공은 성능이
+    아니므로(I-10) 승격 근거가 될 수 없다. `allow_non_real=True`는 포인터 기계장치만 시험하는
+    테스트가 쓰는 **명시적 옵트인**이고, CLI는 이 자리를 열지 않는다.
+    """
     root = Path(agents_root) / bundle_id
     path = generations_dir(root) / candidate
     if not path.is_dir():
         raise ArchiveError(f"candidate not found: {path}")
+    if report.candidate != candidate:
+        raise ArchiveError(
+            f"evidence is for candidate {report.candidate!r}, not {candidate!r} — "
+            "gate.json must come from this candidate's own season"
+        )
+    if report.bundle_id != bundle_id:
+        raise ArchiveError(f"evidence is for bundle {report.bundle_id!r}, not {bundle_id!r}")
     if not report.promotable:
         failed = ", ".join(report.failed_ids())
         raise ArchiveError(
@@ -221,6 +253,16 @@ def promote(
         raise ArchiveError(
             f"candidate {candidate} declares bundle {bundle.bundle_id!r}, not {bundle_id!r}"
         )
+    if report.bundle_hash != bundle.bundle_hash:
+        raise ArchiveError(
+            f"evidence is for bundle_hash {report.bundle_hash!r}, but {candidate} is "
+            f"{bundle.bundle_hash!r} — the candidate was rebuilt after the gate ran"
+        )
+    if report.provider_mode != "real" and not allow_non_real:
+        raise ArchiveError(
+            f"refusing to promote {candidate}: gate ran in provider_mode "
+            f"{report.provider_mode!r} — only real evidence promotes (I-10)"
+        )
     previous = current_generation(root)
     pointer = write_pointer(root, bundle=bundle, action="promote", previous=previous)
     releases = _append_release(
@@ -229,7 +271,7 @@ def promote(
             bundle,
             action="promote",
             previous=None if previous is None else previous.name,
-            note=note or f"season {report.season_id} gate pass",
+            note=note or f"season {report.season_id} gate pass ({report.provider_mode})",
         ),
     )
     return PointerMove(
