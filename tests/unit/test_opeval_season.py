@@ -29,8 +29,11 @@ from commandgrid.evals.opeval.season import (
     SeasonRunner,
     SeasonSpec,
     credit_mean,
+    decision_counts,
     entrant_accounting,
+    fallback_decision_keys,
     load_rows,
+    without_fallback_orders,
     write_result,
 )
 from commandgrid.evals.opeval.table import build_table, write_moe, write_table
@@ -338,9 +341,14 @@ def _accounting_row(
         entrant_moe=moe,
         anchor_moe=moe,
         order_validity=order_validity,
+        anchor_order_validity=1.0,
         cost_usd_micro=cost,
         over_cap_actual=over_cap,
         max_prompt_tokens=max_prompt,
+        entrant_decisions=10,
+        entrant_fallback_decisions=0,
+        entrant_model_calls=10,
+        entrant_no_tier_fits=0,
         ontology_hash="abc",
         approval_enabled=False,
         entrant_reject_rate=None,
@@ -483,3 +491,46 @@ def test_evolve_with_zero_candidates_only_writes_proposals(tmp_path: Path) -> No
     assert evolution.candidates == ()
     after = sorted(path.name for path in (agents / "blue-anvil" / "generations").iterdir())
     assert after == before
+
+
+def test_credit_mean_excludes_fallback_decisions() -> None:
+    """폴백 결정은 하네스 안전망이 낸 것 — 후보의 신용이 아니다(§4.11, #19)."""
+    text = "\n".join(
+        json.dumps(row)
+        for row in (
+            {"tick": 400, "credit_milli": 100, "fallback": False},
+            {"tick": 400, "credit_milli": 300, "fallback": False},
+            {"tick": 400, "credit_milli": 900, "fallback": True},
+        )
+    )
+    assert credit_mean(text) == 200
+    assert credit_mean(json.dumps({"tick": 400, "credit_milli": 900, "fallback": True})) is None
+
+
+def test_decision_counts_and_fallback_keys() -> None:
+    """G-12의 입력 — 결정 수·폴백 결정 수와 폴백 명령을 가릴 조인 키(#19)."""
+    text = "\n".join(
+        json.dumps(row)
+        for row in (
+            {"side": "BLUE", "decision_seq": 0, "fallback": False},
+            {"side": "BLUE", "decision_seq": 1, "fallback": True},
+            {"side": "BLUE", "decision_seq": 2, "fallback": True},
+        )
+    )
+    assert decision_counts(text) == (3, 2)
+    assert decision_counts("") == (0, 0)
+    assert fallback_decision_keys(text) == frozenset({("BLUE", 1), ("BLUE", 2)})
+    assert fallback_decision_keys("") == frozenset()
+
+
+def test_without_fallback_orders_drops_only_fallback_decisions() -> None:
+    """폴백 결정의 명령만 빠지고 사람·모델 명령은 남는다(#19, §4.11)."""
+    orders = [
+        {"decision_side": "BLUE", "decision_seq": 0, "status": "ACCEPT"},
+        {"decision_side": "BLUE", "decision_seq": 1, "status": "ACCEPT"},
+        {"decision_side": "RED", "decision_seq": 1, "status": "REJECT"},
+        {"decision_side": None, "decision_seq": None, "status": "ACCEPT"},
+    ]
+    keys = frozenset({("BLUE", 1), ("RED", 1)})
+    kept = without_fallback_orders(orders, keys)
+    assert [row["decision_seq"] for row in kept] == [0, None]

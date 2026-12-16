@@ -272,9 +272,17 @@ class EngagementRow:
     entrant_moe: MoeValues
     anchor_moe: MoeValues
     order_validity: float
+    #: 앵커 진영의 명령 유효율 — `order_validity`는 **후보 진영** 값이다(#28).
+    anchor_order_validity: float
     cost_usd_micro: int
     over_cap_actual: int
     max_prompt_tokens: int
+    #: 후보 진영의 결정 수와 그중 폴백(하네스 안전망) 결정 수 — G-12의 입력(#19).
+    entrant_decisions: int
+    entrant_fallback_decisions: int
+    #: 후보 진영이 모델을 부른 횟수와 `no_tier_fits`로 못 부른 횟수 — 기록·검토 플래그용(#19).
+    entrant_model_calls: int
+    entrant_no_tier_fits: int
     ontology_hash: str
     approval_enabled: bool
     entrant_reject_rate: float | None
@@ -319,9 +327,14 @@ class EngagementRow:
             "entrant_moe": self.entrant_moe.as_dict(),
             "anchor_moe": self.anchor_moe.as_dict(),
             "order_validity": self.order_validity,
+            "anchor_order_validity": self.anchor_order_validity,
             "cost_usd_micro": self.cost_usd_micro,
             "over_cap_actual": self.over_cap_actual,
             "max_prompt_tokens": self.max_prompt_tokens,
+            "entrant_decisions": self.entrant_decisions,
+            "entrant_fallback_decisions": self.entrant_fallback_decisions,
+            "entrant_model_calls": self.entrant_model_calls,
+            "entrant_no_tier_fits": self.entrant_no_tier_fits,
             "ontology_hash": self.ontology_hash,
             "approval_enabled": self.approval_enabled,
             "entrant_reject_rate": self.entrant_reject_rate,
@@ -626,13 +639,31 @@ class SeasonRunner:
         }
         routing_rows = () if store is None else store.read_routing()
         order_rows = () if store is None else store.read_orders()
+        credit_text = "" if store is None else store.read_credit(entrant_side)
+        anchor_credit_text = "" if store is None else store.read_credit(anchor_side)
+        #: 폴백 결정이 낸 명령은 `order_validity`의 분자·분모에서 뺀다(§4.11, 모의 성공 금지).
+        fallback_keys = fallback_decision_keys(credit_text) | fallback_decision_keys(
+            anchor_credit_text
+        )
+        counted_orders = without_fallback_orders(order_rows, fallback_keys)
         order_validity, cost, over_cap, max_prompt = entrant_accounting(
             metrics=metrics,
-            orders=order_rows,
+            orders=counted_orders,
             routing_rows=routing_rows,
             entrant_side=entrant_side,
             prompt_cap_tokens=self.spec.prompt_cap_tokens,
         )
+        anchor_order_validity = entrant_accounting(
+            metrics=metrics,
+            orders=counted_orders,
+            routing_rows=routing_rows,
+            entrant_side=anchor_side,
+            prompt_cap_tokens=self.spec.prompt_cap_tokens,
+        )[0]
+        entrant_routing = tuple(row for row in routing_rows if row.get("side") == entrant_side)
+        entrant_decisions, entrant_fallback = decision_counts(credit_text)
+        model_calls = sum(1 for row in entrant_routing if row.get("chosen_tier") != "none")
+        no_tier_fits = sum(1 for row in entrant_routing if row.get("reason") == "no_tier_fits")
         live = {
             side: sum(unit.strength for unit in runner.world.units if unit.side == side)
             for side in ("BLUE", "RED")
@@ -666,8 +697,8 @@ class SeasonRunner:
         operator_rows = () if store is None else store.read_operator()
         entrant_rates = approval_rates(operator_rows, entrant_side)
         anchor_rates = approval_rates(operator_rows, anchor_side)
-        credit_entrant = None if store is None else credit_mean(store.read_credit(entrant_side))
-        credit_anchor = None if store is None else credit_mean(store.read_credit(anchor_side))
+        credit_entrant = credit_mean(credit_text)
+        credit_anchor = credit_mean(anchor_credit_text)
         self._charge += cost
         return EngagementRow(
             match_id=match_id,
@@ -690,9 +721,14 @@ class SeasonRunner:
             entrant_moe=entrant_values,
             anchor_moe=anchor_values,
             order_validity=order_validity,
+            anchor_order_validity=anchor_order_validity,
             cost_usd_micro=cost,
             over_cap_actual=over_cap,
             max_prompt_tokens=max_prompt,
+            entrant_decisions=entrant_decisions,
+            entrant_fallback_decisions=entrant_fallback,
+            entrant_model_calls=model_calls,
+            entrant_no_tier_fits=no_tier_fits,
             ontology_hash=str(_manifest_hash(runner)),
             approval_enabled=bool(approval_block.get("enabled", False)),
             entrant_reject_rate=entrant_rates[0],
@@ -858,9 +894,16 @@ def load_rows(path: Path | str) -> tuple[EngagementRow, ...]:
                 entrant_moe=_moe_values(raw.get("entrant_moe", {})),
                 anchor_moe=_moe_values(raw.get("anchor_moe", {})),
                 order_validity=float(raw.get("order_validity", 0.0)),
+                anchor_order_validity=float(
+                    raw.get("anchor_order_validity", raw.get("order_validity", 0.0))
+                ),
                 cost_usd_micro=int(raw.get("cost_usd_micro", 0)),
                 over_cap_actual=int(raw.get("over_cap_actual", 0)),
                 max_prompt_tokens=int(raw.get("max_prompt_tokens", 0)),
+                entrant_decisions=int(raw.get("entrant_decisions", 0)),
+                entrant_fallback_decisions=int(raw.get("entrant_fallback_decisions", 0)),
+                entrant_model_calls=int(raw.get("entrant_model_calls", 0)),
+                entrant_no_tier_fits=int(raw.get("entrant_no_tier_fits", 0)),
                 ontology_hash=str(raw.get("ontology_hash", "")),
                 approval_enabled=bool(raw.get("approval_enabled", False)),
                 entrant_reject_rate=_float_or_none(raw.get("entrant_reject_rate")),
@@ -978,18 +1021,56 @@ def entrant_accounting(
     return order_validity, cost, over_cap, max_prompt
 
 
-def credit_mean(text: str) -> int | None:
-    """`credit.{SIDE}.jsonl` 본문 → `eval_eligible` 행만의 평균(‰). 빈 표본은 `None`이다.
-
-    `harness/credit.py`의 `DecisionRecord.eval_eligible`와 같은 기준이다 — 워밍업
-    (`tick < WARMUP_TICKS`)과 절단(`truncated_short`/`truncated_long`) 행은 뺀다(#28).
-    """
-    values: list[int] = []
+def _credit_rows(text: str) -> list[Mapping[str, Any]]:
+    rows: list[Mapping[str, Any]] = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
         row = json.loads(stripped)
+        if isinstance(row, Mapping):
+            rows.append(row)
+    return rows
+
+
+def fallback_decision_keys(text: str) -> frozenset[tuple[str, int]]:
+    """`credit.{SIDE}.jsonl` → 폴백 결정의 `(side, decision_seq)` 키(#19).
+
+    이 키로 명령 로그의 `decision_side`·`decision_seq`와 이어 폴백 명령을 가린다.
+    """
+    keys: set[tuple[str, int]] = set()
+    for row in _credit_rows(text):
+        seq = row.get("decision_seq")
+        side = row.get("side")
+        if bool(row.get("fallback")) and isinstance(side, str) and isinstance(seq, int):
+            keys.add((side, seq))
+    return frozenset(keys)
+
+
+def without_fallback_orders(
+    orders: Sequence[Mapping[str, Any]], keys: frozenset[tuple[str, int]]
+) -> tuple[Mapping[str, Any], ...]:
+    """폴백 결정이 낸 명령을 뺀 명령 로그(#19) — `order_validity`의 분자·분모에서 뺀다(§4.11)."""
+    return tuple(
+        row for row in orders if (row.get("decision_side"), row.get("decision_seq")) not in keys
+    )
+
+
+def decision_counts(text: str) -> tuple[int, int]:
+    """`credit.{SIDE}.jsonl` 본문 → (결정 수, 폴백 결정 수). G-12의 입력(#19)."""
+    rows = _credit_rows(text)
+    return len(rows), sum(1 for row in rows if bool(row.get("fallback")))
+
+
+def credit_mean(text: str) -> int | None:
+    """`credit.{SIDE}.jsonl` 본문 → `eval_eligible` 행만의 평균(‰). 빈 표본은 `None`이다.
+
+    `harness/credit.py`의 `DecisionRecord.eval_eligible`와 같은 기준이다 — 워밍업
+    (`tick < WARMUP_TICKS`)과 절단(`truncated_short`/`truncated_long`) 행은 뺀다(#28).
+    폴백 결정도 뺀다 — 하네스 안전망이 낸 결정은 후보의 것이 아니다(§4.11, #19).
+    """
+    values: list[int] = []
+    for row in _credit_rows(text):
         value = row.get("credit_milli")
         tick = row.get("tick")
         if (
@@ -998,6 +1079,7 @@ def credit_mean(text: str) -> int | None:
             or tick < WARMUP_TICKS
             or bool(row.get("truncated_short"))
             or bool(row.get("truncated_long"))
+            or bool(row.get("fallback"))
         ):
             continue
         values.append(value)
