@@ -7269,6 +7269,7 @@ HTTP로 확인한다(§12.4).
 | `gate.py` | `[T2]` 게이트 — `CG_ALLOW_REAL=1` + `CG_MAX_USD`, 스위트 예산 | 모델 호출 |
 | `pilot.py` | 스크립트 인간 대역(`submit_human_order` 경로, H-1~H-6) | 실사람 대체 주장 |
 | `report.py` | `evals/report.json`(기계)·`evals/report.md`(사람) | 서버 의존 |
+| `opeval/reflector.py` | 진영별 투영 → 실패 분류 17종 → 상한 강제 개선 제안(§10 설계, P4-7) | 번들 직접 수정(제안만)·서버 의존 |
 
 규칙:
 

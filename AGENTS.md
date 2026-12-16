@@ -99,6 +99,7 @@ projects/commandgrid/
 │   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py,
 │   │                         map_api.py, static.py, replay_app.py
 │   ├── evals/              ← matrix.py runner.py metrics.py gate.py pilot.py report.py
+│   │                         opeval/reflector.py (진영별 투영 → 실패 분류 → 상한 강제 제안, P4-7)
 │   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay, report, eval run/compare)
 ├── web/                    ← TypeScript + Canvas 2D (Vite 빌드 → web/dist)
 │   ├── index.html · package.json · tsconfig.json · vite.config.ts
