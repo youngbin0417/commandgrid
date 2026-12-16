@@ -638,28 +638,22 @@ class SeasonRunner:
             "RED": () if store is None else store.read_coa("RED"),
         }
         routing_rows = () if store is None else store.read_routing()
-        order_rows = () if store is None else store.read_orders()
         credit_text = "" if store is None else store.read_credit(entrant_side)
         anchor_credit_text = "" if store is None else store.read_credit(anchor_side)
-        #: 폴백 결정이 낸 명령은 `order_validity`의 분자·분모에서 뺀다(§4.11, 모의 성공 금지).
-        fallback_keys = fallback_decision_keys(credit_text) | fallback_decision_keys(
-            anchor_credit_text
+        #: 폴백 명령은 runner가 `order_validity` 계상에서 뺐다(§4.11) — 진영별 값만 읽는다(#28).
+        validity_by_side = metrics.get("order_validity_by_side", {})
+        order_validity = float(
+            validity_by_side.get(entrant_side, metrics.get("order_validity", 0.0))
         )
-        counted_orders = without_fallback_orders(order_rows, fallback_keys)
-        order_validity, cost, over_cap, max_prompt = entrant_accounting(
+        anchor_order_validity = float(
+            validity_by_side.get(anchor_side, metrics.get("order_validity", 0.0))
+        )
+        cost, over_cap, max_prompt = entrant_accounting(
             metrics=metrics,
-            orders=counted_orders,
             routing_rows=routing_rows,
             entrant_side=entrant_side,
             prompt_cap_tokens=self.spec.prompt_cap_tokens,
         )
-        anchor_order_validity = entrant_accounting(
-            metrics=metrics,
-            orders=counted_orders,
-            routing_rows=routing_rows,
-            entrant_side=anchor_side,
-            prompt_cap_tokens=self.spec.prompt_cap_tokens,
-        )[0]
         entrant_routing = tuple(row for row in routing_rows if row.get("side") == entrant_side)
         entrant_decisions, entrant_fallback = decision_counts(credit_text)
         model_calls = sum(1 for row in entrant_routing if row.get("chosen_tier") != "none")
@@ -977,37 +971,20 @@ def _estimated_tokens(row: Mapping[str, Any]) -> int:
 def entrant_accounting(
     *,
     metrics: Mapping[str, Any],
-    orders: Sequence[Mapping[str, Any]],
     routing_rows: Sequence[Mapping[str, Any]],
     entrant_side: Side,
     prompt_cap_tokens: int,
-) -> tuple[float, int, int, int]:
-    """게이트 계상 4종을 후보 진영 값으로만 계산한다(#28).
+) -> tuple[int, int, int]:
+    """게이트 계상 중 비용·프롬프트 초과를 후보 진영 값으로만 계산한다(#28).
 
-    반환은 `(order_validity, cost_usd_micro, over_cap_actual, max_prompt_tokens)`다.
-    `metrics.order_validity`과 `metrics.llm` 비용은 두 진영 합산이라 앵커 숫자가 섞인다 —
-    명령 로그는 `order.side`(없으면 `decision_side`), 라우팅 로그는 `side`로 후보만 고른다.
+    반환은 `(cost_usd_micro, over_cap_actual, max_prompt_tokens)`다. 유효율은 runner가
+    진영별로 이미 계상한다(`metrics.order_validity_by_side`). 비용은 `metrics.llm[side]`,
+    초과·최대 토큰은 라우팅 로그의 `side`로 후보만 고른다.
     """
     llm = metrics.get("llm")
     side_llm = llm.get(entrant_side) if isinstance(llm, Mapping) else None
     block: Mapping[str, Any] = side_llm if isinstance(side_llm, Mapping) else {}
     cost = int(block.get("cost_usd_micro", 0) or 0)
-    dropped = int(block.get("orders_dropped", 0) or 0)
-    accepted = 0
-    rejected = 0
-    for row in orders:
-        order = row.get("order")
-        order_block = order if isinstance(order, Mapping) else {}
-        side = order_block.get("side", row.get("decision_side"))
-        if side != entrant_side:
-            continue
-        status = row.get("status")
-        if status == "ACCEPT":
-            accepted += 1
-        elif status == "REJECT":
-            rejected += 1
-    issued = accepted + rejected + max(0, dropped)
-    order_validity = round(accepted / issued, 4) if issued else 1.0
     own_routing = [row for row in routing_rows if row.get("side") == entrant_side]
     over_cap = sum(
         1
@@ -1018,7 +995,7 @@ def entrant_accounting(
         (_estimated_tokens(row) for row in own_routing),
         default=0,
     )
-    return order_validity, cost, over_cap, max_prompt
+    return cost, over_cap, max_prompt
 
 
 def _credit_rows(text: str) -> list[Mapping[str, Any]]:
@@ -1031,29 +1008,6 @@ def _credit_rows(text: str) -> list[Mapping[str, Any]]:
         if isinstance(row, Mapping):
             rows.append(row)
     return rows
-
-
-def fallback_decision_keys(text: str) -> frozenset[tuple[str, int]]:
-    """`credit.{SIDE}.jsonl` → 폴백 결정의 `(side, decision_seq)` 키(#19).
-
-    이 키로 명령 로그의 `decision_side`·`decision_seq`와 이어 폴백 명령을 가린다.
-    """
-    keys: set[tuple[str, int]] = set()
-    for row in _credit_rows(text):
-        seq = row.get("decision_seq")
-        side = row.get("side")
-        if bool(row.get("fallback")) and isinstance(side, str) and isinstance(seq, int):
-            keys.add((side, seq))
-    return frozenset(keys)
-
-
-def without_fallback_orders(
-    orders: Sequence[Mapping[str, Any]], keys: frozenset[tuple[str, int]]
-) -> tuple[Mapping[str, Any], ...]:
-    """폴백 결정이 낸 명령을 뺀 명령 로그(#19) — `order_validity`의 분자·분모에서 뺀다(§4.11)."""
-    return tuple(
-        row for row in orders if (row.get("decision_side"), row.get("decision_seq")) not in keys
-    )
 
 
 def decision_counts(text: str) -> tuple[int, int]:

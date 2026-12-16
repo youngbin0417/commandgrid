@@ -31,9 +31,7 @@ from commandgrid.evals.opeval.season import (
     credit_mean,
     decision_counts,
     entrant_accounting,
-    fallback_decision_keys,
     load_rows,
-    without_fallback_orders,
     write_result,
 )
 from commandgrid.evals.opeval.table import build_table, write_moe, write_table
@@ -361,19 +359,14 @@ def _accounting_row(
 
 
 def test_entrant_accounting_ignores_the_anchor() -> None:
-    """앵커의 무효 명령·고비용·초과 프롬프트가 후보 G-3·G-4·G-8을 오염하지 않는다(#28)."""
+    """앵커의 고비용·초과 프롬프트가 후보 G-3·G-4·G-8을 오염하지 않는다(#28)."""
     metrics = {
-        "order_validity": 0.3571,
+        "order_validity_by_side": {"BLUE": 1.0, "RED": 0.1},
         "llm": {
             "BLUE": {"cost_usd_micro": 120, "orders_dropped": 0},
             "RED": {"cost_usd_micro": 900, "orders_dropped": 3},
         },
     }
-    orders = [
-        *({"status": "ACCEPT", "order": {"side": "BLUE"}} for _ in range(4)),
-        {"status": "ACCEPT", "order": {"side": "RED"}},
-        *({"status": "REJECT", "order": {"side": "RED"}} for _ in range(9)),
-    ]
     routing_rows = [
         {
             "side": "BLUE",
@@ -396,15 +389,14 @@ def test_entrant_accounting_ignores_the_anchor() -> None:
             "prompt_budget": {"estimated_tokens": 4500},
         },
     ]
-    validity, cost, over_cap, max_prompt = entrant_accounting(
+    cost, over_cap, max_prompt = entrant_accounting(
         metrics=metrics,
-        orders=orders,
         routing_rows=routing_rows,
         entrant_side="BLUE",
         prompt_cap_tokens=2200,
     )
-    assert (validity, cost, over_cap, max_prompt) == (1.0, 120, 0, 2100)
-    row = _accounting_row(validity, cost, over_cap, max_prompt)
+    assert (cost, over_cap, max_prompt) == (120, 0, 2100)
+    row = _accounting_row(metrics["order_validity_by_side"]["BLUE"], cost, over_cap, max_prompt)
     assert g3_validity([row]).status == "pass"
     assert g4_cost([row], 120).status == "pass"
     assert g8_prompt_cap([row]).status == "pass"
@@ -413,17 +405,12 @@ def test_entrant_accounting_ignores_the_anchor() -> None:
 def test_entrant_accounting_does_not_mask_a_bad_entrant() -> None:
     """반대로 앵커가 깨끗해도 후보의 무효 명령·초과 프롬프트는 그대로 드러난다(#28)."""
     metrics = {
-        "order_validity": 0.75,
+        "order_validity_by_side": {"BLUE": 0.5, "RED": 1.0},
         "llm": {
             "BLUE": {"cost_usd_micro": 500, "orders_dropped": 0},
             "RED": {"cost_usd_micro": 10, "orders_dropped": 0},
         },
     }
-    orders = [
-        {"status": "ACCEPT", "order": {"side": "BLUE"}},
-        {"status": "REJECT", "order": {"side": "BLUE"}},
-        *({"status": "ACCEPT", "order": {"side": "RED"}} for _ in range(4)),
-    ]
     routing_rows = [
         {
             "side": "BLUE",
@@ -436,15 +423,14 @@ def test_entrant_accounting_does_not_mask_a_bad_entrant() -> None:
             "prompt_budget": {"estimated_tokens": 900},
         },
     ]
-    validity, cost, over_cap, max_prompt = entrant_accounting(
+    cost, over_cap, max_prompt = entrant_accounting(
         metrics=metrics,
-        orders=orders,
         routing_rows=routing_rows,
         entrant_side="BLUE",
         prompt_cap_tokens=2200,
     )
-    assert (validity, cost, over_cap, max_prompt) == (0.5, 500, 1, 3000)
-    row = _accounting_row(validity, cost, over_cap, max_prompt)
+    assert (cost, over_cap, max_prompt) == (500, 1, 3000)
+    row = _accounting_row(metrics["order_validity_by_side"]["BLUE"], cost, over_cap, max_prompt)
     assert g3_validity([row]).status == "fail"
     assert g4_cost([row], 100).status == "fail"
     assert g8_prompt_cap([row]).status == "fail"
@@ -507,8 +493,8 @@ def test_credit_mean_excludes_fallback_decisions() -> None:
     assert credit_mean(json.dumps({"tick": 400, "credit_milli": 900, "fallback": True})) is None
 
 
-def test_decision_counts_and_fallback_keys() -> None:
-    """G-12의 입력 — 결정 수·폴백 결정 수와 폴백 명령을 가릴 조인 키(#19)."""
+def test_decision_counts() -> None:
+    """G-12의 입력 — 결정 수와 그중 폴백 결정 수(#19)."""
     text = "\n".join(
         json.dumps(row)
         for row in (
@@ -519,18 +505,3 @@ def test_decision_counts_and_fallback_keys() -> None:
     )
     assert decision_counts(text) == (3, 2)
     assert decision_counts("") == (0, 0)
-    assert fallback_decision_keys(text) == frozenset({("BLUE", 1), ("BLUE", 2)})
-    assert fallback_decision_keys("") == frozenset()
-
-
-def test_without_fallback_orders_drops_only_fallback_decisions() -> None:
-    """폴백 결정의 명령만 빠지고 사람·모델 명령은 남는다(#19, §4.11)."""
-    orders = [
-        {"decision_side": "BLUE", "decision_seq": 0, "status": "ACCEPT"},
-        {"decision_side": "BLUE", "decision_seq": 1, "status": "ACCEPT"},
-        {"decision_side": "RED", "decision_seq": 1, "status": "REJECT"},
-        {"decision_side": None, "decision_seq": None, "status": "ACCEPT"},
-    ]
-    keys = frozenset({("BLUE", 1), ("RED", 1)})
-    kept = without_fallback_orders(orders, keys)
-    assert [row["decision_seq"] for row in kept] == [0, None]

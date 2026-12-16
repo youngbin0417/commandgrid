@@ -149,3 +149,19 @@ def test_rerunning_same_match_id_replaces_artifacts(tmp_path: Path) -> None:
     assert store is not None
     assert len(store.read_orders()) < first_orders
     assert verify_replay(store).ok
+
+
+def test_rejected_human_order_only_lowers_its_own_side(tmp_path: Path) -> None:
+    """명령 유효율은 진영별로 갈린다(#28) — 한 진영의 거부가 다른 진영을 깎지 않는다."""
+    runner = MatchRunner(_config(tmp_path, record=False), artifacts_root=tmp_path / "runs")
+    verdict = runner.submit_human_order(
+        side="BLUE",
+        payload={"kind": "move", "unit_id": "BLU-NOPE-999", "to": {"x": 6, "y": 8}},
+    )
+    assert verdict["status"] != "ACCEPT"
+    metrics = runner.metrics()
+    by_side = metrics["orders_by_side"]
+    assert by_side["BLUE"]["rejected"] == 1
+    assert by_side["RED"]["rejected"] == 0
+    assert metrics["order_validity_by_side"]["BLUE"] == 0.0
+    assert metrics["order_validity_by_side"]["RED"] == 1.0
