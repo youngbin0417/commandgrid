@@ -501,10 +501,24 @@ def resolve_bundle(
         if ref is None:
             raise BundleError(root, [f"invalid generation name {generation!r}"])
         return load_bundle(generations_dir(root) / ref.name)
+    pointer = read_pointer(root)
     current = current_generation(root)
     if current is None:
         raise BundleError(root, ["no generation found (run opeval run or set pointer.json)"])
-    return load_bundle(generations_dir(root) / current.name)
+    bundle = load_bundle(generations_dir(root) / current.name)
+    if pointer is not None:
+        expected = pointer.get("bundle_hash")
+        if not isinstance(expected, str) or not expected:
+            raise BundleError(root, ["pointer.json is missing bundle_hash"])
+        if expected != bundle.bundle_hash:
+            raise BundleError(
+                root,
+                [
+                    f"pointer bundle_hash {expected!r} does not match {current.name} "
+                    f"bundle_hash {bundle.bundle_hash!r} — bundle changed after promotion"
+                ],
+            )
+    return bundle
 
 
 def write_pointer(

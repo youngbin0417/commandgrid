@@ -77,6 +77,27 @@ def test_verify_replay_still_matches_after_timeline_refactor(store: ArtifactStor
     assert verification.checked_hashes > 0
 
 
+@pytest.mark.parametrize("content", [None, "{}"])
+def test_verify_replay_rejects_missing_or_empty_hashes(
+    store: ArtifactStore, tmp_path: Path, content: str | None
+) -> None:
+    """해시 기록이 없거나 비어 있으면 0건 검증을 성공으로 보고하지 않는다(#33)."""
+    source = store.root
+    run_copy = tmp_path / "runs" / source.name
+    shutil.copytree(source, run_copy)
+    hashes = run_copy / "replay" / "hashes.json"
+    if content is None:
+        hashes.unlink()
+    else:
+        hashes.write_text(content, encoding="utf-8")
+
+    verification = verify_replay(ArtifactStore.from_run_path(run_copy))
+
+    assert verification.ok is False
+    assert verification.checked_hashes == 0
+    assert verification.reason == "no recorded hashes to verify"
+
+
 def test_manifest_records_the_ontology_hash_and_bake(store: ArtifactStore) -> None:
     """리플레이는 같은 카탈로그·같은 bake에서만 성립한다 — 매니페스트가 둘 다 남긴다(H-2)."""
     manifest = store.read_json("manifest.json")

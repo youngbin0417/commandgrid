@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from commandgrid.core.world import Event
 from commandgrid.scenarios import build_beachhead_scenario
 from commandgrid.server.ws import StreamSession, state_message
@@ -84,3 +86,29 @@ def test_contacts_are_fog_of_war_scoped() -> None:
     state = state_message(world, side="BLUE")
     assert all(contact["owner"] == "BLUE" for contact in state["contacts"])
     assert state["human_controlled"] == []
+
+
+@pytest.mark.parametrize("side", ["BLUE", "RED"])
+def test_fog_events_hide_the_other_side(side: str) -> None:
+    """fog 세션은 자기 진영·중립 이벤트만 받고 상대 이벤트의 섹터·요약을 받지 못한다(#31)."""
+    enemy = "RED" if side == "BLUE" else "BLUE"
+    world = build_beachhead_scenario()
+    session = StreamSession(side=side, view="fog")
+    session.pull(world)
+    events = list(world.events)
+    own = Event(event_id="evt-000001-0000", tick=1, kind="CONTACT", side=side, summary="own")
+    hostile = Event(
+        event_id="evt-000001-0001",
+        tick=1,
+        kind="ENGAGEMENT",
+        side=enemy,
+        sector=world.units[0].sector,
+        summary="artillery 12 rounds",
+        magnitude=12,
+    )
+    neutral = Event(event_id="evt-000001-0002", tick=1, kind="PHASE_CHANGED", summary="phase")
+    with_event = world.model_copy(update={"tick": 1, "events": (*events, own, hostile, neutral)})
+    messages = session.pull(with_event)
+    delivered = [m for m in messages if m["type"] == "event"]
+    assert [m["event_id"] for m in delivered] == [own.event_id, neutral.event_id]
+    assert all(m["side"] != enemy for m in delivered)
