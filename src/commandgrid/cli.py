@@ -946,7 +946,8 @@ def opeval_diagnose(
         runs_root=DEFAULT_OPEVAL_RUNS,
         out_dir=out,
         rows=load_rows(season_json),
-        candidates=apply_count if apply_count > 0 else 1,
+        # `--apply 0`은 제안만 남긴다 — 후보 세대를 만들지 않는다(문서와 같은 동작).
+        candidates=apply_count,
     )
     if as_json:
         typer.echo(json.dumps(evolution.as_dict(), ensure_ascii=False, indent=2))

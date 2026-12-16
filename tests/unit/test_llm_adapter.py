@@ -13,6 +13,7 @@ import json
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from commandgrid.agents.llm import (
     ORDER_SCHEMA_HINT,
@@ -90,7 +91,6 @@ def test_adapter_parses_orders_and_reports_usage(world: Any, openai_stub: StubOp
 def test_request_shape_is_openai_compatible(world: Any, openai_stub: StubOpenAI) -> None:
     openai_stub.queue(_orders_body())
     adapter = _adapter(openai_stub, role="COMMANDER")
-
     asyncio.run(adapter.observe(_snapshot(world, role="COMMANDER")))
 
     request = openai_stub.requests[0]
@@ -102,6 +102,38 @@ def test_request_shape_is_openai_compatible(world: Any, openai_stub: StubOpenAI)
     payload = json.loads(request["messages"][1]["content"])
     assert payload["side"] == "BLUE"
     assert "snapshot_id" not in payload
+
+
+def test_extra_body_fields_are_sent_with_the_request(world: Any, openai_stub: StubOpenAI) -> None:
+    """배포 설정이 엔드포인트 전용 필드를 더할 수 있다(D-4) — 모델이 기본으로 켜 두는
+    추론(reasoning)을 끄는 것이 그 예이고, 코드에는 그 이름이 없다."""
+    openai_stub.queue(_orders_body())
+    settings = LLMSettings(
+        model="stub-model",
+        base_url=openai_stub.url,
+        timeout_ms=2000,
+        extra_body={"thinking": {"type": "disabled"}},
+    )
+    adapter = OpenAICompatibleAdapter(
+        settings,
+        side="BLUE",
+        role="BATTALION",
+        api_key="stub-key",
+        agent_id="llm-blue-test",  # type: ignore[arg-type]
+    )
+
+    asyncio.run(adapter.observe(_snapshot(world)))
+
+    assert openai_stub.requests[0]["thinking"] == {"type": "disabled"}
+    # 계약 필드는 그대로다 — extra_body가 호출 형태를 덮지 않는다.
+    assert openai_stub.requests[0]["model"] == "stub-model"
+    assert openai_stub.requests[0]["response_format"] == {"type": "json_object"}
+
+
+def test_extra_body_cannot_override_the_contract_fields() -> None:
+    with pytest.raises(ValidationError) as caught:
+        LLMSettings(model="stub-model", extra_body={"max_tokens": 4096})
+    assert "max_tokens" in str(caught.value)
 
 
 def test_prefix_is_byte_identical_between_observations(world: Any, openai_stub: StubOpenAI) -> None:

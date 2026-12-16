@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from typing import Any, Final, Literal
 
 from openai import APITimeoutError, AsyncOpenAI
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..core.agents import AgentDescriptor, PreparedPrompt
 from ..core.ids import Side
@@ -146,6 +146,12 @@ class LLMTimeoutError(TimeoutError):
     """모델 호출이 데드라인을 넘겼다. 하네스는 이 예외를 `TIMEOUT`으로 계상한다(§3.6)."""
 
 
+#: 어댑터가 직접 정하는 요청 필드 — `extra_body`가 덮으면 호출 계약이 깨진다.
+CONTRACT_REQUEST_FIELDS: frozenset[str] = frozenset(
+    {"model", "messages", "temperature", "max_tokens", "response_format", "seed"}
+)
+
+
 class LLMSettings(BaseModel):
     """모델·엔드포인트·호출 형태. **키는 여기 없다** — 어댑터 생성자로만 받는다(N-13)."""
 
@@ -163,6 +169,20 @@ class LLMSettings(BaseModel):
     seed: int | None = None
     #: 스키마 위반 시 재요청 횟수(SPEC §6.6: 1회).
     retry_limit: int = Field(default=1, ge=0, le=2)
+    #: 엔드포인트가 받는 **추가 요청 필드**(D-4). 모델이 추론(reasoning)을 기본으로 켜 두면
+    #: 2,000 ms 데드라인을 넘기므로, 배포가 그 필드를 끌 수 있어야 한다. 계약 필드
+    #: (`model`·`messages`·`temperature`·`max_tokens`·`response_format`·`seed`)는 덮을 수 없다.
+    extra_body: Mapping[str, Any] = Field(default_factory=dict)
+
+    @field_validator("extra_body")
+    @classmethod
+    def _no_contract_fields(cls, value: Mapping[str, Any]) -> Mapping[str, Any]:
+        reserved = sorted(set(value) & CONTRACT_REQUEST_FIELDS)
+        if reserved:
+            raise ValueError(
+                f"extra_body may not override contract request fields: {', '.join(reserved)}"
+            )
+        return value
 
 
 class CallUsage(BaseModel):
@@ -564,6 +584,9 @@ class OpenAICompatibleAdapter:
             kwargs["response_format"] = {"type": "json_object"}
         if self.settings.seed is not None:
             kwargs["seed"] = self.settings.seed
+        if self.settings.extra_body:
+            # SDK는 모르는 키워드를 거부한다 — 추가 필드는 `extra_body`로만 본문에 합쳐진다.
+            kwargs["extra_body"] = dict(self.settings.extra_body)
         client = AsyncOpenAI(
             base_url=self.settings.base_url,
             api_key=self._api_key,

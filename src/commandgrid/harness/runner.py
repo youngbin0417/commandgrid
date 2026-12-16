@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -88,6 +89,8 @@ DEFAULT_DEADLINES_MS: dict[Role, int] = {"COMMANDER": 4000, "BATTALION": 1500, "
 DEFAULT_BASE_URL_ENV: str = "CG_LLM_BASE_URL"
 DEFAULT_API_KEY_ENV: str = "CG_LLM_API_KEY"
 DEFAULT_MODEL_ENV: str = "CG_LLM_MODEL"
+#: 엔드포인트에 더 보낼 요청 필드(JSON 객체). 키가 아니라 **호출 형태**다 — 값은 환경에만 있다.
+EXTRA_BODY_ENV: str = "CG_LLM_EXTRA_BODY"
 #: OpenAI SDK가 이미 읽는 이름들 — 있으면 마지막 폴백으로 쓴다.
 FALLBACK_BASE_URL_ENVS: tuple[str, ...] = ("OPENAI_BASE_URL",)
 FALLBACK_API_KEY_ENVS: tuple[str, ...] = ("OPENAI_API_KEY",)
@@ -448,7 +451,29 @@ def _llm_settings(
         structured_mode=spec.structured_mode or "json_object",
         scenario_brief=spec.scenario_brief or "",
         seed=spec.seed,
+        extra_body=_extra_body(),
     )
+
+
+def _extra_body() -> Mapping[str, Any]:
+    """`CG_LLM_EXTRA_BODY` — 엔드포인트에 더 보낼 요청 필드(JSON 객체, D-4).
+
+    모델이 추론(reasoning)을 기본으로 켜 두면 짧은 데드라인(2,000 ms)을 넘기는 일이 생긴다.
+    그럴 때 바꾸는 것은 코드가 아니라 **배포 설정**이다. 값은 환경에만 있고 로그·매니페스트에
+    남기지 않는다 — 무엇을 보냈는지는 이름만 기록한다.
+    """
+    raw = os.environ.get(EXTRA_BODY_ENV)
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise MatchConfigError(
+            f"{EXTRA_BODY_ENV} must be a JSON object of extra request fields (got invalid JSON)"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise MatchConfigError(f"{EXTRA_BODY_ENV} must be a JSON object of extra request fields")
+    return {str(key): value for key, value in parsed.items()}
 
 
 def side_env_names(side: Side, kind: str) -> str:

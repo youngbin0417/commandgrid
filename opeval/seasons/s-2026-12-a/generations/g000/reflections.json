@@ -1,0 +1,172 @@
+{
+  "bundle_id": "blue-anvil",
+  "context": {
+    "approval_policy": "A-2",
+    "bundle_id": "blue-anvil",
+    "cadence_ticks": 50,
+    "generation": 0,
+    "max_orders": 12,
+    "sections": {
+      "memory": 31,
+      "ontology": 165,
+      "playbook": 138,
+      "scenario": 55,
+      "snapshot": 890,
+      "system": 750
+    },
+    "tiers": [
+      "fast",
+      "deep"
+    ]
+  },
+  "digest": "bf8924f2979dca4e6322837f39f33b1d5c7021353141b92f930125739a9948bc",
+  "generation": 0,
+  "reflections": [
+    {
+      "detected": 2,
+      "digest": "bf8924f2979dca4e6322837f39f33b1d5c7021353141b92f930125739a9948bc",
+      "failure_classes": {
+        "air_waste": 0,
+        "approval_stale": 0,
+        "credit_negative_cluster": 0,
+        "duplicate_fire": 0,
+        "human_lock_clash": 0,
+        "idle_no_orders": 0,
+        "intent_drift": 0,
+        "msr_neglect": 0,
+        "operator_reject_repeat": 0,
+        "rationale_unverified": 0,
+        "reject_comm_severed": 0,
+        "reject_out_of_range": 1,
+        "reject_wrong_platform": 0,
+        "schema_drop": 0,
+        "tier_mismatch": 1,
+        "timeout_adapter": 0,
+        "timeout_deadline": 0
+      },
+      "learnable": [
+        "reject_out_of_range",
+        "tier_mismatch"
+      ],
+      "match_id": "m-s-2026-12-a-e07br10",
+      "operators": [
+        "M-5.range_check_first",
+        "R-1.playbook_patch",
+        "R-2.prior_recalibrate"
+      ],
+      "proposals": 3,
+      "representative": true,
+      "schema": "reflection-v1",
+      "side": "BLUE"
+    },
+    {
+      "detected": 1,
+      "digest": "2e0b46299f690399ee14cbd160eae4517b39843fc6fe7d75109a22e2a06ec2b8",
+      "failure_classes": {
+        "air_waste": 0,
+        "approval_stale": 0,
+        "credit_negative_cluster": 0,
+        "duplicate_fire": 0,
+        "human_lock_clash": 0,
+        "idle_no_orders": 0,
+        "intent_drift": 0,
+        "msr_neglect": 0,
+        "operator_reject_repeat": 0,
+        "rationale_unverified": 0,
+        "reject_comm_severed": 0,
+        "reject_out_of_range": 0,
+        "reject_wrong_platform": 0,
+        "schema_drop": 0,
+        "tier_mismatch": 1,
+        "timeout_adapter": 0,
+        "timeout_deadline": 0
+      },
+      "learnable": [
+        "tier_mismatch"
+      ],
+      "match_id": "m-s-2026-12-a-e07rr11",
+      "operators": [
+        "R-2.prior_recalibrate"
+      ],
+      "proposals": 1,
+      "representative": false,
+      "schema": "reflection-v1",
+      "side": "RED"
+    },
+    {
+      "detected": 2,
+      "digest": "a359235d94ad79c1b371c7d514e4d09a9ad4e7413561d532166c4c6fc09f6d59",
+      "failure_classes": {
+        "air_waste": 0,
+        "approval_stale": 0,
+        "credit_negative_cluster": 0,
+        "duplicate_fire": 0,
+        "human_lock_clash": 0,
+        "idle_no_orders": 0,
+        "intent_drift": 0,
+        "msr_neglect": 0,
+        "operator_reject_repeat": 0,
+        "rationale_unverified": 0,
+        "reject_comm_severed": 0,
+        "reject_out_of_range": 1,
+        "reject_wrong_platform": 0,
+        "schema_drop": 0,
+        "tier_mismatch": 1,
+        "timeout_adapter": 0,
+        "timeout_deadline": 0
+      },
+      "learnable": [
+        "reject_out_of_range",
+        "tier_mismatch"
+      ],
+      "match_id": "m-s-2026-12-a-h27br10",
+      "operators": [
+        "M-5.range_check_first",
+        "R-1.playbook_patch",
+        "R-2.prior_recalibrate"
+      ],
+      "proposals": 3,
+      "representative": false,
+      "schema": "reflection-v1",
+      "side": "BLUE"
+    },
+    {
+      "detected": 2,
+      "digest": "f559e4574524d9affe188196531ce8db522cb4b705f4f5edf9b1c27848c4b7e8",
+      "failure_classes": {
+        "air_waste": 0,
+        "approval_stale": 0,
+        "credit_negative_cluster": 0,
+        "duplicate_fire": 0,
+        "human_lock_clash": 0,
+        "idle_no_orders": 0,
+        "intent_drift": 0,
+        "msr_neglect": 0,
+        "operator_reject_repeat": 0,
+        "rationale_unverified": 0,
+        "reject_comm_severed": 0,
+        "reject_out_of_range": 1,
+        "reject_wrong_platform": 0,
+        "schema_drop": 0,
+        "tier_mismatch": 0,
+        "timeout_adapter": 1,
+        "timeout_deadline": 0
+      },
+      "learnable": [
+        "reject_out_of_range"
+      ],
+      "match_id": "m-s-2026-12-a-h27rr11",
+      "operators": [
+        "M-1.tier_add",
+        "M-5.range_check_first",
+        "R-1.playbook_patch",
+        "R-2.prior_recalibrate"
+      ],
+      "proposals": 4,
+      "representative": false,
+      "schema": "reflection-v1",
+      "side": "RED"
+    }
+  ],
+  "schema": "evolution-v1"
+}
