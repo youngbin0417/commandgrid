@@ -240,8 +240,11 @@ class DecisionRecord:
 
     @property
     def eval_eligible(self) -> bool:
-        """집계 대상인가 — 워밍업·절단 행은 뺀다(§9.3)."""
-        return not self.truncated and self.tick >= WARMUP_TICKS
+        """집계 대상인가 — 워밍업·절단·폴백 행은 뺀다(§9.3, §4.11).
+
+        폴백 결정은 하네스 안전망이 낸 것이지 후보의 결정이 아니다 — 모의 성공 금지.
+        """
+        return not self.truncated and self.tick >= WARMUP_TICKS and not self.fallback
 
     def as_dict(self) -> dict[str, Any]:
         """JSONL 한 줄 — 레코드 필드 전체. 키 순서는 `sort_keys`로 고정한다(결정론)."""

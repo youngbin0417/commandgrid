@@ -134,7 +134,9 @@ def build_table(season: SeasonResult, report: GateReport | None = None) -> dict[
                 vs_field_pp=None,
                 moe=moe,
                 order_validity=(
-                    round(sum(row.order_validity for row in anchor_rows) / len(anchor_rows), 4)
+                    round(
+                        sum(row.anchor_order_validity for row in anchor_rows) / len(anchor_rows), 4
+                    )
                     if anchor_rows
                     else None
                 ),

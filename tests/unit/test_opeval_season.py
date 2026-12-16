@@ -20,6 +20,8 @@ from commandgrid.evals.opeval.season import (
     SeasonError,
     SeasonRunner,
     SeasonSpec,
+    credit_mean,
+    decision_counts,
     load_rows,
     write_result,
 )
@@ -328,3 +330,48 @@ def test_evolve_with_zero_candidates_only_writes_proposals(tmp_path: Path) -> No
     assert evolution.candidates == ()
     after = sorted(path.name for path in (agents / "blue-anvil" / "generations").iterdir())
     assert after == before
+
+
+def _credit_line(**overrides: object) -> str:
+    row: dict[str, object] = {
+        "tick": 400,
+        "credit_milli": 100,
+        "truncated_short": False,
+        "truncated_long": False,
+        "fallback": False,
+    }
+    row.update(overrides)
+    return json.dumps(row)
+
+
+def test_credit_mean_matches_eval_eligible() -> None:
+    """게이트의 신용 평균도 워밍업·절단·폴백 행을 뺀다(#28, §9.3·§4.11)."""
+    text = "\n".join(
+        [
+            _credit_line(credit_milli=100),
+            _credit_line(credit_milli=300),
+            _credit_line(credit_milli=900, tick=10),  # 워밍업
+            _credit_line(credit_milli=900, truncated_short=True),  # 절단
+            _credit_line(credit_milli=900, fallback=True),  # 폴백
+        ]
+    )
+    assert credit_mean(text) == 200
+
+
+def test_credit_mean_is_none_without_eligible_rows() -> None:
+    assert credit_mean("") is None
+    assert credit_mean(_credit_line(fallback=True)) is None
+
+
+def test_decision_counts_counts_fallback_decisions() -> None:
+    """G-12의 입력 — 결정 수와 그중 폴백 결정 수(#19)."""
+    text = "\n".join(
+        [
+            _credit_line(),
+            _credit_line(fallback=True),
+            _credit_line(fallback=True),
+            _credit_line(tick=10, fallback=True),
+        ]
+    )
+    assert decision_counts(text) == (4, 3)
+    assert decision_counts("") == (0, 0)

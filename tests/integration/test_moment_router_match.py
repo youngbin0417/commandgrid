@@ -165,6 +165,14 @@ def test_no_tier_fits_calls_nothing_and_says_so(tmp_path: Path) -> None:
     # 부대는 멈추지 않는다 — 건너뛴 결정도 결정론 폴백으로 지휘를 잇는다(§4.11).
     assert metrics["fallback"]["decisions"] > 0
     assert metrics["fallback"]["by_reason"].get("no_tier_fits", 0) > 0
+    # 폴백 명령은 `order_validity`의 분자·분모에서 뺀다(§4.11, 모의 성공 금지) — 기록만 남는다.
+    for side in ("BLUE", "RED"):
+        block = metrics["orders_by_side"][side]
+        assert block["fallback_orders"] > 0
+        assert block["accepted"] == 0
+        assert block["issued"] == 0
+        assert block["order_validity"] == 1.0
+    assert metrics["order_validity"] == 1.0
 
 
 def test_manifest_and_metrics_carry_the_routing_contract(tmp_path: Path) -> None:
