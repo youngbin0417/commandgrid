@@ -662,3 +662,19 @@ def test_pointer_write_is_deterministic(tmp_path: Path) -> None:
     write_pointer(root, bundle=bundle, action="promote", previous=None)
     second = (root / "pointer.json").read_text(encoding="utf-8")
     assert json.loads(first)["history"] == json.loads(second)["history"][-1:]
+
+
+def test_promote_refuses_a_candidate_that_starves_the_router(tmp_path: Path) -> None:
+    """유효 여유를 남기지 않는 후보는 승격하지 않는다(#20, 설계 §13.1 O-2)."""
+    bundle_dir = copy_bundle(tmp_path)
+    candidate = _candidate(bundle_dir)
+    manifest = (candidate / "bundle.toml").read_text(encoding="utf-8")
+    (candidate / "bundle.toml").write_text(
+        manifest.replace(
+            "prior_p95_ms = { deep = 900, fast = 300 }", "prior_p95_ms = { fast = 1797 }"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ArchiveError, match="prior_margin"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", _evidence(candidate))
+    assert read_pointer(tmp_path / "agents" / "blue-anvil") is None

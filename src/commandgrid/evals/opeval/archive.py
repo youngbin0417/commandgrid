@@ -28,6 +28,7 @@ from .bundle import (
     load_bundle,
     parse_generation,
     read_pointer,
+    routing_margin_problems,
     write_pointer,
 )
 
@@ -258,6 +259,9 @@ def promote(
             f"evidence is for bundle_hash {report.bundle_hash!r}, but {candidate} is "
             f"{bundle.bundle_hash!r} — the candidate was rebuilt after the gate ran"
         )
+    starved = routing_margin_problems(bundle.manifest)
+    if starved:
+        raise ArchiveError(f"refusing to promote {candidate}: " + "; ".join(starved))
     if report.provider_mode != "real" and not allow_non_real:
         raise ArchiveError(
             f"refusing to promote {candidate}: gate ran in provider_mode "

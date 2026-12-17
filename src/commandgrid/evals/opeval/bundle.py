@@ -153,7 +153,8 @@ class RoutingBlock(BaseModel):
     policy: Literal["deadline_first", "fixed"] = "deadline_first"
     fixed_tier: Literal["fast", "deep"] = "fast"
     safety_ms: int = Field(default=250, ge=0, le=5_000)
-    min_margin_ms: int = Field(default=150, ge=-5_000, le=5_000)
+    #: 음수 여유는 굶는 티어를 통과시킨다 — 유효 여유만 허용한다(#20).
+    min_margin_ms: int = Field(default=150, ge=0, le=5_000)
     deep_min_urgency: int = Field(default=3, ge=0, le=50)
     escalate_after_timeouts: int = Field(default=2, ge=1, le=10)
     prior_p95_ms: dict[str, int] = Field(default_factory=dict)
@@ -589,6 +590,7 @@ def bundle_context(bundle: Bundle) -> BundleContext:
         ),
         deep_urgency=manifest.routing.deep_min_urgency,
         min_margin_ms=manifest.routing.min_margin_ms,
+        safety_ms=manifest.routing.safety_ms,
         max_orders=seat.max_orders,
         approval_policy=manifest.approval.policy,
         approval_timeout_ticks=manifest.approval.timeout_ticks,
@@ -687,6 +689,56 @@ class ProposalRejected(ValueError):
     """제안이 이 세대에 적용될 수 없다 — 이유를 남기고 다음 제안으로 간다."""
 
 
+#: 여유를 좌우하는 라우팅 필드 — 이 값을 건드리는 패치만 유효 여유를 다시 본다(#20).
+MARGIN_ROUTING_FIELDS: Final[frozenset[str]] = frozenset(
+    {"prior_p95_ms", "safety_ms", "min_margin_ms"}
+)
+
+
+def routing_margin_problems(manifest: BundleManifest) -> tuple[str, ...]:
+    """번들이 **명시한** 지연 사전이 유효 여유를 남기는지 본다(#20, 설계 §13.1 O-2).
+
+    라우터 여유는 `deadline_ms - prior_p95_ms - safety_ms`이고, 이 값이 `min_margin_ms` 미만이면
+    그 티어는 후보에서 빠진다(§8.2) — 그러면 그 세대는 모델을 한 번도 못 부른다. 명시하지 않은
+    티어는 하네스의 보수적 비율이 쓰이는 하네스 정책이므로 여기서 보지 않는다.
+    """
+    seat = manifest.seat_spec
+    routing = manifest.routing
+    problems: list[str] = []
+    for tier, prior in sorted(routing.prior_p95_ms.items()):
+        margin = seat.deadline_ms - prior - routing.safety_ms
+        if margin < routing.min_margin_ms:
+            problems.append(
+                f"prior_margin: prior_p95_ms.{tier} = {prior} leaves {margin} ms of margin "
+                f"(deadline_ms {seat.deadline_ms} - prior - safety_ms {routing.safety_ms}), "
+                f"below min_margin_ms {routing.min_margin_ms} — the router would starve {tier}"
+            )
+    return tuple(problems)
+
+
+def _reject_if_starved(
+    manifest: BundleManifest,
+    seat_updates: Mapping[str, Any],
+    routing_updates: Mapping[str, Any],
+) -> None:
+    """패치를 적용한 번들이 유효 여유를 남기지 않으면 그 패치를 거부한다(#20)."""
+    try:
+        routing = RoutingBlock.model_validate(
+            {**manifest.routing.model_dump(), **dict(routing_updates)}
+        )
+    except ValueError as exc:
+        raise ProposalRejected(f"routing patch out of range: {exc}") from exc
+    prospective = manifest.model_copy(
+        update={
+            "seat": (manifest.seat_spec.model_copy(update=dict(seat_updates)),),
+            "routing": routing,
+        }
+    )
+    problems = routing_margin_problems(prospective)
+    if problems:
+        raise ProposalRejected(problems[0])
+
+
 def apply_proposals(
     parent: Bundle,
     proposals: Iterable[Mapping[str, Any]],
@@ -746,12 +798,18 @@ def apply_proposals(
             elif section == "adapter":
                 fast_output = int(patch.get("value", 0))
             elif section == "routing":
-                routing_updates.update(_routing_patch(patch))
+                updates = _routing_patch(patch)
+                if MARGIN_ROUTING_FIELDS & set(updates):
+                    _reject_if_starved(manifest, seat_updates, {**routing_updates, **updates})
+                routing_updates.update(updates)
             elif section == "seat":
                 field = str(patch.get("key", ""))
                 if field not in SeatBlock.model_fields:
                     raise ProposalRejected(f"seat field {field!r} does not exist in bundle.toml")
-                seat_updates[field] = int(patch.get("value", 0))
+                value = int(patch.get("value", 0))
+                if field == "deadline_ms":
+                    _reject_if_starved(manifest, {**seat_updates, field: value}, routing_updates)
+                seat_updates[field] = value
             elif section == "approval":
                 approval_updates.update(_approval_patch(patch))
             elif section == "prompt":

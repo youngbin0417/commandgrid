@@ -97,7 +97,8 @@ class RoutingSpec(BaseModel):
     #: `policy = "fixed"`일 때 고정할 티어 — `fixed:<tier>` 대조군(§13 P4-4).
     fixed_tier: Tier = "fast"
     safety_ms: int = Field(default=250, ge=0, le=5_000)
-    min_margin_ms: int = Field(default=150, ge=-5_000, le=5_000)
+    #: 음수 여유는 굶는 티어를 통과시킨다 — 유효 여유만 허용한다(#20).
+    min_margin_ms: int = Field(default=150, ge=0, le=5_000)
     deep_min_urgency: int = Field(default=3, ge=0, le=50)
     escalate_after_timeouts: int = Field(default=2, ge=1, le=10)
     #: 지연 사전 동결값(ms). 비우면 데드라인 비율(60%/95%)로 보수적으로 잡는다.
