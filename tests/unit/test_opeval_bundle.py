@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from commandgrid.evals.opeval.bundle import (
     load_bundle,
     parse_generation,
     resolve_bundle,
+    routing_margin_problems,
     side_spec,
     validate_bundle,
     write_bundle,
@@ -371,3 +373,63 @@ def test_apply_proposals_rejects_unknown_keys_and_duplicates(tmp_path: Path) -> 
 
 def test_bundle_schema_name_is_stable() -> None:
     assert BUNDLE_SCHEMA == "bundle-v1"
+
+
+def test_routing_margin_problems_flags_a_starved_prior() -> None:
+    """명시한 지연 사전이 유효 여유를 남기지 않으면 문제가 된다(#20)."""
+    clean = load_bundle(BLUE)
+    assert routing_margin_problems(clean.manifest) == ()
+    starved = load_bundle(Path("opeval/agents/blue-anvil/generations/g001-cand-2"))
+    problems = routing_margin_problems(starved.manifest)
+    assert len(problems) == 1 and "prior_margin" in problems[0]
+
+
+def test_apply_proposals_rejects_patches_that_starve_the_router(tmp_path: Path) -> None:
+    """후보 세대가 라우터를 굶기게 만드는 패치는 거부한다(#20)."""
+    parent = load_bundle(copy_bundle(tmp_path))
+    proposals = [
+        {
+            "proposal_id": "p-0001",
+            "patch": {
+                "target": "bundle.toml",
+                "section": "routing",
+                "op": "set",
+                "key": "prior_p95_ms.fast",
+                "value": 1_900,
+            },
+        },
+        {
+            "proposal_id": "p-0002",
+            "patch": {
+                "target": "bundle.toml",
+                "section": "routing",
+                "op": "shift",
+                "key": "min_margin_ms",
+                "value": -100,
+            },
+        },
+        {
+            "proposal_id": "p-0003",
+            "patch": {
+                "target": "bundle.toml",
+                "section": "routing",
+                "op": "set",
+                "key": "prior_p95_ms.fast",
+                "value": 1_000,
+            },
+        },
+    ]
+    build = apply_proposals(parent, proposals)
+    rejected = dict(build.rejected)
+    assert "prior_margin" in rejected["p-0001"]
+    assert "min_margin_ms" in rejected["p-0002"]
+    assert "p-0003" in build.applied
+    assert build.bundle.manifest.routing.prior_p95_ms == {"fast": 1_000}
+
+
+def test_bundle_schema_rejects_a_negative_min_margin() -> None:
+    """음수 여유는 굶는 티어를 통과시킨다 — 스키마가 막는다(#20)."""
+    data = tomllib.loads((BLUE / "bundle.toml").read_text(encoding="utf-8"))
+    data["routing"]["min_margin_ms"] = -100
+    with pytest.raises(ValueError, match="min_margin_ms"):
+        BundleManifest.model_validate(data)

@@ -1107,6 +1107,8 @@ class BundleContext:
     max_output_tokens: int = 800
     deep_urgency: int = 3
     min_margin_ms: int = 400
+    #: 라우터 안전 마진(ms) — R-2 재보정의 상한을 정한다(#20).
+    safety_ms: int = 250
     max_orders: int = 8
     approval_policy: ApprovalPolicy = "A-2"
     approval_timeout_ticks: int = 60
@@ -1553,7 +1555,12 @@ def _op_r1(ticket: _Ticket) -> dict[str, Any] | None:
 
 
 def _op_r2(ticket: _Ticket) -> dict[str, Any] | None:
-    """R-2 `prior_recalibrate` — 실측 p95로 지연 사전 대체(세대 시작 1회, 값 1개)."""
+    """R-2 `prior_recalibrate` — 실측 p95로 지연 사전 대체(세대 시작 1회, 값 1개).
+
+    실측 p95를 그대로 쓰면 라우터가 다음 세대에서 티어를 전부 탈락시킬 수 있다 — 여유
+    (`deadline_ms - prior - safety_ms`)가 `min_margin_ms`보다 작으면 `no_tier_fits`로 모델을
+    한 번도 못 부른다(#20, 설계 §13.1 O-2). 그래서 **여유를 남기는 상한**으로 자른다.
+    """
     context = ticket.context
     if context.prior_recalibrated:
         return None
@@ -1565,8 +1572,10 @@ def _op_r2(ticket: _Ticket) -> dict[str, Any] | None:
     if not fast:
         return None
     measured = percentile_int(fast, 95)
+    cap = context.seat_deadline_ms - context.safety_ms - context.min_margin_ms
+    after = min(measured, cap)
     before = context.prior_p95_ms.get("fast", 0)
-    if measured <= 0 or measured == before:
+    if after <= 0 or after == before:
         return None
     return _proposal(
         ticket,
@@ -1575,9 +1584,15 @@ def _op_r2(ticket: _Ticket) -> dict[str, Any] | None:
             "section": "routing",
             "op": "set",
             "key": "prior_p95_ms.fast",
-            "value": measured,
+            "value": after,
         },
-        caps_check={"before": before, "after": measured, "values_changed": 1},
+        caps_check={
+            "before": before,
+            "after": after,
+            "measured": measured,
+            "cap": cap,
+            "values_changed": 1,
+        },
         expected=_expected(ticket, "deadline_margin_ms", "up"),
     )
 

@@ -856,3 +856,23 @@ def test_proposal_jsonl_is_sorted_json() -> None:
     assert text.endswith("\n")
     first = text.splitlines()[0]
     assert first.startswith("{") and '"proposal_id"' in first
+
+
+def test_r2_caps_the_prior_at_the_feasible_margin() -> None:
+    """측정 p95가 데드라인을 넘으면 여유를 남기는 상한으로 자른다(#20, 설계 §13.1 O-2)."""
+    sample = trace(
+        credit_rows=[credit(seq) for seq in range(8)],
+        routing_rows=[routing(seq, latency=1_900, prior=300) for seq in range(8)],
+    )
+    context = BundleContext(
+        prior_p95_ms={"fast": 300},
+        seat_deadline_ms=2_000,
+        safety_ms=250,
+        min_margin_ms=150,
+    )
+    proposals = propose(sample, diagnose(sample), context)
+    r2 = next(row for row in proposals if str(row["operator"]).startswith("R-2"))
+    value = r2["patch"]["value"]
+    assert value == 2_000 - 250 - 150
+    assert context.seat_deadline_ms - value - context.safety_ms >= context.min_margin_ms
+    assert r2["caps_check"]["measured"] == 1_900
