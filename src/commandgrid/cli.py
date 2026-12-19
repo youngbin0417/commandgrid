@@ -1006,7 +1006,7 @@ def opeval_gate(
     max_usd: Annotated[float | None, typer.Option("--max-usd")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """후보 세대를 시즌에 넣어 G-1~G-11로 판정하고 `gate.json`을 쓴다(머지·승격은 사람 몫)."""
+    """후보 세대를 시즌에 넣어 G-1~G-13으로 판정하고 `gate.json`을 쓴다(머지·승격은 사람 몫)."""
     from .evals.opeval import archive
     from .evals.opeval.bundle import BundleError
     from .evals.opeval.gate import early_elimination, evaluate
