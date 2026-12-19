@@ -301,6 +301,9 @@ class EngagementRow:
     anchor_modify_rate: float | None
     entrant_credit_mean_milli: int | None
     anchor_credit_mean_milli: int | None
+    #: 교전이 붙은 앵커·후보 번들의 지문 — 라벨만으로는 어떤 바이트와 붙었는지 알 수 없다(#30).
+    anchor_bundle_hash: str = ""
+    entrant_bundle_hash: str = ""
 
     @property
     def entrant_success(self) -> bool:
@@ -353,6 +356,8 @@ class EngagementRow:
             "anchor_modify_rate": self.anchor_modify_rate,
             "entrant_credit_mean_milli": self.entrant_credit_mean_milli,
             "anchor_credit_mean_milli": self.anchor_credit_mean_milli,
+            "anchor_bundle_hash": self.anchor_bundle_hash,
+            "entrant_bundle_hash": self.entrant_bundle_hash,
         }
 
 
@@ -440,6 +445,8 @@ class SeasonResult:
     truncated: bool
     stopped_reason: str | None = None
     budget: Mapping[str, Any] = field(default_factory=dict)
+    #: 시즌 시작 시점의 앵커 지문 핀 — 라벨 → `bundle_hash`(#30, C-8 동결).
+    anchor_pins: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def last(self) -> RungResult:
@@ -456,6 +463,7 @@ class SeasonResult:
             "truncated": self.truncated,
             "stopped_reason": self.stopped_reason,
             "budget": dict(sorted(self.budget.items())),
+            "anchor_pins": dict(sorted(self.anchor_pins.items())),
         }
 
 
@@ -517,6 +525,8 @@ class SeasonRunner:
         self._charge = 0
         #: 직전 짝(두 교전)의 비용 — 다음 교전을 시작해도 되는가의 투영값(§6.3).
         self._last_pair_cost = 0
+        #: 시즌 시작 시점의 앵커 지문 핀 — 라벨 → `bundle_hash`(#30).
+        self._anchor_pins: dict[str, str] = {}
 
     # ---------- 준비 ----------
 
@@ -527,6 +537,18 @@ class SeasonRunner:
             else Path("opeval/scenarios") / self.spec.scenario / "moe.toml"
         )
         return load_moe_config(path)
+
+    def anchor_pins(self) -> dict[str, str]:
+        """시즌 시작 시점의 앵커 지문 핀 — 앵커 라벨 → `bundle_hash`(#30, C-8).
+
+        앵커는 라벨이 아니라 **바이트**로 동결돼야 한다. 한 번 계산한 핀은 다시 계산하지 않는다 —
+        시즌 도중 앵커 번들 파일이 바뀌어도 이 핀이 그 시즌의 기준선이다.
+        """
+        if not self._anchor_pins:
+            self._anchor_pins = {
+                anchor.label: self.bundle(anchor.bundle).bundle_hash for anchor in self.spec.anchors
+            }
+        return dict(self._anchor_pins)
 
     def bundle(self, bundle_id: str) -> Bundle:
         if bundle_id not in self._bundles:
@@ -595,6 +617,26 @@ class SeasonRunner:
             budget=self.spec.budget_spec(),
         )
 
+    def _assert_anchor_pinned(self, anchor: Participant) -> Bundle:
+        """교전이 **시즌 핀과 같은 앵커 바이트**와 붙는지 확인한다(#30, C-8).
+
+        핀에 없는 앵커나 핀과 다른 해시의 앵커는 교전을 기록하지 않고 멈춘다 — 기준선이 조용히
+        이동한 채로 승격 판정이 만들어지지 않게 한다.
+        """
+        pinned = self.anchor_pins().get(anchor.label)
+        if pinned is None:
+            raise SeasonError(
+                f"anchor {anchor.label!r} is not pinned for season {self.spec.id!r} — every "
+                "engagement must be judged against a frozen anchor (C-8)"
+            )
+        bundle = self.bundle(anchor.bundle)
+        if bundle.bundle_hash != pinned:
+            raise SeasonError(
+                f"anchor {anchor.label!r} changed mid-season: pinned bundle_hash {pinned!r} != "
+                f"{bundle.bundle_hash!r} — promotion is judged against a frozen anchor (C-8)"
+            )
+        return bundle
+
     def run_match(self, *, seed: int, seed_set: SeedSet, rung: int, tag: str) -> EngagementRow:
         """짝 하나를 돌린다 — 참가자를 BLUE에 앉히고, `swap`이면 RED에도 앉힌다.
 
@@ -656,6 +698,7 @@ class SeasonRunner:
     ) -> EngagementRow:
         """교전 하나를 끝까지 돌리고 MOE·계상을 뽑는다."""
         chosen = anchor or self.spec.anchors[0]
+        anchor_bundle = self._assert_anchor_pinned(chosen)
         config = self.config_for(
             match_id=match_id,
             seed=seed,
@@ -775,6 +818,8 @@ class SeasonRunner:
             anchor_modify_rate=anchor_rates[1],
             entrant_credit_mean_milli=credit_entrant,
             anchor_credit_mean_milli=credit_anchor,
+            anchor_bundle_hash=anchor_bundle.bundle_hash,
+            entrant_bundle_hash=entrant.bundle_hash,
         )
 
     # ---------- 한 rung ----------
@@ -816,6 +861,7 @@ class SeasonRunner:
     ) -> SeasonResult:
         """사다리 전체. `early_stop`이 이유를 돌려주면 거기서 멈춘다(조기 탈락)."""
         self.load(candidate=candidate)
+        pins = self.anchor_pins()
         if self.spec.provider_mode == "real":
             # 실측은 플래그와 상한이 둘 다 있어야 시작한다(AGENTS §6.5).
             decision = self.gate.evaluate(needs_real=True)
@@ -863,6 +909,7 @@ class SeasonRunner:
                 "spent_usd": summary.spent_usd,
                 "stopped_early": summary.stopped_early,
             },
+            anchor_pins=pins,
         )
 
 
@@ -958,6 +1005,8 @@ def load_rows(path: Path | str) -> tuple[EngagementRow, ...]:
                     if isinstance(raw.get("anchor_credit_mean_milli"), int)
                     else None
                 ),
+                anchor_bundle_hash=str(raw.get("anchor_bundle_hash", "")),
+                entrant_bundle_hash=str(raw.get("entrant_bundle_hash", "")),
             )
         )
     return tuple(rows)

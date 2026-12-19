@@ -45,6 +45,7 @@ from commandgrid.evals.opeval.gate import (
     g10_operator,
     g11_rationale,
     g12_fallback_share,
+    g13_anchor_frozen,
     load_verdict,
 )
 from commandgrid.evals.opeval.moe import MoeValues
@@ -69,6 +70,8 @@ def copy_bundle(tmp_path: Path) -> Path:
 
 BLUE = Path("opeval/agents/blue-anvil/generations/g000")
 ANCHOR = Path("opeval/agents/anchor-rulebot-stub/generations/g000")
+#: 합성 행의 앵커 지문 — `_season`이 같은 값으로 핀한다(#30, G-13).
+ANCHOR_HASH = "anchor-hash"
 
 
 def moe(
@@ -114,6 +117,8 @@ def row(
     dropped: int = 0,
     entrant_credit: int | None = None,
     anchor_credit: int | None = None,
+    anchor_bundle_hash: str = ANCHOR_HASH,
+    entrant_bundle_hash: str = "entrant-hash",
 ) -> EngagementRow:
     return EngagementRow(
         match_id=match_id,
@@ -149,6 +154,8 @@ def row(
         anchor_modify_rate=anchor_modify_rate,
         entrant_credit_mean_milli=entrant_credit,
         anchor_credit_mean_milli=anchor_credit,
+        anchor_bundle_hash=anchor_bundle_hash,
+        entrant_bundle_hash=entrant_bundle_hash,
     )
 
 
@@ -383,6 +390,54 @@ def test_g11_boundary_on_coverage_and_dropped() -> None:
 
 
 # ---------------------------------------------------------------------------
+# G-13 앵커 동결 (#30)
+# ---------------------------------------------------------------------------
+
+
+def test_g13_passes_when_every_engagement_used_the_pinned_anchor() -> None:
+    check = g13_anchor_frozen([row(), row(match_id="m-t-02")], {"anchor-rulebot-stub": ANCHOR_HASH})
+    assert check.status == "pass"
+    assert check.value["pins"] == {"anchor-rulebot-stub": ANCHOR_HASH}
+
+
+def test_g13_fails_when_the_anchor_changed_mid_season() -> None:
+    """라벨이 같아도 바이트가 다르면 기준선이 이동한 것이다(#30)."""
+    check = g13_anchor_frozen(
+        [row(), row(match_id="m-t-02", anchor_bundle_hash="other-hash")],
+        {"anchor-rulebot-stub": ANCHOR_HASH},
+    )
+    assert check.status == "fail"
+    assert check.value["drifted"]
+    assert "anchor changed mid-season" in check.detail
+
+
+def test_g13_fails_without_a_pin_or_a_recorded_hash() -> None:
+    """핀도 없고 기록도 없으면 "고정 앵커"라고 말할 수 없다 — 값 없는 통과를 쓰지 않는다."""
+    assert g13_anchor_frozen([row()], {}).status == "fail"
+    unrecorded = g13_anchor_frozen(
+        [row(anchor_bundle_hash="")], {"anchor-rulebot-stub": ANCHOR_HASH}
+    )
+    assert unrecorded.status == "fail"
+    assert unrecorded.value["unrecorded"] == ["anchor-rulebot-stub"]
+
+
+def test_g13_is_not_applicable_without_rows() -> None:
+    assert g13_anchor_frozen([], {"anchor-rulebot-stub": ANCHOR_HASH}).status == "not_applicable"
+
+
+def test_evaluate_reports_g13_from_the_season_pin() -> None:
+    report = evaluate(_season([row()]), bundle=load_bundle(BLUE))
+    assert [check.gate_id for check in report.gates][-1] == "G-13"
+    assert report.gates[-1].status == "pass"
+
+
+def test_evaluate_fails_g13_when_the_anchor_drifts() -> None:
+    report = evaluate(_season([row(anchor_bundle_hash="other-hash")]), bundle=load_bundle(BLUE))
+    assert "G-13" in report.failed_ids()
+    assert report.promotable is False
+
+
+# ---------------------------------------------------------------------------
 # 조기 탈락·전체 판정
 # ---------------------------------------------------------------------------
 
@@ -422,6 +477,7 @@ def _season(
         truncated=truncated,
         stopped_reason=stopped,
         budget={"limit_usd": None, "spent_usd": 0.0, "stopped_early": False},
+        anchor_pins={"anchor-rulebot-stub": ANCHOR_HASH},
     )
 
 

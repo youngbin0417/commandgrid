@@ -1,11 +1,11 @@
-"""승격 게이트 — 고정 앵커 대비 짝 비교 G-1~G-12 (설계 §10.6, P4-8).
+"""승격 게이트 — 고정 앵커 대비 짝 비교 G-1~G-13 (설계 §10.6, P4-8).
 
 게이트는 **후보 세대를 채택할지** 정하는 절차다. 판정은 앵커 대비 절대 임무 성공률이 하고
 (C-8), 신용·MOE·오퍼레이터 개입은 **보조 신호**다(§10.9). 그래서 규칙이 셋으로 나뉜다.
 
 | 종류 | 게이트 | 하는 일 |
 |---|---|---|
-| 구조 | G-1·G-8·G-9·G-12 | 번들·프롬프트 상한·카탈로그 지문·폴백 비율 — **위반이면 자동 탈락** |
+| 구조 | G-1·G-8·G-9·G-12·G-13 | 번들·프롬프트 상한·카탈로그·폴백·앵커 동결 — **위반이면 탈락** |
 | 성과 | G-2·G-3·G-5·G-6·G-7 | 앵커 대비 임무 성공률·유효율 바닥·held-out·표본·노이즈 |
 | 보조 | G-4·G-10·G-11 | 비용, 오퍼레이터 개입, 근거 품질 |
 
@@ -19,6 +19,8 @@
 - **후보가 지휘했는가**(G-12, #19). 폴백(하네스 안전망) 결정이 절반 이상이면 후보의 성과가
   아니다. 모델을 아예 부르지 않은 후보는 탈락이 아니라 **사람 검토 플래그**다 — 자체 워크플로우로
   결정하는 후보를 막지 않되 승격 전에 눈에 띄게 한다.
+- **앵커는 바이트로 동결된다**(G-13, #30). 시즌 시작 시 핀한 앵커 `bundle_hash`와 모든 교전의
+  앵커 해시가 같아야 한다 — 라벨 문자열만 같은 다른 번들로 기준선이 조용히 이동하지 않게 한다.
 
 `gate.json`은 벽시계를 쓰지 않는다. 같은 시즌을 두 번 돌리면 같은 바이트·같은 `digest`다.
 """
@@ -55,6 +57,7 @@ GATE_IDS: Final[tuple[str, ...]] = (
     "G-10",
     "G-11",
     "G-12",
+    "G-13",
 )
 
 GATE_NAMES: Final[Mapping[str, str]] = {
@@ -70,6 +73,7 @@ GATE_NAMES: Final[Mapping[str, str]] = {
     "G-10": "오퍼레이터 개입 상한",
     "G-11": "근거 품질",
     "G-12": "폴백 결정 비율",
+    "G-13": "앵커 동결",
 }
 
 GateStatus = Literal["pass", "fail", "not_applicable"]
@@ -415,6 +419,48 @@ def g9_catalog(rows: Sequence[EngagementRow]) -> GateCheck:
         threshold={"distinct": 1},
         detail=f"{len(hashes)} distinct ontology hashes over {len(rows)} engagements",
     )
+
+
+def g13_anchor_frozen(rows: Sequence[EngagementRow], pins: Mapping[str, str]) -> GateCheck:
+    """G-13 — 모든 교전의 앵커 `bundle_hash`가 **시즌 핀**과 같다(C-8 동결, #30).
+
+    앵커는 라벨이 아니라 바이트로 동결돼야 한다. 핀에 없는 앵커, 해시가 기록되지 않은 교전,
+    핀과 다른 해시로 기록된 교전은 모두 fail이다 — 값 없는 통과를 쓰지 않는다.
+    """
+    if not rows:
+        return _check("G-13", ok=None, value=None, threshold=0, detail="no engagements ran")
+    unpinned = sorted({row.anchor for row in rows if row.anchor not in pins})
+    unrecorded = sorted({row.anchor for row in rows if not row.anchor_bundle_hash})
+    drifted = sorted(
+        {
+            f"{row.anchor}: pinned {pins[row.anchor]} != row {row.anchor_bundle_hash}"
+            for row in rows
+            if row.anchor in pins
+            and row.anchor_bundle_hash
+            and row.anchor_bundle_hash != pins[row.anchor]
+        }
+    )
+    observed = {
+        label: sorted({row.anchor_bundle_hash for row in rows if row.anchor == label})
+        for label in sorted({row.anchor for row in rows})
+    }
+    value = {
+        "pins": dict(sorted(pins.items())),
+        "observed": observed,
+        "unpinned": unpinned,
+        "unrecorded": unrecorded,
+        "drifted": drifted,
+        "rows": len(rows),
+    }
+    ok = not unpinned and not unrecorded and not drifted
+    detail = f"{len(rows)} engagements against {len(pins)} pinned anchor(s)"
+    if unpinned:
+        detail += f" — unpinned anchor(s): {', '.join(unpinned)}"
+    if unrecorded:
+        detail += f" — engagements recorded no anchor bundle_hash: {', '.join(unrecorded)}"
+    if drifted:
+        detail += f" — anchor changed mid-season: {'; '.join(drifted)}"
+    return _check("G-13", ok=ok, value=value, threshold={"drifted": 0}, detail=detail)
 
 
 def g10_operator(rows: Sequence[EngagementRow]) -> GateCheck:
@@ -795,6 +841,7 @@ def evaluate(
         g10_operator(final_rows),
         g11_rationale(final_rows),
         g12_fallback_share(all_rows),
+        g13_anchor_frozen(all_rows, season.anchor_pins),
     )
     entrant_moe = aggregate([row.entrant_moe for row in final_rows])
     anchor_moe = aggregate([row.anchor_moe for row in final_rows])

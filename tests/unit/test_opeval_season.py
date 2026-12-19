@@ -25,6 +25,7 @@ from commandgrid.evals.opeval.gate import (
 from commandgrid.evals.opeval.moe import MoeValues
 from commandgrid.evals.opeval.season import (
     EngagementRow,
+    Participant,
     SeasonError,
     SeasonRunner,
     SeasonSpec,
@@ -299,6 +300,47 @@ def test_fixture_season_reproduces_gate_and_moe(tmp_path: Path) -> None:
     moe = json.loads(outputs[0]["moe.json"])
     assert len(moe["rows"]) == 4
     assert moe["aggregate"]["entrant"]["n"] == 4
+
+
+def test_season_pins_the_anchor_hash_and_records_it(tmp_path: Path) -> None:
+    """앵커는 라벨이 아니라 바이트로 동결된다 — 핀과 교전 기록이 같은 해시여야 한다(#30)."""
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    runner = SeasonRunner(spec, runs_root=tmp_path / "runs")
+    pins = runner.anchor_pins()
+    assert set(pins) == {"anchor-rulebot-strong"}
+    assert all(pins.values())
+    pair = runner.run_pair(seed=7, seed_set="evol", rung=1, tag="r1")
+    assert all(row.anchor_bundle_hash == pins["anchor-rulebot-strong"] for row in pair)
+    assert all(row.entrant_bundle_hash for row in pair)
+    result = runner.run()
+    payload = json.loads(write_result(tmp_path / "out", result).read_text(encoding="utf-8"))
+    assert payload["anchor_pins"] == pins
+    pinned = pins["anchor-rulebot-strong"]
+    assert all(row["anchor_bundle_hash"] == pinned for row in payload["rows"])
+
+
+def test_season_refuses_an_unpinned_anchor(tmp_path: Path) -> None:
+    """시즌이 핀하지 않은 앵커와는 교전하지 않는다 — 기준선은 시즌이 정한다(#30)."""
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    runner = SeasonRunner(spec, runs_root=tmp_path / "runs")
+    stray = Participant(bundle="anchor-rulebot-strong", side="RED", anchor_id="stray-anchor")
+    with pytest.raises(SeasonError, match="not pinned"):
+        runner.run_pair(seed=7, seed_set="evol", rung=1, tag="r1", anchor=stray)
+
+
+def test_season_refuses_an_anchor_that_changed_mid_season(tmp_path: Path) -> None:
+    """시즌 도중 앵커 번들 바이트가 바뀌면 교전을 기록하지 않는다(#30)."""
+    agents = tmp_path / "agents"
+    shutil.copytree("opeval/agents", agents)
+    spec = SeasonSpec.from_toml(write_season(tmp_path))
+    runner = SeasonRunner(spec, agents_root=agents, runs_root=tmp_path / "runs")
+    pinned = runner.anchor_pins()["anchor-rulebot-strong"]
+    playbook = agents / "anchor-rulebot-strong" / "generations" / "g000" / "playbook.md"
+    playbook.write_text(playbook.read_text(encoding="utf-8") + "\n## INTENT\nhold the line\n")
+    runner._bundles.clear()
+    with pytest.raises(SeasonError, match="changed mid-season"):
+        runner.run_pair(seed=7, seed_set="evol", rung=1, tag="r1")
+    assert pinned != runner.bundle("anchor-rulebot-strong").bundle_hash
 
 
 def test_season_json_round_trips_rows(tmp_path: Path) -> None:
