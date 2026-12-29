@@ -95,7 +95,11 @@ class RoutingSpec(BaseModel):
     enabled: bool = True
     policy: Policy = "deadline_first"
     #: `policy = "fixed"`일 때 고정할 티어 — `fixed:<tier>` 대조군(§13 P4-4).
-    fixed_tier: Tier = "fast"
+    #: 다른 정책에서는 값이 무시된다(#25).
+    fixed_tier: Tier = Field(
+        default="fast",
+        description="policy='fixed'일 때만 적용되는 고정 티어. 다른 policy에서는 무시된다.",
+    )
     safety_ms: int = Field(default=250, ge=0, le=5_000)
     #: 음수 여유는 굶는 티어를 통과시킨다 — 유효 여유만 허용한다(#20).
     min_margin_ms: int = Field(default=150, ge=0, le=5_000)

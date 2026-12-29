@@ -151,7 +151,11 @@ class RoutingBlock(BaseModel):
 
     enabled: bool = True
     policy: Literal["deadline_first", "fixed"] = "deadline_first"
-    fixed_tier: Literal["fast", "deep"] = "fast"
+    #: `policy == "fixed"`일 때만 쓰인다. 그 외 정책에서는 값이 무시된다(#25).
+    fixed_tier: Literal["fast", "deep"] = Field(
+        default="fast",
+        description="policy='fixed'일 때만 적용되는 고정 티어. 다른 policy에서는 무시된다.",
+    )
     safety_ms: int = Field(default=250, ge=0, le=5_000)
     #: 음수 여유는 굶는 티어를 통과시킨다 — 유효 여유만 허용한다(#20).
     min_margin_ms: int = Field(default=150, ge=0, le=5_000)
@@ -227,6 +231,10 @@ class Bundle:
             "max_prompt_tokens": self.manifest.prompt.max_prompt_tokens,
             "cadence_ticks": self.manifest.seat_spec.cadence_ticks,
             "tiers": list(self.manifest.seat_spec.tiers),
+            # `fixed_tier`가 실제로 쓰이는지(`policy == "fixed"`)를 요약에서 구분한다(#25).
+            "routing_policy": self.manifest.routing.policy,
+            "fixed_tier": self.manifest.routing.fixed_tier,
+            "fixed_tier_applied": self.manifest.routing.policy == "fixed",
         }
 
 

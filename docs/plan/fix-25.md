@@ -1,0 +1,7 @@
+# 이슈 #25 수정 — M-4·`fixed_tier` 문서와 스키마 불일치 정리 (계획, 2026-12-29)
+
+- **목표**: ① `_op_m4` docstring·죽은 `THRESHOLD_NAMES`를 실제 구현(`deep_urgency` `+1`만, `min_margin_ms` 미변경)과 일치시키고 설계 §10.4 M-4 행에 현재 적용 조건(`사용 안 함` 항목 명시)을 남긴다. ② `policy != "fixed"`에서 무시되는 `fixed_tier`를 스키마 거부 대신 필드 설명·번들 요약(`fixed_tier_applied`)으로 드러낸다. ③ 음수 `min_margin_ms`는 #20(PR #47)에서 이미 해결됨을 확인한다.
+- **건드릴 파일**: `src/commandgrid/evals/opeval/reflector.py`(`_op_m4`·`THRESHOLD_NAMES` 삭제), `src/commandgrid/evals/opeval/bundle.py`(`RoutingBlock.fixed_tier` 설명·`Bundle.as_dict`), `src/commandgrid/harness/tier.py`(`RoutingSpec.fixed_tier` 설명), `docs/design/self-evolving-agent-league.md`, `tests/unit/test_opeval_{reflector,bundle}.py`.
+- **테스트**: M-4가 `deep_urgency` `+1` 패치만 만들고 `min_margin_ms`를 건드리지 않는지, 상한 10·`shifts_used` 1회에서 `None`인지. `policy="deadline_first"` 번들의 `fixed_tier`가 스키마 로드를 깨지 않고 요약에서 `fixed_tier_applied=False`로 보고되는지, `policy="fixed"`에서는 `True`인지.
+- **검증 명령**: `uv run pytest tests/unit/test_opeval_reflector.py tests/unit/test_opeval_bundle.py`, `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy --strict src`, `uv run lint-imports`, `uv run python scripts/verify_spec.py`.
+- **위험**: `fixed_tier`를 스키마에서 거부하면 `write_bundle`이 항상 기록하고 커밋된 번들도 들고 있는 값이라 로딩이 깨진다 — 그래서 비파괴 요약·설명 방식을 택한다. `Bundle.as_dict()` 확장은 `season.json["entrant"]` 요약 키를 추가하므로 기존 소비처 테스트를 함께 돌린다. `core/`·`golden/*`·동작 변경 없음.
