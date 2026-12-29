@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -15,6 +17,12 @@ from typer.testing import CliRunner
 from commandgrid.cli import app
 from commandgrid.evals.opeval.bundle import load_bundle
 from commandgrid.evals.opeval.gate import GateReport
+from commandgrid.evals.opeval.season import (
+    SeasonResult,
+    SeasonSpec,
+    stored_result_hashes,
+    write_result,
+)
 
 runner = CliRunner()
 
@@ -168,6 +176,9 @@ def test_run_gate_and_promote_refusal(workspace: dict[str, Path]) -> None:
         "G-13",
     }
     assert payload["promotable"] is False
+    assert (payload["season_spec_hash"], payload["season_result_hash"]) == (
+        stored_result_hashes(out / "season.json")
+    )
     assert (out / "generations" / "g001-cand-1" / "archive.json").is_file()
 
     # 게이트가 막은 후보는 승격되지 않고, 포인터도 생기지 않는다.
@@ -189,10 +200,11 @@ def test_run_gate_and_promote_refusal(workspace: dict[str, Path]) -> None:
     assert not (workspace["agents"] / "blue-anvil" / "pointer.json").exists()
 
 
-def test_promote_and_rollback_through_the_cli(workspace: dict[str, Path]) -> None:
-    agents = workspace["agents"]
-    seasons = workspace["seasons"]
-    bundle_dir = agents / "blue-anvil"
+def _promotion_fixture(
+    workspace: dict[str, Path],
+) -> tuple[Path, Path, SeasonResult]:
+    """승격 배관 테스트용 후보·`season.json` — 증거는 그 후보·번들·시즌 결과에 묶인다."""
+    bundle_dir = workspace["agents"] / "blue-anvil"
     source = bundle_dir / "generations" / "g000"
     candidate = bundle_dir / "generations" / "g001-cand-1"
     candidate.mkdir()
@@ -205,21 +217,39 @@ def test_promote_and_rollback_through_the_cli(workspace: dict[str, Path]) -> Non
         .replace("generation = 0", "generation = 1"),
         encoding="utf-8",
     )
-    gate_dir = seasons / "cli-s" / "generations" / "g001-cand-1"
-    gate_dir.mkdir(parents=True)
-    # 이 테스트는 승격 배관(포인터·릴리스·롤백)만 본다. 증거는 실제 리포트 모양으로 만들되,
-    # 증거가 **그 후보의 그 번들**에 묶여 있어야 한다는 계약(#27)은 그대로 지킨다.
-    GateReport(
+    spec = SeasonSpec.from_toml(workspace["season"])
+    result = SeasonResult(spec=spec, entrant=load_bundle(candidate), rungs=(), truncated=False)
+    season_dir = workspace["seasons"] / "cli-s"
+    write_result(season_dir, result)
+    return candidate, season_dir, result
+
+
+def _write_bound_gate(candidate: Path, season_dir: Path, result: SeasonResult) -> Path:
+    spec_hash, result_hash = stored_result_hashes(season_dir / "season.json")
+    report = GateReport(
         bundle_id="blue-anvil",
         candidate="g001-cand-1",
         generation=1,
         parent_generation=0,
-        season_id="cli-s",
+        season_id=result.spec.id,
         provider_mode="real",
         bundle_hash=load_bundle(candidate).bundle_hash,
         gates=(),
         rungs=(),
-    ).write(gate_dir / "gate.json")
+        season_spec_hash=spec_hash,
+        season_result_hash=result_hash,
+    )
+    return report.write(season_dir / "generations" / "g001-cand-1" / "gate.json")
+
+
+def test_promote_and_rollback_through_the_cli(workspace: dict[str, Path]) -> None:
+    agents = workspace["agents"]
+    seasons = workspace["seasons"]
+    bundle_dir = agents / "blue-anvil"
+    candidate, season_dir, result = _promotion_fixture(workspace)
+    # 이 테스트는 승격 배관(포인터·릴리스·롤백)만 본다. 증거는 실제 리포트 모양으로 만들되,
+    # 증거가 **그 후보의 그 번들·그 시즌 결과**에 묶여 있어야 한다는 계약(#27, #38)은 그대로 지킨다.
+    _write_bound_gate(candidate, season_dir, result)
     promoted = _run(
         workspace,
         "opeval",
@@ -253,6 +283,49 @@ def test_promote_and_rollback_through_the_cli(workspace: dict[str, Path]) -> Non
     pointer = json.loads((bundle_dir / "pointer.json").read_text(encoding="utf-8"))
     assert pointer["generation_name"] == "g000"
     assert [entry["action"] for entry in pointer["history"]] == ["promote", "rollback"]
+
+
+def test_promote_cli_refuses_stale_or_tampered_evidence_without_traceback(
+    workspace: dict[str, Path],
+) -> None:
+    """시즌 재실행으로 `season.json`이 바뀌거나 `gate.json`이 편집되면 깔끔하게 거부한다(#38)."""
+    agents = workspace["agents"]
+    candidate, season_dir, result = _promotion_fixture(workspace)
+    gate_path = _write_bound_gate(candidate, season_dir, result)
+    pointer_path = workspace["agents"] / "blue-anvil" / "pointer.json"
+
+    def attempt() -> Any:
+        return _run(
+            workspace,
+            "opeval",
+            "promote",
+            "--bundle",
+            "blue-anvil",
+            "--candidate",
+            "g001-cand-1",
+            "--agents-root",
+            str(agents),
+            "--seasons-root",
+            str(workspace["seasons"]),
+        )
+
+    rerun = replace(result, spec=replace(result.spec, seeds=(11, 12)))
+    write_result(season_dir, rerun)
+    stale = attempt()
+    assert stale.exit_code == 1
+    assert "승격하지 않았습니다" in stale.output
+    assert "Traceback" not in stale.output
+    assert not pointer_path.exists()
+
+    write_result(season_dir, result)
+    edited = json.loads(gate_path.read_text(encoding="utf-8"))
+    edited["season_result_hash"] = "0" * 64
+    gate_path.write_text(json.dumps(edited, ensure_ascii=False), encoding="utf-8")
+    tampered = attempt()
+    assert tampered.exit_code == 1
+    assert "승격하지 않았습니다" in tampered.output
+    assert "Traceback" not in tampered.output
+    assert not pointer_path.exists()
 
 
 def test_season_missing_and_real_gate(workspace: dict[str, Path]) -> None:

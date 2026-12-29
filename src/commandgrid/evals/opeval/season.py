@@ -917,12 +917,53 @@ def _other(side: Side) -> Side:
     return "RED" if side == "BLUE" else "BLUE"
 
 
+def canonical_digest(payload: Any) -> str:
+    """정규 JSON(`sort_keys`·공백 없음)의 sha256 — `gate.py`의 `digest`와 같은 정규화다."""
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def result_payload(result: SeasonResult) -> dict[str, Any]:
+    """`season.json` 본문 — 시즌 스펙·요약·교전 행 전부(벽시계 없음)."""
+    payload = result.as_dict()
+    payload["rows"] = [row.as_dict() for rung in result.rungs for row in rung.rows]
+    return payload
+
+
+def result_hashes(result: SeasonResult) -> tuple[str, str]:
+    """`(season_spec_hash, season_result_hash)` — 스펙 해시와 결과 전체 해시(#38)."""
+    return (
+        canonical_digest(result.spec.as_dict()),
+        canonical_digest(result_payload(result)),
+    )
+
+
+def stored_result_hashes(path: Path | str) -> tuple[str, str]:
+    """저장된 `season.json`에서 `(season_spec_hash, season_result_hash)`를 다시 계산한다.
+
+    파일이 없으면 `FileNotFoundError`, `season-v1` 스키마나 형태가 아니면 `SeasonError`를
+    던진다. 내용이 조금이라도 바뀌면 해시가 달라지므로 승격 증거와의 대조에 쓸 수 있다.
+    """
+    file = Path(path)
+    try:
+        payload = json.loads(file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SeasonError(f"season.json is not valid JSON: {file}") from exc
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema") != SEASON_SCHEMA
+        or not isinstance(payload.get("season"), dict)
+        or not isinstance(payload.get("rows"), list)
+    ):
+        raise SeasonError(f"not a {SEASON_SCHEMA} season.json file: {file}")
+    return canonical_digest(payload["season"]), canonical_digest(payload)
+
+
 def write_result(out_dir: Path | str, result: SeasonResult) -> Path:
     """`season.json` — 시즌 정의·사다리 요약·교전 행·예산(벽시계 없음)."""
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
-    payload = result.as_dict()
-    payload["rows"] = [row.as_dict() for rung in result.rungs for row in rung.rows]
+    payload = result_payload(result)
     path = root / "season.json"
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",

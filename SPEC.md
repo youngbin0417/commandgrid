@@ -7412,6 +7412,12 @@ HTTP로 확인한다(§12.4).
    실패 게이트가 하나라도 있으면 `promotable = false`이고, `cg opeval promote`가 거부한다.
 8. **승격은 사람 몫이다**(SD-6). `promote`는 게이트 증거를 요구하고, `rollback`은 **포인터만**
    되돌린다 — 이미 치른 교전·비용·결과는 되돌아가지 않는다(I-9).
+   - **증거는 그 후보·그 번들·그 시즌 실행에 묶인다**(#27, #38 — `docs/design/implicit-contracts.md` §2).
+     `gate.json`은 `season_spec_hash`(`SeasonSpec.as_dict()` sha256)와 `season_result_hash`(`season.json`
+     본문 sha256)를 담고, `promote`는 `season.json`에서 두 해시를 다시 계산해 대조한다. 시즌 재실행·
+     시나리오·시드·앵커 변경으로 `season.json`이 바뀌거나, 해시 필드가 없는 옛 `gate.json`이거나,
+     `season.json`이 없거나 손상됐으면 거부한다(§3 "증거 없음 ≠ 통과"). CLI는 `gate.json` 위치
+     (`<season>/generations/<candidate>/gate.json`)에서 `season_dir`을 찾는다.
 9. **MOE·신용·개입 변화는 보조 신호다.** 판정은 앵커 임무 성공률이 하고, 전력 보존 급락·신용 회귀·
    개입 증가는 `flags`(사람 검토)로만 남는다(§10.6·§10.9).
 10. **fixture 결과는 구조 증거다**(I-10). 표·게이트가 `provider_mode`를 항상 함께 쓴다.

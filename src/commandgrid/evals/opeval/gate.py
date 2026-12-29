@@ -38,7 +38,14 @@ from ..metrics import wilson_interval
 from .bundle import Bundle
 from .moe import aggregate
 from .reflector import PLAYBOOK_SECTIONS
-from .season import CONTRACT_LADDER, EngagementRow, RungResult, SeasonResult, SeedSet
+from .season import (
+    CONTRACT_LADDER,
+    EngagementRow,
+    RungResult,
+    SeasonResult,
+    SeedSet,
+    result_hashes,
+)
 
 #: `gate.json` 스키마 이름.
 GATE_SCHEMA: Final[str] = "gate-v1"
@@ -647,6 +654,9 @@ class GateReport:
     moe: Mapping[str, Any] = field(default_factory=dict)
     credit: Mapping[str, Any] = field(default_factory=dict)
     flags: tuple[str, ...] = ()
+    #: 증거를 시즌 실행에 묶는 해시 둘(`season.json`의 스펙·결과 전체) — #38, implicit-contracts §2.
+    season_spec_hash: str = ""
+    season_result_hash: str = ""
 
     @property
     def failed(self) -> tuple[GateCheck, ...]:
@@ -684,6 +694,8 @@ class GateReport:
             "generation": self.generation,
             "parent_generation": self.parent_generation,
             "season_id": self.season_id,
+            "season_spec_hash": self.season_spec_hash,
+            "season_result_hash": self.season_result_hash,
             "provider_mode": self.provider_mode,
             "gates": {check.gate_id: check.as_dict() for check in self.gates},
             "summary": {
@@ -748,7 +760,9 @@ class GateVerdict:
     """`gate.json`을 다시 읽은 판정 — 승격이 필요한 만큼만 들고 다니는 요약.
 
     `bundle_hash`·`candidate`·`bundle_id`·`provider_mode`는 승격이 증거를 **그 후보의 그 번들**에
-    묶는 데 쓴다(`archive.promote`, #27).
+    묶는 데 쓰고(`archive.promote`, #27), `season_spec_hash`·`season_result_hash`는 증거를
+    **그 시즌 실행**에 묶는다(#38 — 재실행·시나리오·시드·앵커 변경이나 해시 필드가 없는 옛 증거는
+    `promote`가 거부한다).
     """
 
     candidate: str
@@ -759,6 +773,8 @@ class GateVerdict:
     promotable: bool
     failed: tuple[str, ...]
     digest: str
+    season_spec_hash: str = ""
+    season_result_hash: str = ""
 
     def failed_ids(self) -> tuple[str, ...]:
         return self.failed
@@ -769,6 +785,8 @@ class GateVerdict:
             "bundle_id": self.bundle_id,
             "bundle_hash": self.bundle_hash,
             "season_id": self.season_id,
+            "season_spec_hash": self.season_spec_hash,
+            "season_result_hash": self.season_result_hash,
             "provider_mode": self.provider_mode,
             "promotable": self.promotable,
             "failed": list(self.failed),
@@ -793,7 +811,7 @@ def load_verdict(path: Path | str) -> GateVerdict:
     if not file.is_file():
         raise FileNotFoundError(f"gate.json not found: {file}")
     payload: dict[str, Any] = json.loads(file.read_text(encoding="utf-8"))
-    if payload.get("schema") != GATE_SCHEMA:
+    if not isinstance(payload, dict) or payload.get("schema") != GATE_SCHEMA:
         raise ValueError(f"not a {GATE_SCHEMA} file: {file}")
     stored = str(payload.get("digest", ""))
     recomputed = _body_digest(payload)
@@ -813,6 +831,8 @@ def load_verdict(path: Path | str) -> GateVerdict:
         promotable=bool(payload.get("promotable", False)),
         failed=tuple(str(gate_id) for gate_id in failed),
         digest=stored,
+        season_spec_hash=str(payload.get("season_spec_hash") or ""),
+        season_result_hash=str(payload.get("season_result_hash") or ""),
     )
 
 
@@ -860,6 +880,7 @@ def evaluate(
     if any(check.review for check in gates):
         flags.append("operator_review")
     parent = bundle.generation - 1 if bundle.generation > 0 else None
+    spec_hash, result_hash = result_hashes(season)
     return GateReport(
         bundle_id=bundle.bundle_id,
         candidate=bundle.generation_name,
@@ -880,6 +901,8 @@ def evaluate(
         },
         credit=credit,
         flags=tuple(sorted(set(flags))),
+        season_spec_hash=spec_hash,
+        season_result_hash=result_hash,
     )
 
 

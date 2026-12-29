@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -50,11 +51,15 @@ from commandgrid.evals.opeval.gate import (
 )
 from commandgrid.evals.opeval.moe import MoeValues
 from commandgrid.evals.opeval.season import (
+    SEASON_SCHEMA,
     EngagementRow,
     Participant,
     RungResult,
     SeasonResult,
     SeasonSpec,
+    result_hashes,
+    stored_result_hashes,
+    write_result,
 )
 
 
@@ -536,6 +541,8 @@ def test_verdict_round_trip(tmp_path: Path) -> None:
     assert verdict.digest == report.digest()
     assert verdict.bundle_hash == report.bundle_hash
     assert verdict.candidate == report.candidate
+    assert verdict.season_spec_hash == report.season_spec_hash != ""
+    assert verdict.season_result_hash == report.season_result_hash != ""
     with pytest.raises(FileNotFoundError):
         load_verdict(tmp_path / "missing.json")
     (tmp_path / "bad.json").write_text(json.dumps({"schema": "nope"}), encoding="utf-8")
@@ -601,20 +608,38 @@ def _candidate(bundle_dir: Path, *, name: str = "g001-cand-1", generation: int =
     return candidate
 
 
+def _binding_result() -> SeasonResult:
+    return _season(_success_rows(5, 5))
+
+
+def _season_dir(root: Path, result: SeasonResult | None = None) -> Path:
+    out = root / "season-run"
+    write_result(out, result or _binding_result())
+    return out
+
+
 def _evidence(
-    candidate_dir: Path, *, provider_mode: str = "real", promotable: bool = True
+    candidate_dir: Path,
+    *,
+    provider_mode: str = "real",
+    promotable: bool = True,
+    season_result: SeasonResult | None = None,
 ) -> GateVerdict:
     """후보 디렉터리에서 바로 만든 증거 — 바인딩 필드를 모두 제대로 채운다."""
     bundle = load_bundle(candidate_dir)
+    result = season_result or _binding_result()
+    spec_hash, result_hash = result_hashes(result)
     return GateVerdict(
         candidate=bundle.generation_name,
         bundle_id=bundle.bundle_id,
         bundle_hash=bundle.bundle_hash,
-        season_id="t-s",
+        season_id=result.spec.id,
         provider_mode=provider_mode,
         promotable=promotable,
         failed=(),
         digest="x",
+        season_spec_hash=spec_hash,
+        season_result_hash=result_hash,
     )
 
 
@@ -623,7 +648,13 @@ def test_promote_refuses_without_a_passing_gate(tmp_path: Path) -> None:
     candidate = _candidate(bundle_dir)
     verdict = _evidence(candidate, promotable=False)
     with pytest.raises(ArchiveError):
-        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+        promote(
+            tmp_path / "agents",
+            "blue-anvil",
+            "g001-cand-1",
+            verdict,
+            season_dir=_season_dir(tmp_path),
+        )
 
 
 def test_promote_rejects_another_candidates_evidence(tmp_path: Path) -> None:
@@ -632,7 +663,13 @@ def test_promote_rejects_another_candidates_evidence(tmp_path: Path) -> None:
     first = _candidate(bundle_dir, name="g001-cand-1", generation=1)
     _candidate(bundle_dir, name="g002-cand-1", generation=2)
     with pytest.raises(ArchiveError, match="candidate"):
-        promote(tmp_path / "agents", "blue-anvil", "g002-cand-1", _evidence(first))
+        promote(
+            tmp_path / "agents",
+            "blue-anvil",
+            "g002-cand-1",
+            _evidence(first),
+            season_dir=_season_dir(tmp_path),
+        )
     assert read_pointer(tmp_path / "agents" / "blue-anvil") is None
 
 
@@ -655,7 +692,13 @@ def test_promote_rejects_evidence_after_the_candidate_is_rebuilt(tmp_path: Path)
     assert not (candidate / "archive.json").exists()
     assert load_bundle(candidate).bundle_hash != verdict.bundle_hash
     with pytest.raises(ArchiveError, match="bundle_hash"):
-        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+        promote(
+            tmp_path / "agents",
+            "blue-anvil",
+            "g001-cand-1",
+            verdict,
+            season_dir=_season_dir(tmp_path),
+        )
 
 
 def test_promote_rejects_fixture_evidence_without_an_explicit_opt_in(tmp_path: Path) -> None:
@@ -663,11 +706,25 @@ def test_promote_rejects_fixture_evidence_without_an_explicit_opt_in(tmp_path: P
     bundle_dir = copy_bundle(tmp_path)
     candidate = _candidate(bundle_dir)
     verdict = _evidence(candidate, provider_mode="fixture")
+    season_dir = _season_dir(tmp_path)
     with pytest.raises(ArchiveError, match="provider_mode"):
-        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+        promote(
+            tmp_path / "agents",
+            "blue-anvil",
+            "g001-cand-1",
+            verdict,
+            season_dir=season_dir,
+        )
     assert read_pointer(tmp_path / "agents" / "blue-anvil") is None
     # 포인터 기계장치만 시험하는 자리는 명시적으로 열 수 있다.
-    move = promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict, allow_non_real=True)
+    move = promote(
+        tmp_path / "agents",
+        "blue-anvil",
+        "g001-cand-1",
+        verdict,
+        season_dir=season_dir,
+        allow_non_real=True,
+    )
     assert move.to_generation == "g001-cand-1"
     assert "(fixture)" in (tmp_path / "agents" / "blue-anvil" / "releases.md").read_text(
         encoding="utf-8"
@@ -680,7 +737,13 @@ def test_promote_and_rollback_move_only_the_pointer(tmp_path: Path) -> None:
     candidate = _candidate(bundle_dir)
     root = tmp_path / "agents" / "blue-anvil"
     verdict = _evidence(candidate)
-    move = promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", verdict)
+    move = promote(
+        tmp_path / "agents",
+        "blue-anvil",
+        "g001-cand-1",
+        verdict,
+        season_dir=_season_dir(tmp_path),
+    )
     assert move.to_generation == "g001-cand-1"
     assert current_generation(root).name == "g001-cand-1"  # type: ignore[union-attr]
     pointer = read_pointer(root)
@@ -732,5 +795,133 @@ def test_promote_refuses_a_candidate_that_starves_the_router(tmp_path: Path) -> 
         encoding="utf-8",
     )
     with pytest.raises(ArchiveError, match="prior_margin"):
-        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", _evidence(candidate))
+        promote(
+            tmp_path / "agents",
+            "blue-anvil",
+            "g001-cand-1",
+            _evidence(candidate),
+            season_dir=_season_dir(tmp_path),
+        )
+    assert read_pointer(tmp_path / "agents" / "blue-anvil") is None
+
+
+# ---------------------------------------------------------------------------
+# 증거의 시즌 바인딩 (implicit-contracts §2, #38)
+# ---------------------------------------------------------------------------
+
+
+def test_gate_report_binds_the_season_spec_and_result(tmp_path: Path) -> None:
+    """`gate.json`은 시즌 스펙·결과 해시를 담고 `season.json`에서 다시 계산한 값과 같다."""
+    result = _binding_result()
+    bundle = load_bundle(BLUE)
+    report = evaluate(result, bundle=bundle)
+    assert len(report.season_spec_hash) == 64
+    assert len(report.season_result_hash) == 64
+    out = write_result(tmp_path / "s", result)
+    assert stored_result_hashes(out) == result_hashes(result)
+    assert stored_result_hashes(out) == (
+        report.season_spec_hash,
+        report.season_result_hash,
+    )
+    # 같은 시즌 두 번 실행 → gate.json 바이트·digest 동일(결정론).
+    assert evaluate(result, bundle=bundle).json() == report.json()
+
+
+def test_promote_rejects_stale_evidence_after_a_season_rerun(tmp_path: Path) -> None:
+    """재현(§2 시즌 재실행): 같은 시즌 디렉터리를 다시 돌리면 옛 증거는 무효다."""
+    bundle_dir = copy_bundle(tmp_path)
+    candidate = _candidate(bundle_dir)
+    original = _binding_result()
+    season_dir = _season_dir(tmp_path, original)
+    stale = _evidence(candidate, season_result=original)
+
+    rerun = _season(_success_rows(7, 5))
+    assert result_hashes(rerun)[0] == result_hashes(original)[0]
+    assert result_hashes(rerun)[1] != result_hashes(original)[1]
+    write_result(season_dir, rerun)
+
+    with pytest.raises(ArchiveError, match="stale"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", stale, season_dir=season_dir)
+    assert read_pointer(tmp_path / "agents" / "blue-anvil") is None
+
+    fresh = _evidence(candidate, season_result=rerun)
+    move = promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", fresh, season_dir=season_dir)
+    assert move.to_generation == "g001-cand-1"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"scenario": "sc-ridge-defense-01"},
+        {"seeds": (9, 10)},
+        {"holdout": (29, 30)},
+        {
+            "anchors": (
+                Participant(
+                    bundle="anchor-rulebot-strong",
+                    side="RED",
+                    anchor_id="anchor-rulebot-strong",
+                ),
+            )
+        },
+        {"cadence_ticks": 100},
+        {"rungs": (1,)},
+    ],
+    ids=["scenario", "seeds", "holdout", "anchors", "cadence", "rungs"],
+)
+def test_promote_rejects_evidence_when_season_conditions_change(
+    tmp_path: Path, changes: dict[str, object]
+) -> None:
+    """재현(§2 시나리오·시드·앵커 변경): 스펙이 바뀐 재실행은 옛 증거를 무효로 만든다."""
+    bundle_dir = copy_bundle(tmp_path)
+    candidate = _candidate(bundle_dir)
+    original = _binding_result()
+    season_dir = _season_dir(tmp_path, original)
+    stale = _evidence(candidate, season_result=original)
+
+    changed_spec = replace(original.spec, **changes)  # type: ignore[arg-type]
+    rerun = replace(original, spec=changed_spec)
+    write_result(season_dir, rerun)
+    assert result_hashes(rerun)[0] != result_hashes(original)[0]
+
+    with pytest.raises(ArchiveError, match="stale"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", stale, season_dir=season_dir)
+    assert read_pointer(tmp_path / "agents" / "blue-anvil") is None
+
+
+def test_promote_rejects_unbound_legacy_or_missing_season_evidence(tmp_path: Path) -> None:
+    """해시 없는 옛 증거·없거나 깨진 `season.json`·손으로 고친 `season.json`은 거부한다(§3)."""
+    bundle_dir = copy_bundle(tmp_path)
+    candidate = _candidate(bundle_dir)
+    original = _binding_result()
+    season_dir = _season_dir(tmp_path, original)
+    good = _evidence(candidate)
+
+    legacy = replace(good, season_spec_hash="", season_result_hash="")
+    with pytest.raises(ArchiveError, match="stale"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", legacy, season_dir=season_dir)
+
+    (season_dir / "season.json").unlink()
+    with pytest.raises(ArchiveError, match=r"season\.json"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", good, season_dir=season_dir)
+
+    (season_dir / "season.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(ArchiveError, match=r"season\.json"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", good, season_dir=season_dir)
+
+    write_result(season_dir, original)
+    (season_dir / "season.json").write_text(
+        json.dumps({"schema": "other", "season": {}, "rows": []}), encoding="utf-8"
+    )
+    with pytest.raises(ArchiveError, match=r"season\.json"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", good, season_dir=season_dir)
+
+    write_result(season_dir, original)
+    path = season_dir / "season.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schema"] == SEASON_SCHEMA
+    payload["season"]["scenario"] = "sc-edited-by-hand"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ArchiveError, match="stale"):
+        promote(tmp_path / "agents", "blue-anvil", "g001-cand-1", good, season_dir=season_dir)
     assert read_pointer(tmp_path / "agents" / "blue-anvil") is None

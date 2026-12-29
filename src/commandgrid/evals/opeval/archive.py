@@ -8,9 +8,9 @@
   로그 빈이고, 비교 순서는 `(게이트 통과, 임무 성공률, -비용, bundle_hash)`다 — 같은 시즌을 두 번
   돌리면 같은 자리가 바뀐다(§10.7).
 - **승격은 게이트 증거를 요구한다**(N-24). `gate.json`이 `promotable = false`면 승격하지 않는다.
-  증거는 **그 후보의 그 번들**에 묶인다 — 후보·번들·`bundle_hash`가 다르면 거부하고,
-  `provider_mode`가 `real`이 아니면 승격하지 않는다(#27). 사람 승인은 CLI를 부르는 사람이 한다
-  (SD-6) — 코드는 그 자리를 열어 두기만 한다.
+  증거는 **그 후보의 그 번들·그 시즌 실행**에 묶인다 — 후보·번들·`bundle_hash`가 다르면 거부하고,
+  `provider_mode`가 `real`이 아니면 승격하지 않는다(#27, #38 — 시즌 해시 대조). 사람 승인은 CLI를
+  부르는 사람이 한다(SD-6) — 코드는 그 자리를 열어 두기만 한다.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from .bundle import (
     routing_margin_problems,
     write_pointer,
 )
+from .season import stored_result_hashes
 
 #: `archive.json` 스키마 이름.
 ARCHIVE_SCHEMA: Final[str] = "archive-v1"
@@ -47,8 +48,9 @@ class ArchiveError(RuntimeError):
 class PromotionEvidence(Protocol):
     """승격에 필요한 최소 증거 — `gate.json`을 다시 읽어도 같은 판정을 쓴다(N-24).
 
-    **증거는 그 후보의 것이다**(#27). 후보 이름·번들 id·번들 지문·제공자 모드가 함께 있어야
-    다른 후보·다른 시즌·다른 번들의 `gate.json`으로 포인터를 옮길 수 없다.
+    **증거는 그 후보·그 번들·그 시즌 실행의 것이다**(#27, #38). 후보 이름·번들 id·번들 지문·
+    제공자 모드·시즌 스펙/결과 해시가 함께 있어야 다른 후보·다른 시즌·재실행 전 번들의
+    `gate.json`으로 포인터를 옮길 수 없다.
     """
 
     @property
@@ -65,6 +67,12 @@ class PromotionEvidence(Protocol):
 
     @property
     def season_id(self) -> str: ...
+
+    @property
+    def season_spec_hash(self) -> str: ...
+
+    @property
+    def season_result_hash(self) -> str: ...
 
     @property
     def promotable(self) -> bool: ...
@@ -223,15 +231,20 @@ def promote(
     candidate: str,
     report: PromotionEvidence,
     *,
+    season_dir: Path | str,
     note: str = "",
     allow_non_real: bool = False,
 ) -> PointerMove:
-    """후보를 승격한다 — 게이트 증거가 **그 후보의 것**이어야 한다(N-24, SD-6).
+    """후보를 승격한다 — 게이트 증거가 **그 후보·그 번들·그 시즌 실행의 것**이어야 한다(N-24, SD-6).
 
-    증거 바인딩 넷을 강제한다(#27): 증거의 `candidate`·`bundle_id`·`bundle_hash`가 승격 대상과
-    같아야 하고, `provider_mode`가 `real`이어야 한다 — fixture(룰봇) 시즌의 성공은 성능이
-    아니므로(I-10) 승격 근거가 될 수 없다. `allow_non_real=True`는 포인터 기계장치만 시험하는
-    테스트가 쓰는 **명시적 옵트인**이고, CLI는 이 자리를 열지 않는다.
+    증거 바인딩을 강제한다(#27, #38): 증거의 `candidate`·`bundle_id`·`bundle_hash`가 승격 대상과
+    같아야 하고, 증거의 `season_spec_hash`·`season_result_hash`가 `season_dir / "season.json"`에서
+    다시 계산한 값과 같아야 한다. 시즌을 다시 돌리거나 시나리오·시드·앵커를 바꿔 `season.json`이
+    갱신되면 옛 `gate.json`은 자동으로 stale이 되고, 해시 필드가 없는 옛 증거나 `season.json`이
+    없거나 손상된 경우도 거부한다(§3 "증거 없음 ≠ 통과").
+    `provider_mode`가 `real`이어야 한다 — fixture(룰봇) 시즌의 성공은 성능이 아니므로(I-10) 승격
+    근거가 될 수 없다. `allow_non_real=True`는 포인터 기계장치만 시험하는 테스트가 쓰는 **명시적
+    옵트인**이고, CLI는 이 자리를 열지 않는다.
     """
     root = Path(agents_root) / bundle_id
     path = generations_dir(root) / candidate
@@ -258,6 +271,23 @@ def promote(
         raise ArchiveError(
             f"evidence is for bundle_hash {report.bundle_hash!r}, but {candidate} is "
             f"{bundle.bundle_hash!r} — the candidate was rebuilt after the gate ran"
+        )
+    if not report.season_spec_hash or not report.season_result_hash:
+        raise ArchiveError(
+            f"refusing to promote {candidate}: gate.json has no season hash binding "
+            "(stale or legacy evidence — rerun `cg opeval gate`)"
+        )
+    season_file = Path(season_dir) / "season.json"
+    try:
+        spec_hash, result_hash = stored_result_hashes(season_file)
+    except (OSError, ValueError) as exc:
+        raise ArchiveError(
+            f"refusing to promote {candidate}: cannot verify season.json at {season_file} ({exc})"
+        ) from exc
+    if report.season_spec_hash != spec_hash or report.season_result_hash != result_hash:
+        raise ArchiveError(
+            f"refusing to promote {candidate}: stale gate.json — season.json spec or result "
+            "changed since the gate ran (season rerun or scenario/seed/anchor change)"
         )
     starved = routing_margin_problems(bundle.manifest)
     if starved:

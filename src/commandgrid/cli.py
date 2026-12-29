@@ -1079,9 +1079,16 @@ def opeval_promote(
             err=True,
         )
         raise typer.Exit(code=1)
-    verdict = load_verdict(path)
     try:
-        move = archive.promote(agents_root, bundle, candidate, verdict)
+        verdict = load_verdict(path)
+        gate_path = Path(path).resolve()
+        if gate_path.parent.parent.name != "generations":
+            raise ValueError(
+                f"gate.json must be under <season>/generations/<candidate>/: {gate_path}"
+            )
+        move = archive.promote(
+            agents_root, bundle, candidate, verdict, season_dir=gate_path.parents[2]
+        )
     except (archive.ArchiveError, FileNotFoundError, ValueError) as exc:
         typer.echo(f"승격하지 않았습니다: {exc}", err=True)
         raise typer.Exit(code=1) from exc
