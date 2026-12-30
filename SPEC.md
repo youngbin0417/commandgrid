@@ -7340,7 +7340,7 @@ HTTP로 확인한다(§12.4).
 | `opeval/moe.py` | MOE 벡터(목표 달성·전력 보존·가동률·근거 충실도)와 `moe.toml` 임무 성공 판정(P4-8) | 시뮬레이션 계산·문턱 조정 |
 | `opeval/season.py` | 참가 편성 × 고정 앵커 × 짝 시드 × rung 실행, 진영 스왑, `season.json`(P4-8) | 승격 판정 |
 | `opeval/table.py` | 평가표(`table.json`·`table.md`)와 `moe.json` — `vs_anchor`/`vs_field`·MOE 벡터·CI(P4-8) | 성능 주장 |
-| `opeval/gate.py` | 승격 게이트 G-1~G-11 산식·판정·`gate.json`·조기 탈락(P4-8) | 교전 실행·승격 실행 |
+| `opeval/gate.py` | 승격 게이트 G-1~G-13(13개) 산식·판정·`gate.json`·조기 탈락(P4-8 G-1~G-11, G-12 #19·G-13 #30 추가) | 교전 실행·승격 실행 |
 | `opeval/archive.py` | 아카이브 기술자·포인터·승격·롤백·`releases.md`(P4-8) | 교전 되돌리기(롤백은 포인터만) |
 | `opeval/evolver.py` | 진단 → 제안 → 후보 세대(`propose → build`, P4-8) | 게이트·승격 |
 | `opeval/projection.py` | 전체 `orders`/`events` → 진영별 투영(I-6, P4-8) | 판정·집계 |
@@ -7388,7 +7388,7 @@ HTTP로 확인한다(§12.4).
 | 페이싱 | `pacing_ms` — 틱 하나의 벽시계 ms. 실측은 `100`(= `TICK_MS`)이어야 데드라인이 벽시계에 존재한다(1 ms면 2,000 ms 데드라인이 20 ms가 된다). 기본: fixture 1 · real 100 |
 | 단가표 | `[budget]` — `price_usd_micro_per_1k_in`·`_out`·`_in_cached`(µUSD/1k)와 진영별 한도. **단가표 없는 실측 시즌은 시작하지 않는다** — 비용이 0으로 남아 `CG_MAX_USD`를 강제할 수 없고, 0원짜리 실측은 비용을 주장할 수 없다 |
 
-게이트 11개(`gate.json`의 `gates`):
+게이트 13개(`gate.json`의 `gates`):
 
 | # | 조건 | 임계 |
 |---|---|---|
@@ -7403,6 +7403,7 @@ HTTP로 확인한다(§12.4).
 | G-9 | 후보·앵커 교전의 `ontology_hash` | 1종 |
 | G-10 | 앵커 대비 기각·수정 비율(넘으면 **사람 검토 플래그**, 탈락 아님) | ≤ +10 %p |
 | G-11 | 근거 품질 — `rationale_coverage ≥ 0.95` & `rationale_dropped = 0`(COA가 없으면 해당 없음) | 위 값 |
+| G-12 | 후보 진영 fallback 비율 — `entrant_fallback_decisions / entrant_decisions`(워밍업·절단 제외). 후보 결정 0이면 해당 없음. 비율 통과 + 모델 호출 0이면 **사람 검토 플래그**(`review`, 탈락 아님)(#19) | < 50 %(50 % 이상이면 탈락) |
 | G-13 | 앵커 동결 — 모든 교전의 앵커 `bundle_hash`가 시즌 시작 시 핀한 값과 같다(#30) | 불일치·미기록 0 |
 
 규칙:
@@ -7411,9 +7412,16 @@ HTTP로 확인한다(§12.4).
    실패 게이트가 하나라도 있으면 `promotable = false`이고, `cg opeval promote`가 거부한다.
 8. **승격은 사람 몫이다**(SD-6). `promote`는 게이트 증거를 요구하고, `rollback`은 **포인터만**
    되돌린다 — 이미 치른 교전·비용·결과는 되돌아가지 않는다(I-9).
+   - **증거는 그 후보·그 번들·그 시즌 실행에 묶인다**(#27, #38 — `docs/design/implicit-contracts.md` §2).
+     `gate.json`은 `season_spec_hash`(`SeasonSpec.as_dict()` sha256)와 `season_result_hash`(`season.json`
+     본문 sha256)를 담고, `promote`는 `season.json`에서 두 해시를 다시 계산해 대조한다. 시즌 재실행·
+     시나리오·시드·앵커 변경으로 `season.json`이 바뀌거나, 해시 필드가 없는 옛 `gate.json`이거나,
+     `season.json`이 없거나 손상됐으면 거부한다(§3 "증거 없음 ≠ 통과"). CLI는 `gate.json` 위치
+     (`<season>/generations/<candidate>/gate.json`)에서 `season_dir`을 찾는다.
 9. **MOE·신용·개입 변화는 보조 신호다.** 판정은 앵커 임무 성공률이 하고, 전력 보존 급락·신용 회귀·
    개입 증가는 `flags`(사람 검토)로만 남는다(§10.6·§10.9).
 10. **fixture 결과는 구조 증거다**(I-10). 표·게이트가 `provider_mode`를 항상 함께 쓴다.
+    (위 P4-8 모듈 표의 `(P4-8)`는 단계 표기이며, 현재 `gate.py` 게이트는 G-1~G-11에 G-12(#19, PR #43)·G-13(#30, PR #48)가 추가된 **13개**다.)
 
 파일:
 
@@ -7581,6 +7589,10 @@ delta_hz = 10
 > P4-0~P4-10 사이에서 코어 변경이 K-1~K-5(`WorldState.baked`·`state_hash` v2·`OrderContext.baked`·
 > `build_snapshot` 오버라이드·`bake()` 메모이즈)를 넘어 늘어나면 설계가 틀린 것이다 — 설계서 §16으로
 > 돌아간다. COA·승인·콘솔은 **코어 변경 0**을 전제로 한다.
+>
+> **표기 주의(#24)**: P4-8 행의 `G-1~G-11`은 단계 완료 시점 기준이며, 현재 `gate.py`는 G-12(#19)·G-13(#30)을
+> 더한 **13개**다. P4-10 행의 "(완료)"는 **실측 1회전·진화 실행이라는 단계 절차의 종료**를 뜻할 뿐 계약 사다리
+> (`5→15→20`)나 자가성장 주장(C-7~C-13)의 완료가 아니다 — 사다리 `n = 1` 미달·승격 0회·후속 실측은 §12.12와 #23을 본다.
 
 **Phase를 건너뛰지 않는다.** Phase 1의 결정성·밸런스 게이트가 없으면 Phase 2의 승률은 측정 오차인지 실력인지 구분할 수 없다.
 
@@ -7957,6 +7969,11 @@ CG_ALLOW_REAL=1 CG_MAX_USD=0.08 uv run cg eval run --matrix evals/t2-gate.toml \
    `no_tier_fits` 비율 또는 호출 수를 G-3·G-4의 전제로 넣어야 한다.
 4. **게이트 재실행이 g000의 교전 아티팩트를 덮는다.** `match_id`에 세대가 없어 후보 시즌이 같은
    `runs/opeval/m-s-2026-12-a-…`를 다시 쓴다 — 증거는 `season.g000.json`으로 따로 남겼다.
+
+> **후속 해결 상태(#24 기준 정합)**: 위 넷 중 ② 재보정 상한은 #20(PR #47), ③ 호출 0·fallback 후보 통과 맹점은
+> G-12 도입으로 #19(PR #43, 현재 게이트 13개), ④ `match_id` 세대 충돌은 #21(PR #45)에서 해결됐다.
+> ① 추론 비활성 전제는 실행 조건(`CG_LLM_EXTRA_BODY`)으로 유지되며, 계약 사다리(`5→15→20`) 실측과 대조군 실행은
+> **여전히 미해결**이라 #23이 추적한다.
 
 > **말할 수 있는 것**: 실제 모델 응답으로 시즌 1회전·진단·후보 생성·게이트 판정이 **한 번 끝까지
 > 돌았다**. 지출은 $0.0439(상한 $3.00), 프롬프트는 상한 안(초과 0), 게이트는 후보를 **승격 불가**로

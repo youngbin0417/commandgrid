@@ -876,3 +876,24 @@ def test_r2_caps_the_prior_at_the_feasible_margin() -> None:
     assert value == 2_000 - 250 - 150
     assert context.seat_deadline_ms - value - context.safety_ms >= context.min_margin_ms
     assert r2["caps_check"]["measured"] == 1_900
+
+
+def test_m4_only_shifts_deep_urgency_up_by_one() -> None:
+    """M-4는 `deep_urgency` +1만 제안한다 — 감소 분기·`min_margin_ms` 변경은 없다(#25)."""
+    sample = trace(
+        credit_rows=[credit(seq) for seq in range(6)],
+        routing_rows=[routing(seq, reason="deep_urgency", tier="deep") for seq in range(6)],
+    )
+    proposals = propose(sample, diagnose(sample), BundleContext(deep_urgency=3, min_margin_ms=150))
+    m4 = [row for row in proposals if str(row["operator"]).startswith("M-4.")]
+    assert len(m4) == 1
+    assert m4[0]["patch"] == {
+        "target": "bundle.toml",
+        "section": "routing",
+        "op": "shift",
+        "key": "deep_urgency",
+        "value": 4,
+    }
+    for context in (BundleContext(deep_urgency=10), BundleContext(shifts_used={"deep_urgency": 1})):
+        capped = propose(sample, diagnose(sample), context)
+        assert all(not str(row["operator"]).startswith("M-4.") for row in capped)

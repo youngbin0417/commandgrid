@@ -1124,7 +1124,7 @@ M = 구조·파라미터, R = 반성 변이(근거 필수). 모든 연산은 상
 | M-1 | `tier_add` | 티어 하나뿐 | 슬롯 티어 목록에 `deep` 추가 | 티어 ≤ 2 |
 | M-2 | `timeout_tune` | 티어 timeout < 좌석 데드라인 | `timeout_ms` ±20%(100 ms 단위) | 좌석 데드라인 이하 |
 | M-3 | `output_trim` | `dropped_by_adapter`에 잘림 의심 | `max_output_tokens` −100, 하한 200 | ≥ 200 |
-| M-4 | `threshold_shift` | `deep_urgency`/`min_margin_ms` 존재 | ±1 또는 ±100 ms | 값당 세대 1회 |
+| M-4 | `threshold_shift` | `deep_urgency` 비율 문턱(≥600‰) | `deep_urgency` +1(구현됨) · `min_margin_ms` ±100 ms(미구현·사용 안 함) | 값당 세대 1회·`deep_urgency` ≤ 10 |
 | M-5 | `range_check_first` | `reject_out_of_range` 상위(신용 음수) | 플레이북 `FIRES` 절에 사거리 확인 문장 1개 | 절당 2개 |
 | M-6 | `intent_anchor` | `intent_drift`/`idle_no_orders` | `INTENT` 절에 `intent_ref` 유지 문장 | 절당 2개 |
 | M-7 | `msr_priority` | `msr_neglect` | `SUPPLY` 절에 공병 우선 문장 | 절당 2개 |
@@ -1140,6 +1140,7 @@ M = 구조·파라미터, R = 반성 변이(근거 필수). 모든 연산은 상
 | **R-6** | `rationale_discipline` (v0.3) | `rationale_unverified` / 기각 사유 `bad_intel` 상위 | `SYSTEM`의 근거 규칙 문장 1개 교체(참조 종류를 더 구체적으로) | SYSTEM 상한 750 불변 |
 
 > 모든 텍스트 연산은 **섹션 상한**(§7.1) 안에서만 움직인다. 학습이 프롬프트 예산을 밀어 올려 상한을 깨는 경로를 만들지 않는다.
+> **현재 적용 조건 정합(#25)**: M-4는 `deep_urgency` `+1`만 생성하며 `min_margin_ms` shift는 미구현(`사용 안 함`, `min_margin_ms`는 R-2 상한 계산에만 쓰인다). `[routing].fixed_tier`는 `policy = "fixed"`일 때만 적용되는 **조건부** 값이며, 다른 정책에서는 번들을 깨지 않도록 로딩하되 무시한다(`fixed_tier_applied = false`가 번들 요약에 남는다).
 
 ### 10.5 제안 형식
 
@@ -1187,6 +1188,7 @@ M = 구조·파라미터, R = 반성 변이(근거 필수). 모든 연산은 상
 | **G-9** | **카탈로그 동일** (v0.2) | 후보·앵커 교전의 `ontology_hash`가 전부 같다(카탈로그 학습 금지의 실행 검사) |
 | **G-10** | **오퍼레이터 개입 상한** (v0.3) | 앵커 대비 `reject_rate`·`modify_rate`가 각 **+10%p 이하**. 넘으면 자동 탈락이 아니라 **사람 검토 플래그**(성과는 올랐는데 콘솔이 더 자주 뒤집는 경우를 본다) |
 | **G-11** | **근거 품질** (v0.3) | `rationale_coverage ≥ 0.95`이고 `rationale_dropped` 0건. 미달이면 승격하지 않는다 — 근거 없는 판단을 표준으로 삼지 않는다 |
+| **G-12** | **후보 fallback 비율** (#19) | 후보 진영 결정 중 하네스 fallback 비율 < 50%(50% 이상 탈락·조기 탈락). 후보 결정 0이면 해당 없음. 통과 + 모델 호출 0이면 **사람 검토 플래그**(탈락 아님) |
 | **G-13** | **앵커 동결** (v0.3) | 시즌 시작 시 핀한 앵커 `bundle_hash`와 **모든 교전의** 앵커 해시가 같다(#30). 라벨만 같은 다른 번들로 기준선이 이동하면 탈락 |
 
 `— ASHA식 예산`: 후보 k개를 한꺼번에 20시드로 돌리지 않는다. `n=5 → 15 → 20`, 후보 수 `2×슬롯 → 슬롯`. 예산으로 잘렸으면 `truncated: true` + **승격하지 않는다**.

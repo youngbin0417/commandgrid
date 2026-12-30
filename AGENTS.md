@@ -5,8 +5,8 @@
 | 대상 | 이 저장소에서 코드를 작성·수정하는 모든 AI 코딩 에이전트(사람 리뷰어 포함) |
 | 짝 문서 | [`SPEC.md`](./SPEC.md) — 제품·프로토콜 계약 |
 | 우선순위 | 충돌하면 **SPEC.md가 이긴다.** 단 §6(검증 원칙)만은 이 문서가 상위다 |
-| 최종 갱신 | 2026-12-16 (P4-8 — 작전 평가·승격 게이트 `evals/opeval/`: 번들 세대·MOE·앵커 짝 비교·`gate.json` G-1~G-11·롤백·`cg opeval`) |
-| 현재 단계 | Phase 1-A 완료(코어 승격·밸런스 게이트) → Phase 1-B-1 완료(`harness/`·`server/`·`cli.py`) → Phase 1-B-2 완료(`web/` TS+Canvas 2D·`cg replay serve`) → Phase 2 완료(`agents/llm.py` OpenAI 호환 어댑터) → Phase 3 완료(`evals/` 스위트·`cg eval run|compare`·`[T2]` 게이트) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·두 번째 시나리오 `sc-ridge-defense-01`) → **PR #8 = Phase 4 P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 스펙 오버라이드 경로) → **P4-1 완료**(조회 카운터 0 계측·`world.ontology` 접근 경계 테스트) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 옵트인 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·섹션 조립·L0~L4 사다리·`SKIPPED`/`prompt_over_cap` 계상·온톨로지 요약 재작성 344→163) → **P4-5 완료**(결정 단위 신용 — +150/+300틱 창·중복 균등 분할·절단·워밍업 300·`credit.{SIDE}.jsonl`·`metrics.credit`·승패 역전 단위 테스트) → **P4-6 완료**(COA 봉투·근거 참조 무결성·ROE 트리거 강제·승인 큐 A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`·`approval_pending` 실연결) → **P4-7 완료**(리플렉터 `evals/opeval/reflector.py` — 진영별 투영 경로 화이트리스트·실패 분류 17종·제안 17종·`None` 상한 강제) → **P4-8 완료**(작전 평가·승격 게이트 — 번들 세대·`bundle_hash`·MOE 벡터·고정 앵커 짝 비교·rung `5→15→20`·`gate.json` G-1~G-11·`pointer.json`·롤백·`cg opeval run/table/diagnose/credit/gate/promote/rollback`) |
+| 최종 갱신 | 2026-12-29 (#38 반영 — 암묵 계약 문서 `docs/design/implicit-contracts.md` 확정, §2 승격 증거의 시즌 바인딩 `season_spec_hash`·`season_result_hash` 구현. 앞선 #24: Phase 4 종료 시점 문서·프로세스 드리프트 정리) |
+| 현재 단계 | Phase 1 완료(1-A 코어·P1-8 밸런스 n=20 통과 → 1-B-1 `harness/`·`server/`·`cli.py` → 1-B-2 `web/` TS+Canvas 2D·리플레이) → **Phase 2 T0 구조 완료**(`agents/llm.py` OpenAI 호환 어댑터·cadence·예산 계상 — SPEC §10상 P2-4·P2-5·P2-7 `[T2]` 미측정, P2-6 미구현) → **Phase 3 T0 구조 완료**(`evals/` 스위트·`cg eval`·`[T2]` 게이트 — P3-2 실측 n≥20 미실행(n=4 게이트까지), P3-3 `comms_resilience`·`friendly_fire_rate` 미측정) → **PR #6 완료**(온톨로지 카탈로그 `data/ontology.json`·능력 기반 판정·`sc-ridge-defense-01`) → **PR #8 = P4-0 완료**(`core/bake.py`·해시 계약 v2·micro-USD·좌석 오버라이드) → **P4-1 완료**(조회 카운터 0·`world.ontology` 접근 경계) → **P4-2 완료**(단일 `TOC-C2` 좌석·좌석 스펙 11종/12개/20틱·`fallback.py`·레거시 3좌석 대조군) → **P4-3 완료**(프롬프트 하드 상한 2,200·L0~L4 사다리·`SKIPPED`/`prompt_over_cap`) → **P4-4 완료**(순수 모멘트 라우터·`routing.jsonl`) → **P4-5 완료**(결정 단위 신용 `credit.{SIDE}.jsonl`) → **P4-6 완료**(COA 봉투·승인 큐 A-0/A-1/A-2·`coa.{SIDE}.jsonl`·`operator.jsonl`) → **P4-7 완료**(리플렉터 — 진영별 투영 화이트리스트·실패 분류 17종·제안 17종·`None` 상한 강제) → **P4-8 완료(당시 G-1~G-11)**(작전 평가·승격 게이트 — 번들 세대·`bundle_hash`·MOE 벡터·고정 앵커 짝 비교·rung `5→15→20`·`pointer.json`·롤백·`cg opeval`) → **P4-9 완료 `[T0]`**(오퍼레이터 콘솔 — `console_api`·`moe_api`·`state` 블록 additive·`/decisions`·웹 콘솔 6패널·`fog` 격리, `[approval] enabled` 기본 꺼짐 유지 #22) → **P4-10 실측 1회전 실행 `[T2]`**(실 모델 `s-2026-12-a` — 600틱·`n=1`·4교전·지출 43,896 µUSD, **계약 사다리 `5→15→20` 미달·승격 0회·C-7~C-13 미증명 #23**) → **후속 정합 완료(현재 게이트 G-1~G-13 13개)**(G-12 fallback 비율 #19·R-2 상한 #20·`match_id` 세대 구분 #21·`pointer` `bundle_hash` 대조 #34·G-13 앵커 동결 #30 A). **미해결 이슈**: #22(A-2 기본 꺼짐)·#23(계약 사다리 실측)·#29(R-3·R-6 적용 조건)·#30 B(앵커 승계)·#46(실측 아티팩트 보존) |
 
 ---
 
@@ -97,12 +97,12 @@ projects/commandgrid/
 │   ├── harness/            ← clock.py scheduler.py router.py budget.py artifacts.py
 │   │                         runner.py replay.py tier.py routing.py verify.py approval.py
 │   ├── server/             ← app.py, ws.py, human_api.py, replay_api.py,
-│   │                         map_api.py, static.py, replay_app.py
+│   │                         map_api.py, static.py, replay_app.py, console_api.py, moe_api.py
 │   ├── evals/              ← matrix.py runner.py metrics.py gate.py pilot.py report.py
 │   │                         opeval/reflector.py (진영별 투영 → 실패 분류 → 상한 강제 제안, P4-7)
 │   │                         opeval/bundle.py (번들·세대·지문·제안 적용) moe.py (MOE 벡터·임무 성공)
 │   │                         opeval/season.py (앵커·짝 시드·rung) table.py (평가표·moe.json)
-│   │                         opeval/gate.py (G-1~G-11·gate.json) archive.py (승격·롤백)
+│   │                         opeval/gate.py (G-1~G-13·gate.json) archive.py (승격·롤백)
 │   │                         opeval/evolver.py (진단→제안→후보) projection.py (진영 투영, I-6)
 │   └── cli.py              ← `cg` 엔트리포인트 (match new/run/serve, replay, report, eval, opeval)
 ├── web/                    ← TypeScript + Canvas 2D (Vite 빌드 → web/dist)
@@ -159,7 +159,7 @@ projects/commandgrid/
 | N-21 | **번들은 데이터다.** 지휘 에이전트 세대는 코드 생성이 아니라 데이터(플레이북·기억·티어 모델 ID)다 | `bundle.toml` 스키마 검증 (P4-6) |
 | N-22 | **라우터는 순수 함수다.** `RouterContext` → `TierPlan`, 클록·난수·네트워크·환경변수 없음 | **순수성 강제** — `pyproject.toml` import 계약(`agents.league.router` → `time`·`random`·`os`·`secrets`·`asyncio`·`socket`·`httpx`·`openai`·`harness`·`server` 금지) + `tests/unit/test_harness_moment_router.py`(AST 금지 import·재현성) |
 | N-23 | **학습은 계약을 건드리지 않는다.** 코어·시나리오·카탈로그·밸런스·평가 시드·단가·신용·MOE 가중치·프롬프트 상한은 학습 대상이 아니다 | 제안 스키마 검증 (P4-7) |
-| N-24 | **세대 채택에는 게이트 증거가 필요하다.** 고정 앵커 + paired 비교 + held-out 시드 + 사람 승인 | `gate.json` (P4-8) |
+| N-24 | **세대 채택에는 게이트 증거가 필요하다.** 고정 앵커 + paired 비교 + held-out 시드 + 사람 승인. 증거는 후보·`bundle_hash`·시즌 해시(`season_spec_hash`·`season_result_hash`)에 묶이며 재실행·스펙 변경 시 무효(#38) | `gate.json` (P4-8, 시즌 바인딩 #38) |
 | **N-25** | **핫패스는 카탈로그를 조회하지 않는다.** `step()`·`validate_order()`·관측 판정은 `BakedOntology`만 읽는다 | **bake 가드 테스트** — `OntologyCatalog` 조회 메서드를 전부 예외로 만든 채 1,000틱 완주 + **조회 카운터 0** 계측 (`tests/determinism/test_bake_guard.py`) · **원문 접근 경계 테스트** (`tests/unit/test_ontology_access_boundaries.py`) |
 | **N-26** | **프롬프트는 상한을 넘겨 나가지 않는다.** 넘으면 자르고, 못 자르면 호출하지 않는다(`SKIPPED`) | **조립 하드 검사** — 실제 전선 바이트를 재는 `tests/integration/test_prompt_budget_match.py` + 두 시나리오·여러 틱 `tests/unit/test_prompt_sections.py` + `metrics.prompt_budget.skipped`/`over_cap` |
 | **N-27** | **좌석은 진영당 1개다**(단일 C2). 레거시 `BATTALION`·`SORTIE`는 옵트인 대조군 | `harness/seat.py` + `manifest.agents[].seat_id` + `metrics.seats` — `tests/unit/test_harness_seat.py` · `tests/integration/test_single_seat_match.py`(진영당 1좌석·호출 수 540/120) · `tests/integration/test_legacy_seats.py`(대조군 해시 불변) |
@@ -179,7 +179,7 @@ projects/commandgrid/
 > 항(소티·재밍·제한 구역 화력)이 오프레이터 없는 해드리스 판에서 만료되어 룰봇 기준선·레거시 3좌석
 > 대조군의 수락 수·해시가 바뀐다(SPEC §12.10 표). COA 봉투·근거 검증·`coa.{SIDE}.jsonl` 기록은
 > 설정과 무관하게 항상 켜진다. 콘솔(P4-9)의 운영 기본값을 A-2로 뒤집는 일은 기준선 재측정과 함께
-> 별도 PR이다.
+> 별도 PR이다(추적 이슈 #22).
 >
 > **P4-7이 켜는 것**: **N-23**의 리플렉터 몫 — 진단(`diagnose`)과 제안(`propose`)이
 > `core/`·`scenarios/`·`data/ontology.json`·밸런스·평가 시드·신용 가중치·프롬프트 **섹션 상한**을
@@ -521,7 +521,12 @@ are contract (OPEN>=600, DEGRADED>=200); changing them breaks replay hashes.
 
 ### 7.2 PR 분할
 
-- 한 PR = 한 관심사. 400줄 초과면 쪼갠다.
+- 한 PR = 한 관심사. 400줄 초과면 쪼갠다(N-20 — 테스트·데이터 제외 비테스트 코드 기준).
+- **N-20 소급 적용 금지·향후 분할 기준**: 과거 PR #14(P4-6, `src/`+`web/src/` +2,063줄)·#15(P4-7, +1,916줄)·
+  #16(P4-8, +4,335줄)·#17(P4-9, +2,406줄)은 N-20을 초과했으나 **소급해 분할하거나 머지 이력을 바꾸지 않는다**
+  (PR #18은 +137줄로 준수). 이후 PR은 착수 전 관심사별로 나누고, 구현 중 비테스트·비데이터 변경이 400줄을
+  넘으면 **계약 → 구현 → 실측/검증 순서로 PR을 나눠 먼저 머지**한 뒤 다음 관심사를 올린다. 사용자가 여러
+  관심사를 한 PR로 묶도록 명시한 경우에만 예외로 하며, 그 사유를 PR 본문 `SPEC과 다른 점`에 적는다.
 - **절대 섞지 않는다**: 계약(스키마) 변경 + 밸런스 계수 / 리팩터 + 동작 변경 / 시나리오 데이터 + 엔진 규칙.
 - 큰 기능은 "계약 PR → 구현 PR → 실측 PR".
 
@@ -736,7 +741,10 @@ SPEC 절: §X.Y / AC: P?-?
 7. **AEW는 통신 중계다.** 격추되면 지상이 `SEVERED`로 떨어진다 — 이 인과가 게임의 핵심 장면이다.
 8. **해시는 상태 전체**다. 필드 하나를 추가하면 해시가 바뀐다(의도된 변경이면 기록).
 9. **`run_ticks`는 기준 하네스**다. 실서비스 하네스는 별도이며, 여기에 기능을 더하지 않는다.
-10. **밸런스는 아직 검증되지 않았다.** 기준 시나리오는 룰봇끼리 5분에 공격군이 전멸한다. P1-8 게이트 전까지 승률을 인용하지 않는다.
+10. **P1-8 밸런스 게이트는 통과했으나 45분 완주·LLM 밸런스는 별개다.** `evals/balance.json`은 룰봇 n=20
+    (시드 7~26, 최대 27,000틱)에서 BLUE 승률 **0.50**(BLUE 10 : RED 10, `in_20_80_band: true`)으로 P1-8의
+    20~80% 밴드를 통과했다. 다만 평균 종료가 약 6,018틱의 **전멸**이라 45분 완주 조건은 아직 충족하지 못한다
+    (SPEC §12.3). 룰봇 승률 0.50을 LLM 성능(N-15)이나 장시간 균형의 증거로 인용하지 않는다.
 11. **수치는 카탈로그에 있다.** `core/`에 사거리·전투력·기동 상수를 새로 만들지 않는다 — 병종 이름으로
     분기하려는 순간이 카탈로그에 능력을 더해야 하는 순간이다(`range_for(kind, capability)`).
 12. **bake 테이블은 상태가 아니다.** `WorldState.baked`는 직렬화·해시에 들어가지 않고, 해시에는 지문

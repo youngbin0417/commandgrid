@@ -14,6 +14,7 @@ from commandgrid.evals.opeval.bundle import (
     BundleError,
     BundleManifest,
     PromptBlock,
+    RoutingBlock,
     apply_proposals,
     bundle_context,
     bundle_hash,
@@ -25,6 +26,7 @@ from commandgrid.evals.opeval.bundle import (
     parse_generation,
     resolve_bundle,
     routing_margin_problems,
+    routing_spec,
     side_spec,
     validate_bundle,
     write_bundle,
@@ -433,3 +435,68 @@ def test_bundle_schema_rejects_a_negative_min_margin() -> None:
     data["routing"]["min_margin_ms"] = -100
     with pytest.raises(ValueError, match="min_margin_ms"):
         BundleManifest.model_validate(data)
+
+
+def test_fixed_tier_is_conditional_in_schema_and_bundle_summary(tmp_path: Path) -> None:
+    """`fixed_tier`는 `policy == "fixed"`일 때만 쓰인다 — 설명·요약이 이를 드러낸다(#25)."""
+    description = RoutingBlock.model_fields["fixed_tier"].description or ""
+    assert "fixed" in description
+
+    target = copy_bundle(tmp_path)
+    parent = load_bundle(target)
+    ignored = parent.manifest.routing.model_copy(
+        update={"policy": "deadline_first", "fixed_tier": "deep"}
+    )
+    write_bundle(
+        target,
+        parent.manifest.model_copy(update={"routing": ignored}),
+        parent.playbook,
+        parent.memory,
+    )
+    loaded = load_bundle(target)
+    assert loaded.manifest.routing.fixed_tier == "deep"  # 스키마 거부로 기존 번들을 깨지 않는다
+    assert routing_spec(loaded).policy == "deadline_first"
+    summary = loaded.as_dict()
+    assert summary["routing_policy"] == "deadline_first"
+    assert summary["fixed_tier"] == "deep"
+    assert summary["fixed_tier_applied"] is False
+
+    fixed = loaded.manifest.routing.model_copy(update={"policy": "fixed", "fixed_tier": "deep"})
+    write_bundle(
+        target,
+        loaded.manifest.model_copy(update={"routing": fixed}),
+        loaded.playbook,
+        loaded.memory,
+    )
+    fixed_summary = load_bundle(target).as_dict()
+    assert fixed_summary["routing_policy"] == "fixed"
+    assert fixed_summary["fixed_tier_applied"] is True
+
+
+def test_m4_shift_patch_only_changes_deep_min_urgency(tmp_path: Path) -> None:
+    """M-4 형식(`shift`·절대 `value`)의 패치를 적용해도 `min_margin_ms`는 그대로다(#25)."""
+    target = copy_bundle(tmp_path)
+    parent = load_bundle(target)
+    before_margin = parent.manifest.routing.min_margin_ms
+    build = apply_proposals(
+        parent,
+        (
+            {
+                "proposal_id": "p-m4",
+                "patch": {
+                    "target": "bundle.toml",
+                    "section": "routing",
+                    "op": "shift",
+                    "key": "deep_urgency",
+                    "value": parent.manifest.routing.deep_min_urgency + 1,
+                },
+            },
+        ),
+    )
+    assert build.applied == ("p-m4",)
+    assert build.rejected == ()
+    assert (
+        build.bundle.manifest.routing.deep_min_urgency
+        == parent.manifest.routing.deep_min_urgency + 1
+    )
+    assert build.bundle.manifest.routing.min_margin_ms == before_margin

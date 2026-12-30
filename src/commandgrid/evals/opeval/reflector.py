@@ -286,8 +286,6 @@ MAX_ORDERS_CEIL: Final[int] = 12
 MAX_TIERS: Final[int] = 2
 #: 출력 토큰 하한(§10.4 M-3).
 MIN_OUTPUT_TOKENS: Final[int] = 200
-#: 라우터 임계값 이름(§8.3·§10.4 M-4).
-THRESHOLD_NAMES: Final[tuple[str, ...]] = ("deep_urgency", "min_margin_ms")
 #: 승인 타임아웃 허용 범위(§4.5·§10.4 M-11).
 APPROVAL_TIMEOUT_FLOOR: Final[int] = 1
 APPROVAL_TIMEOUT_CEIL: Final[int] = 1_200
@@ -1375,7 +1373,11 @@ def _op_m3(ticket: _Ticket) -> dict[str, Any] | None:
 
 
 def _op_m4(ticket: _Ticket) -> dict[str, Any] | None:
-    """M-4 `threshold_shift` — `deep_urgency` ±1·`min_margin_ms` ±100ms, 값당 세대 1회."""
+    """M-4 `threshold_shift` — `deep_urgency` 비율이 문턱을 넘으면 `deep_urgency`를 `+1`만 올린다.
+
+    값은 상한 10·값당 세대 1회(`shifts_used`)다. 감소 분기는 없고, `min_margin_ms`는 이 연산이
+    바꾸지 않는다(R-2 상한 계산에만 쓰인다) — `min_margin_ms ±100ms`는 미구현(`사용 안 함`, #25).
+    """
     context = ticket.context
     escalations = [row for row in ticket.trace.routing if _str(row, "reason") == "deep_urgency"]
     if not ticket.trace.routing:
